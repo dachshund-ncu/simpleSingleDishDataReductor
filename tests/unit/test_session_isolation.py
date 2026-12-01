@@ -399,3 +399,75 @@ def test_adopting_tables_takes_a_snapshot_of_the_collection(synthetic_sessions, 
     assert first.findCalCoefficients()[1] == 2.
     assert second.findCalCoefficients(False)[1] == 3.
     assert first.caltabs[0] is second.caltabs[0] is table
+
+
+def test_review_preserves_two_polarizations_even_with_the_same_bbc(synthetic_sessions):
+    reducer = synthetic_sessions("alpha", onoff=True, bbcs=(3, 3))
+    bbc = reducer.actualBBC
+    pair = reducer.obs.mergedScans[0]
+    reducer.remove_channels(bbc, 0, [[10, 13]])
+    original_edit = pair.pols[bbc - 1].copy()
+    reducer.addToStack(0)
+    reducer.discardFromStack(1)
+    reducer.calculateSpectrumFromStack("LHC")
+    reducer.fitChebyToFinalSpec(bbc)
+    reducer.clearStack("LHC")
+    left = reducer.polarization_reviews["LHC"]
+
+    reducer.select_polarization("RHC")
+    reducer.cancel_removal(bbc, 0)
+    reducer.setFitOrder(1)
+    reducer.addToStack(1)
+    reducer.discardFromStack(0)
+    reducer.calculateSpectrumFromStack("RHC")
+    reducer.clearStack("RHC")
+    right = reducer.polarization_reviews["RHC"]
+
+    assert left.accepted == (0,) and right.accepted == (1,)
+    assert left.decisions == ("ADDED", "DISCARDED", "NOT_PROCEEDED")
+    assert right.decisions == ("DISCARDED", "ADDED", "NOT_PROCEEDED")
+    assert left.accepted_baselines[0].order == 2 and right.accepted_baselines[1].order == 1
+    assert left.final_baseline.order == 2 and right.final_baseline is None
+    np.testing.assert_array_equal(left.edited_scans[0], original_edit)
+    assert right.edited_scans == {}
+    assert not np.shares_memory(left.mean, right.mean)
+    assert not np.shares_memory(left.residuals[0], right.residuals[0])
+
+
+def test_revision_drafts_restore_independent_edits_for_one_shared_bbc(synthetic_sessions, tmp_path):
+    reducer = synthetic_sessions("alpha", onoff=True, bbcs=(3, 3))
+    for pol in ("LHC", "RHC"):
+        prepare(reducer, pol)
+        reducer.clearStack(pol)
+    pair = reducer.obs.mergedScans[0]
+    original = pair.backupPols[2].copy()
+    output = tmp_path / "revision.fits"
+
+    reducer.open_revision("LHC")
+    reducer.remove_channels(3, 0, [[10, 13]])
+    left = pair.pols[2].copy()
+    assert reducer.scansInStack == [1]
+    assert reducer.scans_proceed[0] == "NOT_PROCEEDED"
+    assert not reducer.has_editable_final
+    reducer.addToStack(0)
+    reducer.calculateSpectrumFromStack("LHC")
+    reducer.confirm_revision("LHC")
+
+    reducer.open_revision("RHC")
+    np.testing.assert_array_equal(pair.pols[2], original)
+    assert reducer.scansInStack == [0, 1]
+    reducer.remove_channels(3, 0, [[15, 17]])
+    right = pair.pols[2].copy()
+    assert not np.array_equal(left, right)
+    reducer.addToStack(0)
+    reducer.calculateSpectrumFromStack("RHC")
+    reducer.confirm_revision("RHC")
+
+    reducer.open_revision("LHC")
+    np.testing.assert_array_equal(pair.pols[2], left)
+    assert reducer.has_editable_final
+    reducer.publish_revisions(output, overwrite=False)
+    assert output.exists()
+    assert not reducer.revised_polarizations
+    np.testing.assert_array_equal(reducer.polarization_reviews["LHC"].edited_scans[0], left)
+    np.testing.assert_array_equal(reducer.polarization_reviews["RHC"].edited_scans[0], right)

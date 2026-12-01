@@ -15,6 +15,7 @@ class CalibrationProvenance:
     generation: str | None = None
     epochs: tuple[float, float] | None = None
     observation_mjd: float | None = None
+    coverage: tuple[float, float] | None = None
 
 
 def frequency_bounds(bounds):
@@ -123,7 +124,8 @@ class caltab:
             lower = upper if method == "EXACT" else epochs[index - 1]
         pol = 0 if lhc else 1
         return CalibrationProvenance(method, self.identities[pol], self.checksums[pol],
-                                     self.generation, (float(lower), float(upper)), float(date))
+                                     self.generation, (float(lower), float(upper)), float(date),
+                                     (float(epochs[0]), float(epochs[-1])))
 
     def findCoeffs(self, date):
         return self.coefficient(date, True), self.coefficient(date, False)

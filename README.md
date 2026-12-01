@@ -8,6 +8,7 @@ The application supports frequency-switch and on-off observing modes and provide
 
 ## Features
 
+- An observation workspace for starting, suspending, resuming and revising independent reductions.
 - Frequency-switch and on-off data reduction.
 - Independent LHC and RHC BBC selection.
 - Interactive scan inspection and selection.
@@ -60,7 +61,24 @@ python -m simpleSingleDishDataReductor
 
 ## Usage
 
-Open an observation archive through the graphical interface or provide a `.tar.bz2` archive as a command-line argument.
+Use **Add observation archives…** to select one or more `.tar.bz2` files, or pass them on the command line.
+
+```bash
+ssddr observation1.tar.bz2 observation2.tar.bz2
+ssddr --nocal *.tar.bz2
+```
+
+A single archive opens directly in the reduction view. Multiple archives open in the workspace, where you can set each archive's observing mode before selecting **Start reduction**. Archive processing starts when you enter the observation. Each archive has its own reduction and BBC selections. Selecting the same archive again keeps its existing entry.
+
+Use **Back to workspace** or **Ctrl+Shift+W** to switch observations. **Resume reduction** returns to the previous stage with your scan decisions, spectrum edits, pending plot selections and plot ranges. Additional archives can be added at any time.
+
+Select **Review reduction** to open the saved combined spectra. Choose **Edit LHC** or **Edit RHC** to reopen that polarization with its saved scans, fit settings, stack, final-spectrum edits and calibration. Opening and inspecting a reduction keeps its completed status. Changing the data or reduction settings moves it to **In progress**.
+
+Use **Finish LHC** or **Finish RHC** to open the corresponding summary, then **Finish revision** to publish the revised FITS. If both polarizations were changed, confirm both summaries. The other polarization's saved result is used when it has no changes. Changing the accepted stack rebuilds that polarization's final spectrum from the new mean.
+
+The combined view shows the applied calibration, warnings and exported FITS location. The workspace marks completed reductions with warnings separately and lists each warning beside the archive.
+
+Suspended sessions and scan review records live in memory while the application is open. Closing the workspace discards them after confirmation if reductions are unfinished. Published files remain on disk.
 
 Frequency-switch is the default observing mode:
 
@@ -100,8 +118,9 @@ Both light and dark themes are available. Dark mode is enabled by default.
 
 Switch between themes using the **Appearance** menu. Changes are applied immediately without interrupting the active reduction session. The selected theme is automatically remembered.
 
-Additional views:
+Additional views
 
+- [Observation workspace](docs/screenshots/workspace-list-dark.png)
 - [Final-spectrum editor](docs/screenshots/dark-edit.png)
 - [Calibration dialogs and warnings](docs/screenshots/calibration-and-warnings.png)
 - [Observation properties](docs/screenshots/phase41-dark-observation-properties.png)
@@ -119,8 +138,8 @@ The interactive reduction workflow includes:
 4. Fitting baselines and selecting scans for stacking.
 5. Editing the stacked spectrum.
 6. Applying flux calibration when required.
-7. Completing both polarizations.
-8. Inspecting and exporting the final spectra.
+7. Finishing RHC to publish the FITS file immediately.
+8. Reviewing the final spectra and retained scan results.
 
 Use **Return to scan edit** from a polarization summary to revise scan decisions. After returning, **Add to stack** and **Discard from stack** continue working in the scan view.
 
@@ -166,6 +185,7 @@ The application remembers:
 - Selected LHC BBC.
 - Selected RHC BBC.
 - Application theme.
+- Main window position, size and maximized state.
 
 The default BBC selections are:
 
@@ -178,11 +198,9 @@ Calibration tables are stored as a validated dataset in `caltabs/dataset-v1.json
 
 ## Data export
 
-Reduced spectra can be exported to FITS. Additional intermediate and final reduction products can be exported to JSON.
+Finishing the initial RHC summary publishes that observation's FITS file immediately. Finishing the last revised polarization publishes the revised product to the previously selected destination by default. If validation or publication fails, the observation stays in progress and the previous FITS remains available. Correct the issue, choose a different FITS destination if needed, or retry from the summary.
 
-Output files are written to the current working directory.
-
-The FITS filename is derived from the source name and observation MJD. Successful export replaces an existing file with the same name.
+The default location is the directory where the application was launched. The default FITS name is derived from the source name and observation MJD. **Choose FITS destination…** lets you select another filename or directory. The application protects paths already published for other workspace observations. A revision may replace its own FITS file. For an existing file without a workspace owner, the application asks you to choose a different destination, explicitly replace the file, or cancel. The same collision policy applies to JSON exports.
 
 FITS products include polarization-specific spectral metadata, BBC identifiers, physical units, applied calibration coefficients and calibration provenance.
 

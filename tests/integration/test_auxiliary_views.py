@@ -30,7 +30,8 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         )
         earlier = SimpleNamespace(mjd=60000, isotime="2023-02-25T01:02:03.456", EL=28.251, AZ=301.456)
         window.advanced_properties_view.set_scans([first, earlier])
-        for action in (window.show_advanced_informations_a, window.about_menu_a, window.reduction_help_action):
+        window.advanced_properties_view.show()
+        for action in (window.about_menu_a, window.reduction_help_action):
             action.trigger()
         app.processEvents()
         properties, about, help_dialog = window.advanced_properties_view, window.about_view, window.help_view

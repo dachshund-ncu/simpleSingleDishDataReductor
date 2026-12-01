@@ -1,0 +1,701 @@
+from pathlib import Path
+from threading import Event
+from time import monotonic
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from simpleSingleDishDataReductor.data import exports
+from simpleSingleDishDataReductor.data.caltabClass import caltab
+from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage
+
+
+@pytest.fixture
+def workspace_gui(tmp_path, monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+
+    app = QApplication.instance() or QApplication([])
+    windows, calls, messages = [], [], []
+    archives = [str(tmp_path / filename) for filename in ("alpha.tar.bz2", "beta.tar.bz2", "gamma.tar.bz2")]
+
+    def read(filename, on_off):
+        calls.append((filename, on_off))
+        channel = np.arange(4096.)
+        mjd = 60000.
+        pairs = []
+        scans = []
+        for pair in range(3):
+            values = np.array([
+                channel / 16 + (pair + bbc + 1) * np.sin(channel / (3 + bbc))
+                for bbc in range(4)
+            ])
+            pairs.append(SimpleNamespace(pols=values, backupPols=values.copy(), mjd=mjd + pair / 1440))
+            for _ in range(2):
+                scans.append(SimpleNamespace(
+                    sourcename="Same source", isotime="2023-02-25T00:00:00",
+                    mjd=mjd + len(scans) / 1440, NNch=len(channel),
+                    rest=np.arange(6600., 6604.), bw=np.full(4, 4.), vlsr=np.arange(4.),
+                    tsys=np.full(4, 1000. * (pair + 1)), AZ=45., EL=60.,
+                    rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
+                ))
+        return SimpleNamespace(scans=scans, mergedScans=pairs, mjd=mjd)
+
+    monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", read)
+    monkeypatch.setattr(mainWindowWidget, "display_message", lambda _, message: messages.append(message))
+    monkeypatch.setattr(mainWindowWidget, "display_caltab_prompt", lambda *_: None)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    def open_window(paths=None, *, calibrate=False):
+        window = mainWindowWidget(
+            target_filenames=archives if paths is None else paths, calibrate=calibrate,
+            output_directory=tmp_path, preferences=BbcPreferences(tmp_path / "preferences.ini"),
+        )
+        monkeypatch.setattr(window, "_confirm", lambda *_: True)
+        windows.append(window)
+        app.processEvents()
+        return window
+
+    yield SimpleNamespace(open=open_window, app=app, archives=archives, calls=calls, messages=messages)
+    for window in windows:
+        window.close()
+        app.processEvents()
+        sip.delete(window)
+
+
+def select_row(window, index):
+    view = window.startup_view
+    view.table.setCurrentCell(index, 0)
+    view.open.click()
+
+
+def accept_and_summarize(window):
+    data = window.data
+    data.fitBoundsChannels = [[1, 18], [42, 64]]
+    data.setFitOrder(2)
+    window.scanStacker.addToStack.click()
+    window.scanStacker.discardFromStack.click()
+    window.scanStacker.finishPol.click()
+    assert window.polEnd.isVisible()
+
+
+def finish_observation(window, *, manual=False):
+    for pol in ("LHC", "RHC"):
+        assert window.data.selection.polarization == pol
+        accept_and_summarize(window)
+        if manual:
+            window.polEnd.setManualCal.click()
+            window.calCoeffChanger.setText(2. if pol == "LHC" else 3.)
+            window.calCoeffChanger.apply.click()
+        window.polEnd.goToNextPol.click()
+
+
+def test_lazy_selection_duplicate_add_and_retry(workspace_gui, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFileDialog
+
+    gui = workspace_gui
+    window = gui.open()
+    first, second, third = window.workspace.entries.values()
+    assert window.startup_view.isVisible()
+    assert gui.calls == []
+    window.startup_view.table.setCurrentCell(1, 0)
+    window.startup_view.mode.setCurrentIndex(1)
+    assert second.on_off and not first.on_off
+    window.startup_view.table.setCurrentCell(0, 0)
+    window.activateWindow()
+    window.startup_view.table.setFocus()
+    gui.app.processEvents()
+    QTest.keyClick(window.startup_view.table, Qt.Key.Key_Return)
+    assert gui.calls == [(gui.archives[0], False)]
+    first_session = window.data
+    QTest.keyClick(window, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert window.startup_view.isVisible()
+    select_row(window, 1)
+    assert gui.calls[-1] == (gui.archives[1], True)
+    assert first.session is first_session and third.session is None
+    extra = str(Path(gui.archives[0]).with_name("additional.tar.bz2"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: ([gui.archives[0], extra], ""))
+    window.load_file_menu_a.trigger()
+    assert "Already in the workspace" in window.statusBar().currentMessage()
+    assert len(window.workspace.entries) == 4 and len(gui.calls) == 2
+
+    with monkeypatch.context() as patch:
+        def unreadable(*args):
+            raise OSError("Unreadable archive")
+
+        patch.setattr(window, "_load_session", unreadable)
+        select_row(window, 2)
+        assert window.startup_view.isVisible()
+        assert third.load_error == "Unreadable archive"
+        assert third.status is Lifecycle.NOT_STARTED
+        assert "Retry" in window.startup_view.open.text().replace("&", "")
+        assert first.session is first_session
+    select_row(window, 2)
+    assert third.status is Lifecycle.IN_PROGRESS
+    assert third.load_error is None
+
+
+def test_archive_loading_feedback_is_visible_during_read(workspace_gui, monkeypatch):
+    from PyQt6.QtWidgets import QProgressBar
+
+    window = workspace_gui.open()
+    first, *_ = window.workspace.entries.values()
+    load = window._load_session
+    attempts = []
+
+    def observe_loading(archive, *options):
+        assert window.loading_notice.isVisible()
+        assert window.loading_archive.text() == first.filename
+        progress = window.loading_notice.findChild(QProgressBar, "archiveLoadingProgress")
+        assert progress.isVisible()
+        assert (progress.minimum(), progress.maximum()) == (0, 0)
+        assert archive == first.archive
+        attempts.append(archive)
+        if len(attempts) == 1:
+            raise OSError("Unreadable archive")
+        return load(archive, *options)
+
+    def verify_error(message):
+        assert not window.loading_notice.isVisible()
+        assert "Unreadable archive" in message
+
+    monkeypatch.setattr(window, "_load_session", observe_loading)
+    monkeypatch.setattr(window, "display_message", verify_error)
+    select_row(window, 0)
+    assert window.startup_view.isVisible()
+    assert first.load_error == "Unreadable archive"
+    select_row(window, 0)
+    assert window.scanStacker.isVisible()
+    assert not window.loading_notice.isVisible()
+    window.workspace_back.click()
+    select_row(window, 0)
+    assert len(attempts) == 2
+    assert not window.loading_notice.isVisible()
+
+
+def test_resume_all_four_stages_without_refitting(workspace_gui, monkeypatch):
+    gui = workspace_gui
+    window = gui.open()
+    first, second, _ = window.workspace.entries.values()
+    select_row(window, 0)
+    session = window.data
+
+    def suspend_and_resume(stage):
+        assert first.stage is stage
+        expected_ranges = window._plots()[range_name].viewRange()
+        preview = window._scan_preview
+        with monkeypatch.context() as patch:
+            def unexpected(*args, **kwargs):
+                pytest.fail("Resuming should reuse the retained fit and stack preview")
+
+            patch.setattr(session, "fitChebyForScan", unexpected)
+            patch.setattr(session, "stack_mean", unexpected)
+            window.workspace_back.click()
+            select_row(window, 1)
+            assert window.data is second.session
+            if second.session.fitOrder != 1:
+                second.session.fitBoundsChannels = [[1, 25], [35, 64]]
+                second.session.setFitOrder(1)
+                window.scanStacker.discardFromStack.click()
+            assert second.session.scans_proceed[0] == "DISCARDED"
+            gui.app.processEvents()
+            window.workspace_back.click()
+            select_row(window, 0)
+            gui.app.processEvents()
+        assert window.data is session
+        assert first.stage is stage
+        assert window._scan_preview is preview
+        np.testing.assert_allclose(window._plots()[range_name].viewRange(), expected_ranges, atol=1e-10)
+
+    for polarization in ("LHC", "RHC"):
+        assert session.selection.polarization == polarization
+        session.fitBoundsChannels = [[1, 20], [40, 64]]
+        session.setFitOrder(2)
+        window.scanStacker.addToStack.click()
+        assert session.scansInStack == [0]
+        scan_widget = window.scanStacker
+        range_name = "scan_zoom"
+        scan_widget.automaticReduction.click()
+        scan_widget._scanStackingWidget__makeAfterClickActionOnAutoPlot(1e99)
+        scan_widget.newOtherPropsFigure.setTotalFluxDiscarded(0)
+        roles = scan_widget.newOtherPropsFigure.amplitude_roles()
+        suspend_and_resume(Stage.SCANS)
+        assert scan_widget.autoRedMode and scan_widget.autoThreshold == 1e99
+        assert scan_widget.newOtherPropsFigure.amplitude_roles() == roles
+        scan_widget.removeChannels.click()
+        window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(14.)
+        window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(16.)
+        window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(18.)
+        assert window.actualScanNumber == 1
+        range_name = "scan_zoom"
+        window._plots()[range_name].setRange(xRange=(9, 41), yRange=(-5, 6), padding=0)
+        suspend_and_resume(Stage.SCANS)
+        assert window.actualScanNumber == 1
+        assert window.scanStacker.removeChannelsMode
+        assert window.scanStacker.removeChannelsTab == [[14., 16.]]
+        assert window.scanStacker.tmpChans == [18.]
+        assert window.scanStacker.clickedOnce
+        assert window.scanStacker.newScanFigure.selection_lines() == (
+            (14., "removal"), (16., "removal"), (18., "removal"),
+        )
+        window.scanStacker.performRemoval.click()
+        window.scanStacker.discardFromStack.click()
+        window.scanStacker.finishPol.click()
+
+        data = window.data
+        interval = sorted(data.velTab[window.actualBBC - 1, 9:13])
+        window.polEnd.setRemoveChansMode()
+        window.polEnd.removeChannelsTab = [[interval[0], interval[-1]]]
+        window.polEnd.performRemoval.click()
+        edited = session.finalFitRes.copy()
+        window.polEnd.setManualCal.click()
+        window.calCoeffChanger.setText(2.)
+        window.calCoeffChanger.apply.click()
+        window.polEnd.tmpChans = [interval[0]]
+        window.polEnd.clickedOnce = True
+        window.polEnd.newPolEndFig.drawVline(interval[0], "removal")
+        range_name = "final_edit"
+        window._plots()[range_name].setRange(xRange=(interval[0], interval[-1]), yRange=(-3, 4), padding=0)
+        suspend_and_resume(Stage.SUMMARY)
+        assert window.polEnd.isVisible() and window.polEnd.removeChannelsMode
+        assert window.polEnd.tmpChans == [interval[0]]
+        assert window.polEnd.clickedOnce
+        assert session.scansInStack == [0]
+        assert session.scans_proceed == ["ADDED", "DISCARDED", "NOT_PROCEEDED"]
+        np.testing.assert_array_equal(session.finalFitRes, 2 * edited)
+        assert session.applied_coefficients[polarization] == 2.
+        assert session.selection.bbcs == (3, 2)
+        if polarization == "RHC":
+            assert session.bbcs_used == [3, None]
+            assert session.finalLHC.size
+        window.polEnd.goToNextPol.click()
+    assert first.status is Lifecycle.COMPLETED
+    assert len(gui.calls) == 2
+
+
+def test_export_failure_retry_completed_review_and_theme(workspace_gui, monkeypatch):
+    gui = workspace_gui
+    window = gui.open()
+    one, two, three = window.workspace.entries.values()
+    select_row(window, 1)
+    window.workspace_back.click()
+    select_row(window, 0)
+    real_publish = exports.publish
+    attempts = []
+
+    def fail_once(*args, **options):
+        attempts.append(args[0])
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        return real_publish(*args, **options)
+
+    monkeypatch.setattr(exports, "publish", fail_once)
+    finish_observation(window, manual=True)
+    assert one.status is Lifecycle.IN_PROGRESS
+    assert "disk full" in one.export_error
+    assert one.fits_path is None and one.fits_destination is not None
+    data = one.session
+    left, right = data.finalLHC.copy(), data.finalFitRes.copy()
+    window.workspace_back.click()
+    assert "FITS export failed" in window.startup_view.table.item(0, 4).text()
+    select_row(window, 1)
+    assert window.data is two.session
+    for theme in ("light", "dark"):
+        next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+        assert window.scanStacker.isVisible()
+    window.workspace_back.click()
+    select_row(window, 0)
+    assert "Retry" in window.polEnd.goToNextPol.text()
+    window.polEnd.goToNextPol.click()
+    assert one.status is Lifecycle.COMPLETED and one.fits_path.exists()
+    assert two.status is Lifecycle.IN_PROGRESS and three.status is Lifecycle.NOT_STARTED
+    np.testing.assert_array_equal(data.finalLHC, left)
+    np.testing.assert_array_equal(data.finalRHC, right)
+    with fits.open(one.fits_path) as product:
+        assert product[1].header["CALCOEF1"] == 2.
+        assert product[1].header["CALCOEF2"] == 3.
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Reviewing finalized data must not recompute or publish")
+
+    for name in ("calibrate", "clearStack", "getFinalPols"):
+        monkeypatch.setattr(data, name, unexpected)
+    window.workspace_back.click()
+    for theme in ("light", "dark"):
+        next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+        assert window.startup_view.isVisible()
+        assert all(state in window.startup_view.summary.text() for state in ("Not started 1", "In progress 1",
+                                                                              "Completed with warning 1"))
+    select_row(window, 0)
+    assert window.finishW.isVisible()
+    assert window.finishW.export_path.text() == str(one.fits_path)
+    assert "MANUAL" in window.finishW.calibration.text()
+    np.testing.assert_array_equal(window.finishW.fig.plotI.yData, left / 2 + right / 2)
+    np.testing.assert_array_equal(window.finishW.fig.plotV.yData, right - left)
+    stacker = window.scanStacker
+    window.finishW.show_lhc.click()
+    assert stacker.isVisible() and stacker.addToStack.isEnabled()
+    assert window.firstOrderFit.isEnabled()
+    stacker.newStackedFigure.p.setYRange(-3, 5, padding=0)
+    review_range = stacker.newStackedFigure.p.viewRange()[1]
+    for pol, bbc in (("LHC", 3), ("RHC", 2)):
+        record = data.polarization_reviews[pol]
+        assert record.bbc == bbc
+        assert record.decisions == ("ADDED", "DISCARDED", "NOT_PROCEEDED")
+        assert record.accepted_baselines[0].order == 2
+        assert f"BBC {bbc}" in stacker.context_label.text()
+        assert "Unclassified" in stacker.revision_details.text()
+        np.testing.assert_array_equal(data.stack[0], record.residuals[0])
+        np.testing.assert_array_equal(stacker.newStackedFigure.stackPlot.yData, record.mean)
+        stacker.prevScan.trigger()
+        assert "Rejected" in stacker.revision_details.text()
+        if pol == "LHC":
+            window.review_rhc.click()
+    window.review_lhc.click()
+    assert window.actualScanNumber == 1
+    assert stacker.newStackedFigure.p.viewRange()[1] == review_range
+    assert data.selection.polarization == "LHC"
+    assert one.status is Lifecycle.COMPLETED
+    window.show_advanced_informations_a.trigger()
+    assert window.advanced_properties_view.isVisible()
+    window.workspace_back.click()
+    assert not window.advanced_properties_view.isVisible()
+    select_row(window, 1)
+    assert window.scanStacker is stacker
+    assert not stacker.revision_details.isVisible()
+    assert stacker.addToStack.isVisible() and stacker.addToStack.isEnabled()
+    assert len(attempts) == 2
+    assert data.selection.polarization == "LHC"
+    assert data.saved_calibration["RHC"][0] == 3.
+
+
+def test_observation_epoch_and_completed_calibration_warnings(workspace_gui, monkeypatch, tmp_path):
+    gui = workspace_gui
+    window = gui.open(calibrate=True)
+    first, second, _ = window.workspace.entries.values()
+
+    def table(left, right):
+        return caltab.from_text("Coverage", (5, 8), [
+            {"text": samples, "name": name, "url": None, "sha256": digit * 64}
+            for samples, name, digit in ((left, "left", "a"), (right, "right", "b"))
+        ], "coverage-generation")
+
+    select_row(window, 0)
+    # LHC has coverage later than the observation. RHC has earlier coverage.
+    window.data.replace_calibration_tables((table("10001 2\n10002 4", "9998 6\n9999 3"),))
+    for pol, coefficient, endpoint in (("LHC", 2., 60001.), ("RHC", 3., 59999.)):
+        accept_and_summarize(window)
+        point = window.polEnd.calCoeffFig.usedCalCoeffPlot
+        np.testing.assert_array_equal(point.xData, [60000.])
+        np.testing.assert_array_equal(point.yData, [coefficient])
+        assert window.data.applied_provenance[pol].epochs == (endpoint, endpoint)
+        warning = window.calibration_warning_label
+        assert warning.isVisible()
+        assert pol in warning.text() and "outside calibration coverage" in warning.text()
+        assert f"from MJD {endpoint:.6f}" in warning.text()
+        window.polEnd.goToNextPol.click()
+    assert first.status is Lifecycle.COMPLETED
+    assert "LHC:" in window.calibration_warning_label.text()
+    assert "RHC:" in window.calibration_warning_label.text()
+    assert "BBC 3" in window.finishW.calibration.text()
+    assert "coverage" in window.finishW.calibration.text()
+    for internal in ("SHA-256", "coverage-generation", "a" * 64):
+        assert internal not in window.finishW.calibration.text()
+    assert not window.polEnd.calCoeffFig.pCalCoeffs.titleLabel.text
+    with fits.open(first.fits_path) as product:
+        assert product[1].header["CALSHA1"] == "a" * 64
+        assert product[1].header["CALGEN1"] == "coverage-generation"
+        assert product[1].header["CALOBS1"] == 60000.
+        assert product[1].header["CALMJD1A"] == 60001.
+        assert product[1].header["CALMJD2A"] == 59999.
+        provenance_keys = ("CALSHA1", "CALSHA2", "CALGEN1", "CALGEN2", "CALMJD1A", "CALMJD2A", "CALCOEF1", "CALCOEF2")
+        provenance = {key: product[1].header[key] for key in provenance_keys}
+
+    window.finishW.show_rhc.click()
+    window.scanStacker.finishPol.click()
+    window.polEnd.setRemoveChansMode()
+    axis = window.data.velTab[window.actualBBC - 1]
+    window.polEnd.removeChannelsTab = [[axis[106], axis[110]]]
+    window.polEnd.performRemoval.click()
+    assert first.status is Lifecycle.IN_PROGRESS
+    window.polEnd.goToNextPol.click()
+    assert first.status is Lifecycle.COMPLETED
+    with fits.open(first.fits_path) as product:
+        assert {key: product[1].header[key] for key in provenance_keys} == provenance
+
+    window.workspace_back.click()
+    select_row(window, 1)
+    window.changeBBCRHCActions[2].trigger()  # The same grid for both polarizations.
+    window.data.replace_calibration_tables((table("9999 2\n10001 4", "9999 2\n10001 4"),))
+    monkeypatch.setattr(window, "_choose_destination", lambda path, kind: tmp_path / "in-range.fits")
+    finish_observation(window)
+    assert second.status is Lifecycle.COMPLETED
+    assert not second.completion_warnings
+    assert not window.calibration_warning_label.isVisible()
+    window.workspace_back.click()
+    view = window.startup_view
+    assert view.table.cellWidget(0, 1).property("lifecycle") == "COMPLETED_WARNING"
+    assert view.table.cellWidget(1, 1).property("lifecycle") == "COMPLETED"
+    assert "outside calibration coverage" in view.table.item(0, 4).text()
+    assert "LHC and RHC spectral grids differ" in view.table.item(0, 4).text()
+    assert "Completed 1" in view.summary.text()
+    assert "Completed with warning 1" in view.summary.text()
+    view.table.setCurrentCell(0, 0)
+    assert "Applied 2 Jy/K from MJD 60001.000000" in view.detail.text()
+
+
+def test_same_source_output_collision_and_close_confirmation(workspace_gui, monkeypatch, tmp_path):
+    gui = workspace_gui
+    window = gui.open()
+    first, second, _ = window.workspace.entries.values()
+    select_row(window, 0)
+    finish_observation(window)
+    original = first.fits_path.read_bytes()
+    window.workspace_back.click()
+    select_row(window, 1)
+    alternative = tmp_path / "second-result.fits"
+    monkeypatch.setattr(window, "_choose_destination", lambda path, kind: alternative)
+    finish_observation(window)
+    assert "another workspace product" in gui.messages[-1]
+    assert first.fits_path.read_bytes() == original
+    assert second.fits_path == alternative
+    window.finishW.show_lhc.click()
+    window.scanStacker.addToStack.click()
+    window.scanStacker.finishPol.click()
+    second.fits_destination = first.fits_path
+    window.polEnd.goToNextPol.click()
+    assert "another workspace product" in gui.messages[-1]
+    assert second.status is Lifecycle.COMPLETED and second.fits_path == alternative
+    assert first.fits_path.read_bytes() == original
+    window.workspace_back.click()
+    select_row(window, 2)
+    window.workspace_back.click()
+    monkeypatch.setattr(window, "_confirm", lambda *args: False)
+    assert not window.close()
+    assert window.isVisible()
+    window.startup_view.table.setCurrentCell(0, 0)
+    window.startup_view.remove.click()
+    assert first.id in window.workspace.entries
+    monkeypatch.setattr(window, "_confirm", lambda *args: True)
+    window.startup_view.remove.click()
+    assert first.id not in window.workspace.entries
+    assert first.fits_path.read_bytes() == original
+    assert second.fits_path == alternative
+
+
+def test_refresh_is_adopted_by_suspended_origin_only(workspace_gui):
+    gui = workspace_gui
+    window = gui.open(calibrate=True)
+    one, two, _ = window.workspace.entries.values()
+    select_row(window, 0)
+    accept_and_summarize(window)
+    started, release = Event(), Event()
+    table = caltab.from_text("New table", (5, 8), [
+        {"text": "9999 2\n10001 4", "name": "left", "url": None, "sha256": "a" * 64},
+        {"text": "9999 3\n10001 5", "name": "right", "url": None, "sha256": "b" * 64},
+    ], "new-generation")
+
+    def refresh():
+        started.set()
+        assert release.wait(5)
+        return (table,)
+
+    one.session.calibration_cache = SimpleNamespace(refresh=refresh)
+    try:
+        window.download_caltabs()
+        assert started.wait(3)
+        window.workspace_back.click()
+        select_row(window, 1)
+        assert window.data is two.session
+        release.set()
+    finally:
+        release.set()
+        deadline = monotonic() + 5
+        while window._calibration_worker is not None and monotonic() < deadline:
+            gui.app.processEvents()
+        assert window._calibration_worker is None
+
+    assert not two.session.caltabs
+    assert one.session.caltabs == (table,)
+    assert one.session.available_calibration["LHC"][0] == 3.
+    assert one.session.applied_coefficients["LHC"] is None
+    window.workspace_back.click()
+    select_row(window, 0)
+    assert window.polEnd.useCalibrations.isEnabled()
+    assert window.polEnd.calCoeffFig.caltabPlot.xData.size == 2
+
+
+def test_single_archive_enters_reduction_and_exports_immediately(workspace_gui):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    gui = workspace_gui
+    window = gui.open(gui.archives[:1])
+    [entry] = window.workspace.entries.values()
+    assert window.scanStacker.isVisible() and not window.startup_view.isVisible()
+    window.activateWindow()
+    gui.app.processEvents()
+    QTest.keyClick(window, Qt.Key.Key_P)
+    assert window.scanStacker.isVisible()
+
+    finish_observation(window)
+    assert entry.status is Lifecycle.COMPLETED
+    assert entry.fits_path.exists()
+    assert window.finishW.isVisible()
+
+    window.finishW.endDataReduction.click()
+    assert window.isVisible() and window.startup_view.isVisible()
+    assert entry.status is Lifecycle.COMPLETED
+    assert entry.fits_path.exists()
+    select_row(window, 0)
+    assert window.finishW.isVisible()
+    QTest.keyClick(window, Qt.Key.Key_P)
+    assert window.isVisible() and window.startup_view.isVisible()
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    assert window.scanStacker.isVisible() and window.scanStacker.revision_details.isVisible()
+    QTest.keyClick(window, Qt.Key.Key_P)
+    assert window.isVisible() and window.startup_view.isVisible()
+
+
+@pytest.mark.parametrize("pol", ["LHC", "RHC"])
+def test_edit_completed_polarization_and_retry_atomic_export(workspace_gui, monkeypatch, pol):
+    gui = workspace_gui
+    window = gui.open()
+    entry, other, _ = window.workspace.entries.values()
+    select_row(window, 1)
+    accept_and_summarize(window)
+    other_residual = other.session.stack[0].copy()
+    window.workspace_back.click()
+    select_row(window, 0)
+    data = window.data
+    original_finals = {}
+    pending = [74.]
+    for current in ("LHC", "RHC"):
+        data.setFitOrder(2)
+        data.set_scan_fit_bounds([[1, 18], [42, 64]])
+        scan = window.scanStacker
+        scan.removeChannels.click()
+        scan.removeChannelsTab = [[20., 24.]]
+        scan.performRemoval.click()
+        scan.addToStack.click()
+        scan.discardFromStack.click()
+        scan._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(pending[0])
+        scan.finishPol.click()
+        assert window.polEnd.isVisible()
+        window.polEnd.setRemoveChansMode()
+        velocities = data.velTab[data.actualBBC - 1]
+        window.polEnd.removeChannelsTab = [[velocities[33], velocities[38]]]
+        window.polEnd.performRemoval.click()
+        window.polEnd.setManualCal.click()
+        window.calCoeffChanger.setText(2. if current == "LHC" else 3.)
+        window.calCoeffChanger.apply.click()
+        original_finals[current] = data.finalFitRes.copy()
+        window.polEnd.goToNextPol.click()
+    assert entry.status is Lifecycle.COMPLETED
+    product = entry.fits_path
+    original_file = product.read_bytes()
+    unaffected = "RHC" if pol == "LHC" else "LHC"
+    other_record = data.polarization_reviews[unaffected]
+    saved_calibration = data.saved_calibration.copy()
+
+    (window.finishW.show_lhc if pol == "LHC" else window.finishW.show_rhc).click()
+    record = data.polarization_reviews[pol]
+    assert entry.status is Lifecycle.COMPLETED
+    assert data.selection.polarization == pol and data.actualBBC == record.bbc
+    assert data.scansInStack == [0]
+    assert data.scans_proceed == ["ADDED", "DISCARDED", "NOT_PROCEEDED"]
+    assert data.fitOrder == 2 and data.fitBoundsChannels == [[1, 18], [42, 64]]
+    assert window.actualScanNumber == 2
+    assert scan.tmpChans == pending
+    np.testing.assert_array_equal(data.stack[0], record.residuals[0])
+    np.testing.assert_array_equal(data.obs.mergedScans[0].pols[record.bbc - 1], record.edited_scans[0])
+    scan.finishPol.click()
+    np.testing.assert_array_equal(data.finalFitRes, original_finals[pol])
+    assert entry.status is Lifecycle.COMPLETED
+    window.polEnd.backToPol.click()
+
+    scan.addToStack.click()
+    assert data.scansInStack == [0, 2]
+    assert entry.status is Lifecycle.IN_PROGRESS
+    assert not data.has_editable_final
+    assert product.read_bytes() == original_file
+    scan.finishPol.click()
+    assert data.has_editable_final
+    factor, _ = saved_calibration[pol]
+    np.testing.assert_array_equal(data.finalFitRes, data.stack_mean() * factor)
+    assert not np.array_equal(data.finalFitRes, original_finals[pol])
+    assert data.applied_coefficients[pol] == factor
+    window.workspace_back.click()
+    assert window.startup_view.table.cellWidget(0, 1).property("lifecycle") == "IN_PROGRESS"
+    select_row(window, 1)
+    np.testing.assert_array_equal(other.session.stack[0], other_residual)
+    window.workspace_back.click()
+    select_row(window, 0)
+    assert window.data is data and window.polEnd.isVisible()
+    publish = exports.os.replace
+
+    def fail_replacement(source, target):
+        if Path(target) == product:
+            raise OSError("replacement blocked")
+        return publish(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(exports.os, "replace", fail_replacement)
+        window.polEnd.goToNextPol.click()
+        assert entry.status is Lifecycle.IN_PROGRESS and "replacement blocked" in entry.export_error
+        assert product.read_bytes() == original_file
+        np.testing.assert_array_equal(getattr(data, f"final{pol}"), original_finals[pol])
+    window.polEnd.goToNextPol.click()
+    assert entry.status is Lifecycle.COMPLETED and entry.fits_path == product
+    assert entry.grid_warning
+    assert product.read_bytes() != original_file
+    assert data.polarization_reviews[unaffected] is other_record
+    assert data.polarization_reviews[pol].accepted == (0, 2)
+    assert data.saved_calibration == saved_calibration
+    np.testing.assert_array_equal(getattr(data, f"final{unaffected}"), original_finals[unaffected])
+    assert gui.calls == [(gui.archives[1], False), (gui.archives[0], False)]
+
+
+def test_revise_both_polarizations_before_export(workspace_gui):
+    window = workspace_gui.open()
+    select_row(window, 0)
+    entry = window.active_entry
+    finish_observation(window)
+    destination = entry.fits_path
+    original = destination.read_bytes()
+
+    def set_coefficient(factor):
+        window.scanStacker.finishPol.click()
+        window.polEnd.setManualCal.click()
+        window.calCoeffChanger.setText(factor)
+        window.calCoeffChanger.apply.click()
+
+    window.finishW.show_lhc.click()
+    set_coefficient(2.)
+    window.polEnd.goToNextPol.click()
+    assert "same calibration units" in workspace_gui.messages[-1]
+    assert entry.status is Lifecycle.IN_PROGRESS and destination.read_bytes() == original
+    window.review_rhc.click()
+    assert entry.stage is Stage.SCANS
+    set_coefficient(3.)
+    window.review_lhc.click()
+    assert window.polEnd.isVisible()
+    assert window.data.applied_coefficients["LHC"] == 2.
+    window.polEnd.goToNextPol.click()
+    assert window.polEnd.isVisible() and window.data.selection.polarization == "RHC"
+    assert window.data.applied_coefficients["RHC"] == 3.
+    assert destination.read_bytes() == original
+    window.polEnd.goToNextPol.click()
+    assert entry.status is Lifecycle.COMPLETED and entry.fits_path == destination
+    with fits.open(destination) as product:
+        assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == "Jy"
+        assert product[1].header["CALCOEF1"] == 2.
+        assert product[1].header["CALCOEF2"] == 3.

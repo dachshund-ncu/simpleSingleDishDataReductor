@@ -15,24 +15,37 @@ from .calibrationUpdate import CalibrationUpdate
 from .preferences import BbcPreferences, THEMES
 from .scanStackingWidget import scanStackingWidget
 from .polEndWidget import polEndWidget
-from .finishWidget import finishWidgetP
+from .finishWidget import calibration_text, finishWidgetP
 from .fitOrderChangeWidget import changeOrder
 from .manualCalCoeffSetter import changeCalCoeffWindow
 from .ui_elements.custom_menu import CustomMenu
+from .ui_elements.custom_widget import Panel
 from .extended_inormation_widget import ObservationPropertiesDialog
 from .help_dialog import HelpDialog
 import numpy as np
 import logging
-from tarfile import TarError
+from pathlib import Path
+from uuid import UUID
 
 from astropy.io.fits import VerifyError
 import functools as fctls
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.numerics import channel_mask
+from simpleSingleDishDataReductor.data.exports import observation_stem
+from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
 from .icons import bind_icon, refresh_icon
+from .workspace_state import ScanPreview, ViewState, restore_fields, restore_ranges, save_fields, save_ranges
+from .workspace_view import WorkspaceView
 
 
 logger = logging.getLogger(__name__)
+
+SCAN_FIELDS = ("fitBoundsChannels", "removeChannelsTab", "tmpChans", "clickedOnce",
+               "fitDone", "removeDone", "autoThreshold")
+SCAN_DECISIONS = {"ADDED": "Accepted", "DISCARDED": "Rejected", "NOT_PROCEEDED": "Unclassified"}
+SUMMARY_FIELDS = ("fitBoundChannels", "removeChannelsTab", "tmpChans", "clickedOnce",
+                  "fitDone", "removeDone", "zoomDone")
+
 
 class mainWindowWidget(QtWidgets.QMainWindow):
     # -- init --
@@ -41,7 +54,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             software_path: str | None = None,
             target_filename: str | None = None,
             is_on_off: bool = False,
-            calibrate: bool = True, *, preferences=None):
+            calibrate: bool = True, *, preferences=None, target_filenames=(), output_directory=None):
         super().__init__()
         self.setVisible(False)
 
@@ -56,7 +69,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.target_filename = None
         self._default_on_off = is_on_off
         self.calibrate = calibrate
+        self._default_calibrate = calibrate
         self.data = None
+        self.workspace = Workspace(Path.cwd() if output_directory is None else Path(output_directory))
+        self.active_entry = None
+        self._view_states: dict[UUID, ViewState] = {}
+        self._loading = False
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
         self.theme = self.preferences.load_theme()
@@ -70,24 +88,43 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__declareMenu()
         self.__declareAndPlaceCustomWidgets()
         self.__connectButtonsToSlots()
-        self.download_caltabs_a.setEnabled(self.calibrate)
-
 
         bind_icon(self, "satellite-dish-solid", window=True)
         available = self.screen().availableGeometry()
         self.resize(min(1366, available.width()), min(780, available.height() - 48))
+        geometry = self.preferences.load_window_geometry()
+        if geometry:
+            self.restoreGeometry(geometry)
         self.setVisible(True)
-        if target_filename is not None:
-            self.__open_observation(target_filename, is_on_off)
+        self.show_workspace()
+        initial = [target_filename] if target_filename is not None else []
+        self.add_archives([*initial, *target_filenames])
 
     def closeEvent(self, event):
+        if self._loading:
+            event.ignore()
+            return
+        unfinished = [entry for entry in self.workspace.entries.values()
+                      if entry.status is Lifecycle.IN_PROGRESS]
+        if unfinished and not self._close_after_refresh:
+            count = len(unfinished)
+            if not self._confirm("Close workspace",
+                                 f"Close the workspace and discard {count} unfinished reduction(s)?"):
+                event.ignore()
+                return
         if self._calibration_worker is not None:
             self._close_after_refresh = True
+            self.setEnabled(False)
             self.statusBar().showMessage("Closing when the calibration update finishes…")
             event.ignore()
             return
-        QtWidgets.QApplication.instance().quit()
+        self.preferences.save_window_geometry(self.saveGeometry())
         event.accept()
+
+    def _confirm(self, title, message):
+        buttons = QtWidgets.QMessageBox.StandardButton
+        return QtWidgets.QMessageBox.question(self, title, message, buttons.Yes | buttons.No,
+                                               buttons.No) == buttons.Yes
 
     @property
     def is_on_off(self) -> bool:
@@ -105,45 +142,277 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def lhcReduction(self) -> bool:
         return self.data.selection.polarization == "LHC"
 
-    def __open_observation(self, filename: str, on_off: bool) -> bool:
-        try:
-            data = dataContainter(
-                software_path=self.software_path,
-                target_filename=filename,
-                onOff=on_off,
-                load_calibration=self.calibrate,
-                bbcs=self._selected_bbcs,
-            )
-        except (OSError, EOFError, TarError, ValueError, LookupError, ImportError, AttributeError, TypeError) as exc:
-            logger.exception("Could not load observation %s", filename)
-            self.display_message(f"Could not load {filename}: {exc}")
-            return False
+    def add_archives(self, paths):
+        if self._loading or self._close_after_refresh:
+            return
+        was_empty = not self.workspace.entries
+        added, duplicates = self.workspace.add(
+            paths, on_off=self._default_on_off, calibrate=self._default_calibrate, bbcs=self._selected_bbcs,
+        )
+        if was_empty and len(added) == 1:
+            self.enter_observation(added[0])
+        elif added:
+            self.show_workspace()
+        if duplicates:
+            names = ", ".join(str(path) for path in duplicates)
+            self.statusBar().showMessage(f"Already in the workspace: {names}")
 
-        self.data = data
-        self.target_filename = filename
+    def _load_session(self, archive, on_off, calibrate, bbcs):
+        return dataContainter(
+            software_path=self.software_path, target_filename=str(archive), onOff=on_off,
+            load_calibration=calibrate, bbcs=bbcs,
+        )
+
+    def _initialize_entry(self, entry, **options):
+        self._loading = True
+        self.loading_archive.setText(entry.filename)
+        self.loading_notice.show()
+        self.top_bar.show()
+        self.statusBar().showMessage(f"Loading {entry.filename}…")
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            entry.initialize(self._load_session, **options)
+        except Exception as exc:
+            logger.exception("Could not load observation %s", entry.archive)
+            error = f"Could not load {entry.filename}: {exc}"
+        else:
+            return True
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            self.loading_notice.hide()
+            self.top_bar.setVisible(self.active_entry is not None)
+            self._loading = False
+            self.statusBar().clearMessage()
+        self.display_message(error)
+        return False
+
+    def enter_observation(self, entry):
+        if self._loading or self._close_after_refresh or entry is self.active_entry:
+            return
+        fresh = entry.session is None
+        if fresh and not self._initialize_entry(entry):
+            if self.active_entry is None:
+                self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
+            return
+        if self.active_entry is not None:
+            self._suspend_observation()
+        else:
+            self.startup_view.remember_position()
+        self._bind_entry(entry, fresh=fresh)
+        if fresh:
+            self.__check_calibration_coverage()
+
+    def _bind_entry(self, entry, *, fresh):
+        self.active_entry = entry
+        self.data = entry.session
+        self.target_filename = str(entry.archive)
+        self.calibrate = entry.calibrate
         self.__initialize_data_reduction_parameters()
-        scan = data.obs.scans[0]
-        self.setWindowTitle(f"{scan.sourcename} {scan.isotime}")
-        self.__display_initial_informations()
-        return True
+        self.startup_view.hide()
+        self.scanStacker.set_revision_mode(False)
+        self.review_final.hide()
+        self.review_lhc.hide()
+        self.review_rhc.hide()
+        self.finishW.hide()
+        self.polEnd.hide()
+        self.scanStacker.hide()
+        self.__delete_bbc_menus()
+        self.advanced_properties_view.set_scans(self.data.obs.scans)
+        state = self._view_states.setdefault(entry.id, ViewState())
+        self.advanced_properties_view.table.verticalScrollBar().setValue(state.properties_scroll)
+        self.advanced_properties_view.table.clearSelection()
+        self.is_on_off_action.setChecked(entry.on_off)
+        if entry.status is Lifecycle.COMPLETED:
+            self.__finishDataReduction()
+        else:
+            self._revision_view = self.data.revision_polarization is not None
+            self.scanStacker.set_revision_mode(self._revision_view)
+            self._rebuild_bbc_menus()
+            stage = entry.stage
+            self.__reset_ui()
+            if fresh:
+                self.__setPolyFitMode()
+                self.__plotTimeInfo()
+                self.__plotScanNo(self.actualScanNumber)
+            else:
+                entry.stage = stage
+                self._restore_view(self._reduction_view_state())
+        self._update_context()
+        self.workspace_back.setFocus()
 
     def __initialize_data_reduction_parameters(self):
         self.actualScanNumber = 0
         self.timeInfoAlreadyPlotted = False
         self._manual_summary = set()
         self.mode: str | None = None
+        self._scan_preview = None
+        self._revision_view = False
 
-    def __display_initial_informations(self):
-        if self.data is not None:
-            self.__reset_ui()
-            self.__plotTimeInfo()
-            self.__plotScanNo(self.actualScanNumber)
-            self.__setPolyFitMode()
-            self.__add_bbc_menus()
-            self.__connect_bbc_menus()
-            self.__setCheckedBBCActions()
-            self.advanced_properties_view.set_scans(self.data.obs.scans)
-            self.__check_calibration_coverage()
+    def _plots(self):
+        scan = self.scanStacker.newScanFigure
+        diagnostics = self.scanStacker.newOtherPropsFigure
+        return dict(scan_top=scan.pTop, scan_zoom=scan.pZoom, stack=self.scanStacker.newStackedFigure.p,
+                    temperature=diagnostics.pTSys, amplitude=diagnostics.pTotal,
+                    final_edit=self.polEnd.newPolEndFig.pSpec, calibration=self.polEnd.calCoeffFig.pCalCoeffs,
+                    final=self.finishW.fig.p)
+
+    def _reduction_view_state(self):
+        state = self._view_states[self.active_entry.id]
+        if self._revision_view:
+            state = state.polarization_views.setdefault(self.data.selection.polarization, ViewState())
+        return state
+
+    def _save_reduction_view(self, state):
+        scan, summary = self.scanStacker, self.polEnd
+        state.stage = self.active_entry.stage
+        state.scan_index = self.actualScanNumber
+        state.manual_summary = self._manual_summary.copy()
+        state.scan_mode = "auto" if scan.autoRedMode else "remove" if scan.removeChannelsMode else "polyfit"
+        state.scan_selection = save_fields(scan, SCAN_FIELDS)
+        state.scan_lines = scan.newScanFigure.selection_lines()
+        state.amplitude_roles = scan.newOtherPropsFigure.amplitude_roles()
+        state.summary_mode = "zoom" if summary.zoomMode else "remove" if summary.removeChannelsMode else "fit"
+        state.summary_selection = save_fields(summary, SUMMARY_FIELDS)
+        state.summary_lines = summary.newPolEndFig.selection_lines()
+        state.ranges = save_ranges(self._plots())
+        state.preview = self._scan_preview
+        state.status_message = self.statusBar().currentMessage()
+        state.calibration_points = summary.calCoeffFig.caltabPlot.getData()
+
+    def _suspend_observation(self):
+        entry = self.active_entry
+        state = self._view_states[entry.id]
+        state.properties_scroll = self.advanced_properties_view.table.verticalScrollBar().value()
+        if self.finishW.isVisible():
+            state.ranges.update(save_ranges({"final": self.finishW.fig.p}))
+        else:
+            self._save_reduction_view(self._reduction_view_state())
+        self.orderChanger.hide()
+        self.calCoeffChanger.hide()
+        self.advanced_properties_view.hide()
+
+    def _restore_view(self, state):
+        self.actualScanNumber = state.scan_index
+        self._manual_summary = state.manual_summary.copy()
+        scan, summary = self.scanStacker, self.polEnd
+        scan.set_mode(state.scan_mode)
+        self.mode = {"auto": "AUTO", "remove": "Remove channels", "polyfit": "Polynomial fit"}[state.scan_mode]
+        restore_fields(scan, state.scan_selection)
+        for position, role in state.scan_lines:
+            scan.newScanFigure.drawVline(position, role)
+        self.__plotTimeInfo()
+        if state.amplitude_roles:
+            scan.newOtherPropsFigure.restore_amplitude_roles(state.amplitude_roles)
+        else:
+            self.__show_scan_decisions()
+        scan.perform_automated_reduction.setEnabled(scan.autoThreshold is not None)
+        self.__plotScanNo(self.actualScanNumber, preview=state.preview)
+        summary_modes = dict(fit=summary.setPolyFitMode, remove=summary.setRemoveChansMode, zoom=summary.setZoomMode)
+        summary_modes[state.summary_mode]()
+        restore_fields(summary, state.summary_selection)
+        for position, role in state.summary_lines:
+            summary.newPolEndFig.drawVline(position, role)
+        if state.calibration_points and state.calibration_points[0] is not None:
+            summary.plotCalCoeffsTable(*state.calibration_points)
+        if self.active_entry.stage is Stage.SUMMARY:
+            self._show_summary_view()
+            if self._revision_view and self.calibrate and not state.calibration_points:
+                self.__prepare_table_calibration()
+            self.__show_final_spectrum()
+        self.statusBar().showMessage(state.status_message)
+        restore_ranges(self._plots(), state.ranges)
+
+    @QtCore.pyqtSlot()
+    def show_workspace(self):
+        if self._loading or self._close_after_refresh:
+            return
+        if self.active_entry is not None:
+            self._suspend_observation()
+        self.active_entry = self.data = self.target_filename = None
+        self.calibrate = self._default_calibrate
+        self._scan_preview = None
+        self._revision_view = False
+        for view in (self.scanStacker, self.polEnd, self.finishW):
+            view.hide()
+        self.startup_view.set_entries(self.workspace.entries.values())
+        self.startup_view.show()
+        self.startup_view.table.setFocus()
+        self._update_context()
+        self.statusBar().clearMessage()
+
+    def _remove_entry(self, entry):
+        if entry.session is not None and not self._confirm(
+                "Remove observation", f"Remove {entry.filename} and discard its retained session?"):
+            return
+        self.startup_view.remember_position()
+        self.workspace.remove(entry)
+        self._view_states.pop(entry.id, None)
+        self.startup_view.set_entries(self.workspace.entries.values())
+
+    def _update_context(self):
+        entry = self.active_entry
+        in_progress = entry is not None and entry.status is Lifecycle.IN_PROGRESS
+        editing = in_progress or self._revision_view
+        self.context_bar.setVisible(entry is not None)
+        self.top_bar.setVisible(entry is not None or self._loading)
+        self.reload_file_menu_a.setEnabled(in_progress and not self._revision_view)
+        self.workspace_action.setEnabled(entry is not None)
+        self.shrtReviewToWorkspace.setEnabled(
+            entry is not None and (entry.status is Lifecycle.COMPLETED or self._revision_view)
+        )
+        self.changeOrderAction.setEnabled(editing)
+        self.save_scans_to_json_a.setEnabled(editing)
+        self.show_advanced_informations_a.setEnabled(entry is not None)
+        self.is_on_off_action.setEnabled(entry is None or (in_progress and not self._revision_view))
+        self.download_caltabs_a.setEnabled(editing and self.calibrate and self._calibration_worker is None)
+        for shortcut in self.edit_shortcuts:
+            shortcut.setEnabled(editing)
+        for shortcut in (self.shrtNextScan, self.shrtPrevScan):
+            shortcut.setEnabled(entry is not None)
+        if entry is None:
+            self.setWindowTitle(APP_NAME)
+            self.is_on_off_action.setChecked(self._default_on_off)
+            self.changeBbcLhc.setEnabled(False)
+            self.changeBbcRhc.setEnabled(False)
+            return
+        if not editing:
+            self.changeBbcLhc.setEnabled(False)
+            self.changeBbcRhc.setEnabled(False)
+        stage = entry.stage_label
+        if entry.status is Lifecycle.COMPLETED:
+            status = "Completed with warning" if entry.completion_warnings else "Completed"
+            stage = f"{status} · {stage}"
+        if self._revision_view:
+            if in_progress:
+                stage = f"Revision · {stage}"
+            pol = self.data.selection.polarization
+            self.review_final.setVisible(not in_progress)
+            self.review_lhc.setVisible(pol != "LHC")
+            self.review_rhc.setVisible(pol != "RHC")
+        self.context_label.setText(f"{entry.source} · {entry.filename} · {stage}")
+        self.context_label.setToolTip(str(entry.archive))
+        self.setWindowTitle(f"{entry.source} · {stage}")
+        if self.polEnd.isVisible():
+            stage_warning = self._calibration_coverage_warning()
+        elif self.finishW.isVisible():
+            stage_warning = "\n".join(entry.calibration_warnings.values())
+        else:
+            stage_warning = ""
+        self._show_calibration_warning(stage_warning)
+        self.export_error_label.setText(f"FITS export failed. {entry.export_error}" if editing and entry.export_error else "")
+        self.export_error_label.setVisible(bool(editing and entry.export_error))
+        self.fits_destination_button.setVisible(
+            editing and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction)
+        )
+        if self.fits_destination_button.isVisible():
+            self.fits_destination_button.setToolTip(str(entry.fits_destination or self._default_fits_path()))
+        if self.polEnd.isVisible():
+            self.polEnd.goToNextPol.setText(
+                "Retry FITS export" if entry.export_error else
+                "Finish revision" if self._revision_view else
+                "Finish polarization" if self.lhcReduction else "Finish reduction"
+            )
 
     def __check_calibration_coverage(self):
         if not self.calibrate or self.data is None:
@@ -165,7 +434,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if not epochs[0] <= date <= epochs[-1]:
                 used_epoch = epochs[0] if date < epochs[0] else epochs[-1]
                 warnings.append(
-                    f"{table.label} ({pol}, BBC {bbc}) does not cover observation MJD {date:.6f}. "
+                    f"{pol} (BBC {bbc}) does not cover observation MJD {date:.6f}. "
                     f"Coverage is MJD {epochs[0]:g} to {epochs[-1]:g}.\n"
                     f"Will use the nearest coefficient ({coefficient:g}) from MJD {used_epoch:g}."
                 )
@@ -174,30 +443,45 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __load_file_from_gui(self) -> None:
-        # 'self' is usually your QMainWindow or QWidget
-        file_filter = "Observation archive (*.tar.bz2);;All files (*.*)"
-
-        # getOpenFileName returns a tuple: (absolute_path, selected_filter)
-        absolute_path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            caption="Select archive (.tar.bz2)",
-            directory="",
-            filter=file_filter,
-            initialFilter="Observation archive (*.tar.bz2)"
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "Add observation archives", "", "Observation archives (*.tar.bz2)"
         )
-
-        if not absolute_path: return
-        self.__open_observation(absolute_path, self.is_on_off)
+        if paths:
+            self.add_archives(paths)
 
     @QtCore.pyqtSlot()
     def __reload_data(self) -> None:
-        if self.target_filename is not None:
-            self.__open_observation(self.target_filename, self.is_on_off)
+        self._reinitialize_active()
+
+    def _reinitialize_active(self, *, on_off=None):
+        entry = self.active_entry
+        if entry is None or entry.fits_path is not None or self._loading:
+            return
+        if not self._confirm("Reinitialize observation",
+                             f"Reinitialize {entry.filename} and discard its current reduction?"):
+            return
+        if self._initialize_entry(entry, reload=True, on_off=on_off, calibrate=self.calibrate):
+            self._view_states[entry.id] = ViewState()
+            self.orderChanger.hide()
+            self.calCoeffChanger.hide()
+            self.advanced_properties_view.hide()
+            self._bind_entry(entry, fresh=True)
+            self.__check_calibration_coverage()
 
     def __reset_ui(self) -> None:
-        self.__delete_bbc_menus()
-        self.scanStacker.finishPol.setText("Finish LHC")
-        self.polEnd.goToNextPol.setText("Finish polarization")
+        polarization = self.data.selection.polarization
+        self.scanStacker.finishPol.setText(f"Finish {polarization}")
+        self.polEnd.goToNextPol.setText("Finish polarization" if self.lhcReduction else "Finish reduction")
+        self.scanStacker.setFitDone()
+        self.scanStacker.setRemoveDone()
+        self.scanStacker.resetRemoveChans()
+        self.polEnd.setPolyFitMode()
+        self.polEnd.fitBoundChannels = []
+        self.polEnd.removeChannelsTab = []
+        self.polEnd.plotCalCoeffsTable([], [])
+        for name, plot in self._plots().items():
+            if name in ("stack", "temperature", "amplitude", "calibration", "final"):
+                plot.enableAutoRange()
         self.scanStacker.reset_plots()
         self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
         self.scanStacker.perform_automated_reduction.setEnabled(False)
@@ -206,13 +490,15 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
 
     def __show_scan_stacker(self):
+        self.active_entry.stage = Stage.SCANS
         self.startup_view.hide()
         self.polEnd.setVisible(False)
         self.finishW.setVisible(False)
         self.scanStacker.setVisible(True)
         self.changeBbcLhc.setEnabled(self.lhcReduction or self.data.bbcs_used[0] is None)
-        self.changeBbcRhc.setEnabled(True)
-        self.scanStacker.backToLhc.setVisible(not self.lhcReduction)
+        self.changeBbcRhc.setEnabled(not self._revision_view or not self.lhcReduction)
+        self.scanStacker.backToLhc.setVisible(not self.lhcReduction and not self._revision_view)
+        self._update_context()
 
     def __declareAndPlaceButtons(self):
         """
@@ -235,43 +521,117 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.shrtNextScan = QtGui.QShortcut(QtGui.QKeySequence('right'), self)
         self.shrtPrevScan = QtGui.QShortcut(QtGui.QKeySequence('left'), self)
         self.shrtNextPol = QtGui.QShortcut(QtGui.QKeySequence('n'), self)
-        self.shrtEndRed = QtGui.QShortcut(QtGui.QKeySequence('p'), self)
+        self.shrtReviewToWorkspace = QtGui.QShortcut(QtGui.QKeySequence('p'), self)
         self.shrtremoveChansMode = QtGui.QShortcut(QtGui.QKeySequence('r'), self)
         self.shrtfitPolyMode = QtGui.QShortcut(QtGui.QKeySequence('f'), self)
         self.shrtAutoRedMode = QtGui.QShortcut(QtGui.QKeySequence('i'), self)
         self.setDefaultRangeOnPolEndShrt = QtGui.QShortcut(QtGui.QKeySequence('b'), self)
         self.perform_auto_reduction_shortcut = QtGui.QShortcut(QtGui.QKeySequence('a'), self)
+        self.edit_shortcuts = [
+            *self.fit_order_shortcuts, self.shrtAddToStack, self.shrtDiscardToStack,
+            self.shrtNextPol, self.shrtremoveChansMode, self.shrtfitPolyMode, self.shrtAutoRedMode,
+            self.setDefaultRangeOnPolEndShrt, self.perform_auto_reduction_shortcut,
+        ]
 
     def __declareAndPlaceCustomWidgets(self):
         """
         Declares custom widgets, defined in separate files
         The archive opener is visible until an observation loads.
         """
-        self.startup_view = QtWidgets.QWidget()
-        startup_layout = QtWidgets.QVBoxLayout(self.startup_view)
-        startup_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        title = QtWidgets.QLabel(APP_NAME)
-        title.setObjectName("startupTitle")
-        title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        open_archive = QtWidgets.QPushButton("Open observation archive…")
-        open_archive.setProperty("role", "primary")
-        open_archive.clicked.connect(self.__load_file_from_gui)
-        startup_layout.addWidget(title)
-        startup_layout.addWidget(open_archive, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
-        self.layout.addWidget(self.startup_view, 0, 1, 2, 1)
+        self.context_bar = QtWidgets.QWidget()
+        self.context_bar.setProperty("reductionSidebar", True)
+        context = QtWidgets.QVBoxLayout(self.context_bar)
+        context.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.workspace_back = QtWidgets.QPushButton("Back to &workspace")
+        bind_icon(self.workspace_back, "house-solid")
+        self.workspace_back.clicked.connect(self.show_workspace)
+        row.addWidget(self.workspace_back)
+        self.context_label = QtWidgets.QLabel()
+        self.context_label.setObjectName("workspaceContext")
+        self.context_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.context_label.setWordWrap(True)
+        row.addWidget(self.context_label, 1)
+        context.addLayout(row)
+        self.export_error_label = QtWidgets.QLabel()
+        self.export_error_label.setObjectName("gridWarning")
+        self.export_error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.export_error_label.setWordWrap(True)
+        context.addWidget(self.export_error_label)
+        self.calibration_warning_label = QtWidgets.QLabel()
+        self.calibration_warning_label.setObjectName("gridWarning")
+        self.calibration_warning_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.calibration_warning_label.setWordWrap(True)
+        self.calibration_warning_label.hide()
+        context.addWidget(self.calibration_warning_label)
+        self.top_bar = QtWidgets.QWidget()
+        top_layout = QtWidgets.QVBoxLayout(self.top_bar)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.addWidget(self.context_bar)
+
+        self.loading_notice = Panel()
+        loading_layout = QtWidgets.QVBoxLayout(self.loading_notice)
+        loading_title = QtWidgets.QLabel("Loading observation data…")
+        loading_title.setObjectName("workspaceContext")
+        loading_layout.addWidget(loading_title)
+        self.loading_archive = QtWidgets.QLabel()
+        self.loading_archive.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.loading_archive.setWordWrap(True)
+        loading_layout.addWidget(self.loading_archive)
+        progress = QtWidgets.QProgressBar()
+        progress.setObjectName("archiveLoadingProgress")
+        progress.setAccessibleName("Loading observation data")
+        progress.setRange(0, 0)
+        progress.setTextVisible(False)
+        loading_layout.addWidget(progress)
+        self.loading_notice.hide()
+        top_layout.addWidget(self.loading_notice)
+        self.layout.addWidget(self.top_bar, 0, 0)
+
+        self.startup_view = WorkspaceView()
+        self.startup_view.add_requested.connect(self.__load_file_from_gui)
+        self.startup_view.open_requested.connect(self.enter_observation)
+        self.startup_view.remove_requested.connect(self._remove_entry)
+        self.layout.addWidget(self.startup_view, 1, 0)
         self.scanStacker = scanStackingWidget()
         self.scanStacker.hide()
         self.polEnd = polEndWidget()
         self.finishW = finishWidgetP()
+        self.finishW.show_lhc.clicked.connect(lambda: self._open_polarization_revision("LHC"))
+        self.finishW.show_rhc.clicked.connect(lambda: self._open_polarization_revision("RHC"))
+        self.finishW.properties.clicked.connect(self.__show_advanced_information_widget)
+        self.review_final = QtWidgets.QPushButton("&Final spectra")
+        bind_icon(self.review_final, "chart-line-solid")
+        self.review_final.clicked.connect(self.__finishDataReduction)
+        self.review_final.hide()
+        row.addWidget(self.review_final)
+        self.review_lhc = QtWidgets.QPushButton("Edit &LHC")
+        self.review_rhc = QtWidgets.QPushButton("Edit &RHC")
+        for button, pol in ((self.review_lhc, "LHC"), (self.review_rhc, "RHC")):
+            bind_icon(button, "chart-line-solid")
+            button.clicked.connect(fctls.partial(self._open_polarization_revision, pol))
+            button.hide()
+            row.addWidget(button)
+        self.fits_destination_button = QtWidgets.QPushButton("Choose FITS destination…")
+        self.fits_destination_button.clicked.connect(self._set_fits_destination)
+        bind_icon(self.fits_destination_button, "paper-plane-regular")
+        self.fits_destination_button.hide()
+        row.addWidget(self.fits_destination_button)
         self.orderChanger = changeOrder(self)
         self.calCoeffChanger = changeCalCoeffWindow(self)
-        self.layout.addWidget(self.scanStacker, 0, 1, 2, 1)
-        self.layout.addWidget(self.polEnd, 0, 1, 2, 1)
-        self.layout.addWidget(self.finishW, 0, 1, 2, 1)
+        self.layout.addWidget(self.scanStacker, 1, 0)
+        self.layout.addWidget(self.polEnd, 1, 0)
+        self.layout.addWidget(self.finishW, 1, 0)
         self.advanced_properties_view = ObservationPropertiesDialog(self)
         self.about_view = AboutDialog(self)
         self.help_view = HelpDialog(self)
 
+
+    def _rebuild_bbc_menus(self):
+        self.__delete_bbc_menus()
+        self.__add_bbc_menus()
+        self.__connect_bbc_menus()
+        self.__setCheckedBBCActions()
 
     def __add_bbc_menus(self):
         if self.data is not None:
@@ -297,6 +657,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         def reset_menu(menu_widget: custom_menu, actions_list):
             for action in actions_list:
                 menu_widget.removeAction(action)
+                action.deleteLater()
             actions_list.clear()
         reset_menu(self.changeBbcLhc, self.changeBBCLHCActions)
         reset_menu(self.changeBbcRhc, self.changeBBCRHCActions)
@@ -339,11 +700,17 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.file_menu.setTitle("File")  # Set the visible name on the bar
         self.file_menu.setToolTip("File options")
         # declare actions
-        self.load_file_menu_a = QtGui.QAction("Load archive", self)
+        self.load_file_menu_a = QtGui.QAction("Add observation archives…", self)
+        self.load_file_menu_a.setShortcut(QtGui.QKeySequence.StandardKey.Open)
+        self.workspace_action = QtGui.QAction("Back to workspace", self)
+        self.workspace_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+W"))
+        bind_icon(self.workspace_action, "house-solid")
+        self.workspace_action.triggered.connect(self.show_workspace)
         self.reload_file_menu_a = QtGui.QAction("Reload archive", self)
         self.quit_file_menu_a = QtGui.QAction("Quit", self)
         # add to menu
         self.file_menu.addAction(self.load_file_menu_a)
+        self.file_menu.addAction(self.workspace_action)
         self.file_menu.addAction(self.reload_file_menu_a)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.quit_file_menu_a)
@@ -448,7 +815,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.orderChanger.cancel.clicked.connect(self.__cancelFitOrderChange)
         self.orderChanger.apply.clicked.connect(self.__changeFitOrder)
         # -- finish widget --
-        self.finishW.endDataReduction.clicked.connect(self.__closeApp)
+        self.finishW.endDataReduction.clicked.connect(self.show_workspace)
         # -- fit shortcuts --
         for order, shortcut in enumerate(self.fit_order_shortcuts, start=1):
             shortcut.activated.connect(fctls.partial(self.__set_fit_order, order))
@@ -460,7 +827,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.shrtNextScan.activated.connect(self.__nextScanSlot)
         self.shrtPrevScan.activated.connect(self.__prevScanSlot)
         self.shrtNextPol.activated.connect(self.__goToNextPol)
-        self.shrtEndRed.activated.connect(self.__closeApp)
+        self.shrtReviewToWorkspace.activated.connect(self.show_workspace)
         self.shrtremoveChansMode.activated.connect(self.__shrtRemWrapper)
         self.shrtfitPolyMode.activated.connect(self.__shrtPolyWrapper)
         self.shrtAutoRedMode.activated.connect(self.__shrtAutoWrapper)
@@ -508,67 +875,75 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self,
             bounds: list[list[int]],
             x_data: np.ndarray):
-        return np.where(channel_mask(len(x_data), bounds, offset=1), 0, 1)
+        visible = self.scanStacker.selectedChannelRanges(bounds, len(x_data))
+        return np.where(channel_mask(len(x_data), visible, offset=1), 0, 1)
 
-    def __plotScanNo(self, scanNumber, fit=None):
-        """Refresh the current scan, fit preview and stack diagnostics."""
+    def __plotScanNo(self, scanNumber, fit=None, *, preview=None):
+        """Draw a scan from the active session, or rebind its retained preview."""
         if self.data is None or not 0 <= scanNumber < len(self.data.obs.mergedScans):
             return
-
         raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
+        if preview is None:
+            try:
+                if fit is None:
+                    fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
+                rms = self.data.calculateFitRMS(raw - fit[1])
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                self.statusBar().showMessage(str(exc))
+                fit, rms = None, np.nan
+            else:
+                self.statusBar().clearMessage()
+            stack = self.data.stack_mean()
+            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack))
+        self._scan_preview = preview
+        residual = None if preview.fit is None else preview.fit[2]
+        self._draw_scan_spectra(raw, self.data.fitBoundsChannels, preview.fit, residual, preview.stack)
+        self._draw_scan_diagnostics(scanNumber, self.actualBBC)
+        self.scanStacker.finishPol.setEnabled(bool(preview.stack.size))
+        self.scanStacker.updateDataPlots()
+        self.fit_rms = preview.rms
+        self.__updateLabel(preview.snr)
+        if self._revision_view:
+            self._update_context()
+
+    def _draw_scan_spectra(self, raw, bounds, fit, residual, stack):
         channels = np.arange(1, raw.size + 1, dtype=float)
-        categories = self.__getCategoriesFromBounds(self.data.fitBoundsChannels, channels)
+        categories = self.__getCategoriesFromBounds(bounds, channels)
         figure = self.scanStacker.newScanFigure
-        plot_groups = (figure.fullYScanPlots, figure.zoomedYScanPlots)
         keys = figure.fullYScanPlots.keys() | figure.zoomedYScanPlots.keys()
         series = self.__scan_plot_series(keys, categories, raw)
-        for plots in plot_groups:
+        for plots in (figure.fullYScanPlots, figure.zoomedYScanPlots):
             self.__draw_scan_series(plots, channels, series)
 
-        try:
+        for curve in (figure.fitChebyPlot, figure.fitChebyPlotShadow):
             if fit is None:
-                fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
-            polyTabX, polyTabY, residuals = fit
-        except (ValueError, np.linalg.LinAlgError) as exc:
-            self.statusBar().showMessage(str(exc))
-            self.scanStacker.newScanFigure.fitChebyPlot.setData([])
-            self.scanStacker.newScanFigure.fitChebyPlotShadow.setData([])
-            self.scanStacker.newStackedFigure.spectrumToStackPlot.setData([])
-            rms = np.nan
+                curve.setData([])
+            else:
+                curve.setData(fit[0], fit[1])
+        stack_figure = self.scanStacker.newStackedFigure
+        if residual is None:
+            stack_figure.spectrumToStackPlot.setData([])
         else:
-            self.statusBar().clearMessage()
-            self.scanStacker.newScanFigure.fitChebyPlot.setData(polyTabX, polyTabY)
-            self.scanStacker.newScanFigure.fitChebyPlotShadow.setData(polyTabX, polyTabY)
-            self.scanStacker.newStackedFigure.spectrumToStackPlot.setData(np.arange(len(residuals)), residuals)
-            rms = self.data.calculateFitRMS(raw - polyTabY)
+            stack_figure.spectrumToStackPlot.setData(np.arange(residual.size), residual)
+        stack_figure.stackPlot.setData(np.arange(stack.size), stack)
 
-        self.scanStacker.setVline(self.data.mergedTimeTab[scanNumber])
-        # --
-        stackPlot = self.data.stack_mean()
-        if not stackPlot.size:
-            self.scanStacker.finishPol.setEnabled(False)
-            self.scanStacker.newStackedFigure.stackPlot.setData([])
-        else:
-            self.scanStacker.finishPol.setEnabled(True)
-            self.scanStacker.newStackedFigure.stackPlot.setData(range(len(stackPlot)), stackPlot)
-        # --
-        pair = slice(2 * scanNumber, 2 * scanNumber + 2)
-        bbc_index = self.actualBBC - 1
+    def _draw_scan_diagnostics(self, scan_number, bbc):
+        self.scanStacker.setVline(self.data.mergedTimeTab[scan_number])
+        pair = slice(2 * scan_number, 2 * scan_number + 2)
+        bbc_index = bbc - 1
         self.scanStacker.setDots(
             self.data.timeTab[pair],
             self.data.tsysTab[bbc_index, pair],
             self.data.zTab[pair],
-            self.data.totalFluxTab[bbc_index, scanNumber],
+            self.data.totalFluxTab[bbc_index, scan_number],
         )
-        self.scanStacker.updateDataPlots()
-        self.fit_rms = rms
-        self.__updateLabel(self.data.calculateSNR(stackPlot))
 
-    def __plotTimeInfo(self):
+    def __plotTimeInfo(self, *, bbc=None):
         '''
         It plots info about Tsys vs time and total flux vs time
         It is meant to be called only once per pol
         '''
+        bbc_index = (self.actualBBC if bbc is None else bbc) - 1
         tmptsys = []
         tmptime = []
         for i in self.data.tsysTab:
@@ -576,34 +951,32 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             tmptime.extend(self.data.timeTab)
 
         self.scanStacker.newOtherPropsFigure.tsysPlot.setData(tmptime, tmptsys)
-        self.scanStacker.newOtherPropsFigure.actualTsysPlot.setData(self.data.timeTab, self.data.tsysTab[self.actualBBC-1])
+        self.scanStacker.newOtherPropsFigure.actualTsysPlot.setData(self.data.timeTab, self.data.tsysTab[bbc_index])
 
-        for i in range(len(self.data.totalFluxTab[self.actualBBC-1])):
+        for i in range(len(self.data.totalFluxTab[bbc_index])):
             if not self.timeInfoAlreadyPlotted:
-                self.scanStacker.newOtherPropsFigure.appendToTotalFluxPool(self.data.mergedTimeTab[i], self.data.totalFluxTab[self.actualBBC-1][i])
+                self.scanStacker.newOtherPropsFigure.appendToTotalFluxPool(self.data.mergedTimeTab[i], self.data.totalFluxTab[bbc_index][i])
             else:
-                self.scanStacker.newOtherPropsFigure.setDataForIndex(i, self.data.mergedTimeTab[i], self.data.totalFluxTab[self.actualBBC-1][i])
+                self.scanStacker.newOtherPropsFigure.setDataForIndex(i, self.data.mergedTimeTab[i], self.data.totalFluxTab[bbc_index][i])
         self.timeInfoAlreadyPlotted = True
 
     def display_caltab_prompt(self, text: str) -> None:
-        '''
-        Displays caltab propt if there is no caltab loaded
-        '''
+        """Offer a calibration table download when coverage needs attention."""
         if not self.calibrate:
             return
-        msgBox = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
-                                       "Calibration coverage", text, parent=self)
-        downloadBtn = msgBox.addButton("Download caltabs", QtWidgets.QMessageBox.ButtonRole.ActionRole)
-        cancelBtn = msgBox.addButton(QtWidgets.QMessageBox.StandardButton.Abort)
-        msgBox.exec()
-        if msgBox.clickedButton() == downloadBtn:
+        dialog = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
+                                        "Calibration coverage", text, parent=self)
+        download = dialog.addButton("Download caltabs", QtWidgets.QMessageBox.ButtonRole.ActionRole)
+        skip = dialog.addButton("Skip calibration download", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        dialog.setEscapeButton(skip)
+        dialog.exec()
+        if dialog.clickedButton() == download:
             self.download_caltabs()
-        elif msgBox.clickedButton() == cancelBtn:
-            return
 
     def display_message(self, text: str) -> None:
         msgBox = QtWidgets.QMessageBox(self)
         msgBox.setWindowTitle("Message")
+        msgBox.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         msgBox.setText(text)
         msgBox.exec()
 
@@ -620,7 +993,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__navigate_scan(-1)
 
     def __navigate_scan(self, step: int) -> None:
-        if self.data is None:
+        if self.data is None or not self.scanStacker.isVisible():
             return
         self.actualScanNumber = (self.actualScanNumber + step) % len(self.data.obs.mergedScans)
         self.__plotScanNo(self.actualScanNumber)
@@ -673,16 +1046,21 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __finishPol(self):
         if self.data is None:
             return
+        if self._revision_view and self.data.has_editable_final:
+            plots = self._plots()
+            summary_plots = {name: plots[name] for name in ("final_edit", "calibration")}
+            ranges = save_ranges(summary_plots)
+            self._show_summary_view()
+            self.__show_final_spectrum()
+            restore_ranges(summary_plots, ranges)
+            return
         try:
             self.data.calculateSpectrumFromStack(self.data.selection.polarization)
         except ValueError as exc:
             self.display_message(str(exc))
             return
 
-        self.scanStacker.setVisible(False)
-        self.polEnd.setVisible(True)
-        self.polEnd.backToLhc.setVisible(not self.lhcReduction)
-        (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
+        self._show_summary_view()
         self.polEnd.setPolyFitMode()
         self.polEnd.fitBoundChannels = []
         self.polEnd.removeChannelsTab = []
@@ -691,7 +1069,20 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__set_available_coefficient(None)
         self.__show_final_spectrum()
         if self.calibrate:
-            self.__apply_table_calibration()
+            if self._revision_view and not self.data.revision_needs_calibration:
+                self.__prepare_table_calibration()
+                self.__show_final_spectrum()
+            else:
+                self.__apply_table_calibration()
+        self.data.revision_needs_calibration = False
+
+    def _show_summary_view(self):
+        self.active_entry.stage = Stage.SUMMARY
+        self.scanStacker.hide()
+        self.polEnd.show()
+        self.polEnd.backToLhc.setVisible(not self.lhcReduction and not self._revision_view)
+        (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
+        self._update_context()
 
     def __set_available_coefficient(self, coefficient):
         if self.lhcReduction:
@@ -708,14 +1099,18 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return False
         self.polEnd.plotCalCoeffsTable(*table.samples(self.lhcReduction))
         if source.method == "ENDPOINT":
-            epochs, _ = table.samples(self.lhcReduction)
-            pol = self.data.selection.polarization
-            coefficient, _ = self.data.available_calibration[pol]
-            self.statusBar().showMessage(
-                f"{pol} coverage MJD {epochs[0]:g}–{epochs[-1]:g}. "
-                f"Nearest available factor {coefficient:g} Jy/K at MJD {source.epochs[0]:g}."
-            )
+            self.statusBar().showMessage(self._endpoint_message(self.data, source, table))
         return True
+
+    @staticmethod
+    def _endpoint_message(session, source, table):
+        pol = session.selection.polarization
+        epochs, _ = table.samples(pol == "LHC")
+        coefficient, _ = session.available_calibration[pol]
+        return (
+            f"{pol} coverage MJD {epochs[0]:g}–{epochs[-1]:g}. "
+            f"Nearest available factor {coefficient:g} Jy/K at MJD {source.epochs[0]:g}."
+        )
 
     def __apply_table_calibration(self):
         if self.__prepare_table_calibration():
@@ -725,6 +1120,46 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 self.statusBar().showMessage(str(exc))
         self.__show_final_spectrum()
 
+    def _show_calibration_warning(self, message):
+        self.calibration_warning_label.setText(message)
+        self.calibration_warning_label.setVisible(bool(message))
+
+    def _calibration_coverage_warning(self):
+        pol = self.data.selection.polarization
+        date = self.data.obs.mjd
+        if not np.isfinite(date):
+            return ""
+        source = self.data.applied_provenance[pol]
+        endpoint_used = source is not None and source.method == "ENDPOINT"
+        if endpoint_used:
+            if source.coverage is None:
+                return (
+                    f"{pol}: observation MJD {date:.6f} is outside calibration coverage. "
+                    f"Applied factor from MJD {source.epochs[0]:.6f}."
+                )
+            lower, upper = source.coverage
+        else:
+            if not self.calibrate:
+                return ""
+            try:
+                index = self.data.findProperCaltabIndex()
+            except ValueError:
+                return ""
+            if index is None:
+                return ""
+            epochs, _ = self.data.caltabs[index].samples(self.lhcReduction)
+            lower, upper = epochs[0], epochs[-1]
+        if lower <= date <= upper:
+            return ""
+        message = (
+            f"{pol}: observation MJD {date:.6f} is outside calibration coverage "
+            f"({lower:.6f}–{upper:.6f})."
+        )
+        if endpoint_used:
+            coefficient = self.data.applied_coefficients[pol]
+            message += f" Applied {coefficient:g} Jy/K from MJD {source.epochs[0]:.6f}."
+        return message
+
     def __show_final_spectrum(self):
         pol = 'LHC' if self.lhcReduction else 'RHC'
         coefficient = self.data.applied_coefficients[pol]
@@ -733,31 +1168,39 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.polEnd.context_label.setText(f"{pol} · BBC {self.actualBBC}")
         self.polEnd.setFluxLabel(coefficient)
         source = self.data.applied_provenance[pol]
-        epoch = source.epochs[0] if source and source.method == "ENDPOINT" else self.data.obs.mjd
-        self.polEnd.plotUsedCalCoeff(epoch, coefficient)
+        self.polEnd.plotUsedCalCoeff(self.data.obs.mjd, coefficient)
+        self._show_calibration_warning(self._calibration_coverage_warning())
         self.polEnd.cancelCalibrations.setEnabled(coefficient is not None)
         self.polEnd.useCalibrations.setEnabled(available is not None and (coefficient != available or (
             pol in self.data.available_calibration and source != self.data.available_calibration[pol][1]
         )))
+        if self._revision_view:
+            self._update_context()
 
 
     @QtCore.pyqtSlot()
     def __save_scans_to_json(self):
         if self.data is not None:
-            self.__export_json(self.data.export_scans)
+            self.__export_json(self.data.export_scans, observation_stem(self.data.obs) + "_scans.json")
 
     @QtCore.pyqtSlot()
     def __save_final_spectrum_to_json(self):
         if self.data is not None:
-            self.__export_json(self.data.export_final_spectrum)
+            stem = observation_stem(self.data.obs)
+            self.__export_json(self.data.export_final_spectrum, f"{stem}_BBC_{self.actualBBC}.json")
 
-    def __export_json(self, export):
+    def __export_json(self, export, filename):
+        target = self._resolve_destination(self.workspace.output_directory / filename, "JSON")
+        if target is None:
+            return
+        destination, overwrite = target
         try:
-            filename = export()
+            filename = export(destination=destination, overwrite=overwrite)
         except (OSError, ValueError, TypeError) as exc:
             logger.exception("Could not export JSON")
             self.display_message(f"Could not export JSON: {exc}")
         else:
+            self.workspace.record_product(self.active_entry, Path(filename))
             self.display_message(f"Saved to {filename}")
 
     @QtCore.pyqtSlot()
@@ -831,7 +1274,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
-        self.data.fitBoundsChannels = bounds
+        self.data.set_scan_fit_bounds(bounds)
         self.scanStacker.setBoundChannels(bounds)
         self.scanStacker.setFitDone()
         self.__plotScanNo(self.actualScanNumber, fit)
@@ -883,7 +1326,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if ranges is not None:
             self.data.finalFitBoundChannels = ranges
         self.polEnd.setFitDone()
-        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        self.__show_final_spectrum()
 
     @QtCore.pyqtSlot()
     def __removeOnFinalSpectrum(self):
@@ -897,36 +1340,139 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         self.polEnd.setRemoveDone()
         self.polEnd.plotSpectrumWOAutoRange(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        if self._revision_view:
+            self._update_context()
 
     @QtCore.pyqtSlot()
     def __cancelChangesOnFinalSpectrum(self):
         if self.data is None: return
         self.data.cancelChangesFinal()
         self.polEnd.setRemoveDone()
-        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        self.__show_final_spectrum()
+
+    def _default_fits_path(self):
+        return self.workspace.output_directory / (observation_stem(self.data.obs) + ".fits")
+
+    def _choose_destination(self, initial, format_name):
+        extension = format_name.lower()
+        selected, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, f"Choose {format_name} destination", str(initial),
+            f"{format_name} files (*.{extension})",
+            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not selected:
+            return None
+        path = Path(selected)
+        return path if path.suffix.casefold() == f".{extension}" else path.with_name(path.name + f".{extension}")
+
+    def _resolve_destination(self, destination, format_name):
+        while destination is not None:
+            destination = destination.absolute()
+            try:
+                canonical = destination.resolve()
+            except (OSError, RuntimeError) as exc:
+                self.display_message(f"Could not resolve {destination}: {exc}")
+                destination = self._choose_destination(destination, format_name)
+                continue
+            owner = self.workspace.product_owner(canonical)
+            is_archive = any(canonical == entry.archive for entry in self.workspace.entries.values())
+            if is_archive or (owner is not None and owner != self.active_entry.id):
+                self.display_message(f"{destination} belongs to another workspace product or archive. "
+                                     "Choose a different destination.")
+            elif format_name == "FITS" and owner == self.active_entry.id and self._revision_view:
+                return destination, True
+            elif destination.exists() or destination.is_symlink():
+                buttons = QtWidgets.QMessageBox.StandardButton
+                conflict = QtWidgets.QMessageBox(self)
+                conflict.setWindowTitle(f"{format_name} destination exists")
+                conflict.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+                conflict.setText(f"{destination} already exists.")
+                choose = conflict.addButton("Choose another destination…", QtWidgets.QMessageBox.ButtonRole.ActionRole)
+                replace = conflict.addButton("Replace existing file", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+                cancel = conflict.addButton(buttons.Cancel)
+                conflict.setDefaultButton(choose)
+                conflict.setEscapeButton(cancel)
+                conflict.exec()
+                if conflict.clickedButton() is replace:
+                    return destination, True
+                if conflict.clickedButton() is not choose:
+                    return None
+            else:
+                return destination, False
+            destination = self._choose_destination(destination, format_name)
+        return None
+
+    def _set_fits_destination(self):
+        entry = self.active_entry
+        if entry is not None and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction):
+            selected = self._choose_destination(entry.fits_destination or self._default_fits_path(), "FITS")
+            if selected is not None:
+                entry.fits_destination = selected
+                self.fits_destination_button.setToolTip(str(selected))
 
     @QtCore.pyqtSlot()
     def __goToNextPol(self):
-        if self.data is None: return
-        if not self.polEnd.isVisible():
+        if self.data is None or not self.polEnd.isVisible():
+            return
+        entry = self.active_entry
+        pol = self.data.selection.polarization
+        revised = not self._revision_view or pol in self.data.revised_polarizations
+        warning = self._calibration_coverage_warning() if revised else ""
+        state = self._view_states[entry.id].polarization_views.setdefault(pol, ViewState())
+        self._save_reduction_view(state)
+        if self._revision_view and entry.status is Lifecycle.COMPLETED:
+            self.__finishDataReduction()
             return
         try:
-            self.data.clearStack(pol=self.data.selection.polarization, export=not self.lhcReduction)
+            if self._revision_view:
+                self.data.confirm_revision(pol)
+                remaining = self.data.unconfirmed_revisions
+                if remaining:
+                    if revised:
+                        self._retain_calibration_warning(pol, warning)
+                    self._open_polarization_revision(next(p for p in ("LHC", "RHC") if p in remaining))
+                    return
+            if self.lhcReduction and not self._revision_view:
+                self.data.clearStack(pol="LHC")
+            else:
+                target = self._resolve_destination(entry.fits_destination or self._default_fits_path(), "FITS")
+                if target is None:
+                    return
+                destination, overwrite = target
+                entry.fits_destination = destination
+                path = entry.publish_fits(destination, overwrite=overwrite)
+                self.workspace.record_product(entry, path)
         except (OSError, VerifyError, TypeError) as exc:
             logger.exception("Could not export FITS")
+            self._update_context()
             self.display_message(f"Could not export FITS: {exc}")
             return
         except ValueError as exc:
+            self._update_context()
             self.display_message(str(exc))
             return
-        if self.lhcReduction:
-            self.__open_scan_polarization("RHC")
-        else:
+        if revised:
+            self._retain_calibration_warning(pol, warning)
+        state.stage = Stage.SCANS
+        if entry.status is Lifecycle.COMPLETED:
+            root = self._view_states[entry.id]
+            root.combined = None
+            for view in root.polarization_views.values():
+                view.stage = Stage.SCANS
             self.scanStacker.autoThreshold = None
             self.__finishDataReduction()
+        else:
+            self.__open_scan_polarization("RHC")
+
+    def _retain_calibration_warning(self, pol, warning):
+        if warning:
+            self.active_entry.calibration_warnings[pol] = warning
+        else:
+            self.active_entry.calibration_warnings.pop(pol, None)
 
     def __open_scan_polarization(self, polarization):
         self.data.select_polarization(polarization)
+        self.active_entry.export_error = None
         self.actualScanNumber = 0
         self.scanStacker.finishPol.setText(f"Finish {polarization}")
         self.polEnd.goToNextPol.setText(
@@ -948,7 +1494,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __return_to_lhc(self):
-        if self.data is None or self.lhcReduction:
+        if self.data is None or self._revision_view or self.lhcReduction:
             return
         if not (self.scanStacker.isVisible() or self.polEnd.isVisible()):
             return
@@ -968,16 +1514,28 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __finishDataReduction(self):
-        if self.data is None: return
-        self.polEnd.setVisible(False)
-        # self.layout.removeWidget(self.polEnd)
-        # plot
-        I,V, LHC, RHC = self.data.getFinalPols()
+        entry = self.active_entry
+        if entry is None or entry.status is not Lifecycle.COMPLETED:
+            return
+        if self._revision_view and self.data.revision_polarization is not None:
+            self._save_reduction_view(self._reduction_view_state())
+        entry.stage = Stage.FINAL
+        self.polEnd.hide()
+        self.scanStacker.hide()
+        self._revision_view = False
+        self.review_final.hide()
+        self.review_lhc.hide()
+        self.review_rhc.hide()
+        state = self._view_states[entry.id]
+        if state.combined is None:
+            state.combined = self.data.getFinalPols()
+        I, V, LHC, RHC = state.combined
         lhc_bbc, rhc_bbc = self.data.bbcs_used
         lhc_grid = self.data.velTab[lhc_bbc - 1]
         rhc_grid = self.data.velTab[rhc_bbc - 1]
         self.finishW.plotPols(lhc_grid, rhc_grid, I, V, LHC, RHC)
         differences = self.data.final_grid_differences()
+        entry.grid_warning = "LHC and RHC spectral grids differ." if differences is not None else None
         self.finishW.gridWarning.setVisible(differences is not None)
         if differences is not None:
             dv, df = differences
@@ -994,19 +1552,42 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if np.isfinite(df):
                 message += f" Maximum frequency difference: {df:.6g} MHz."
             self.finishW.gridWarning.setText(message)
-        # appear
-        # self.layout.addWidget(self.finishW)
-        # -- calibration handling --
-        if self.data.applied_coefficients['LHC'] is not None:
+        if self.data.saved_calibration["LHC"][0] is not None:
             self.finishW.setYlabel("Flux density (Jy)")
         else:
             self.finishW.setYlabel("Antenna temperature (K)")
-        self.finishW.setVisible(True)
+        self.finishW.export_path.setText(str(entry.fits_path))
+        self.finishW.calibration.setText("\n".join(calibration_text(self.data, pol) for pol in ("LHC", "RHC")))
+        self.finishW.fig.p.enableAutoRange()
+        self.finishW.show()
+        restore_ranges({"final": self.finishW.fig.p}, state.ranges)
+        self._update_context()
 
-    @QtCore.pyqtSlot()
-    def __closeApp(self):
+    def _open_polarization_revision(self, polarization):
+        entry = self.active_entry
+        if entry is None or entry.fits_path is None:
+            return
+        root = self._view_states[entry.id]
         if self.finishW.isVisible():
-            self.close()
+            root.ranges.update(save_ranges({"final": self.finishW.fig.p}))
+        elif self._revision_view:
+            self._save_reduction_view(self._reduction_view_state())
+        self.orderChanger.hide()
+        self.calCoeffChanger.hide()
+        self.data.open_revision(polarization)
+        self._revision_view = True
+        self._rebuild_bbc_menus()
+        self.scanStacker.set_revision_mode(True)
+        state = self._reduction_view_state()
+        state.manual_summary.add(polarization)
+        if not self.data.has_editable_final:
+            state.stage = Stage.SCANS
+        self.timeInfoAlreadyPlotted = False
+        self.__reset_ui()
+        entry.stage = state.stage
+        self._restore_view(state)
+        self.workspace_back.setFocus()
+        self._update_context()
 
     @QtCore.pyqtSlot()
     def __close_app_from_menu(self):
@@ -1017,6 +1598,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None or not self.polEnd.isVisible():
             return
         self._manual_summary.add(self.data.selection.polarization)
+        self.active_entry.export_error = None
         self.calCoeffChanger.hide()
         self.__show_scan_stacker()
 
@@ -1044,7 +1626,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__select_bbc("RHC", index, self.changeBBCRHCActions)
 
     def __select_bbc(self, polarization, index, actions):
-        if self.data is None:
+        if self.data is None or (self._revision_view and polarization != self.data.selection.polarization):
+            return
+        if self._revision_view and self.actualBBC == index + 1:
             return
         self.data.select_bbc(polarization, index + 1)
         self._selected_bbcs = self.data.selection.bbcs
@@ -1122,6 +1706,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is not None:
             self.data.setFitOrder(order)
             self.__updatePlotAfterFitOrderChange()
+            if self._revision_view:
+                self._update_context()
 
     @QtCore.pyqtSlot()
     def doAutoReduction(self):
@@ -1138,10 +1724,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.display_message("No scan passed the automatic selection threshold.")
         return accepted
 
-    def __show_scan_decisions(self):
+    def __show_scan_decisions(self, decisions=None):
+        if decisions is None:
+            decisions = self.data.scans_proceed
         figure = self.scanStacker.newOtherPropsFigure
         figure.setTotalFluxDefaultBrush()
-        for index, status in enumerate(self.data.scans_proceed):
+        for index, status in enumerate(decisions):
             if status == 'ADDED':
                 figure.setTotalFluxStacked(index)
             elif status == 'DISCARDED':
@@ -1150,7 +1738,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def download_caltabs(self):
-        if not self.calibrate or self.data is None or self._calibration_worker is not None:
+        entry = self.active_entry
+        if (not self.calibrate or entry is None or (entry.status is Lifecycle.COMPLETED and not self._revision_view)
+                or self._calibration_worker is not None):
             return
         self._calibration_session = self.data
         worker = CalibrationUpdate(self.data._calibration_service(), self)
@@ -1165,36 +1755,67 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __calibration_updated(self, tables, error):
         if self._close_after_refresh:
             return
+        session = self._calibration_session
+        entry = next((entry for entry in self.workspace.entries.values() if entry.session is session), None)
         if tables is None:
             availability = ("Existing calibration tables remain available."
-                            if self.data.caltabs else "Automatic calibration is unavailable.")
-            self.statusBar().showMessage(f"Calibration update failed. {error} {availability}")
+                            if session.caltabs else "Automatic calibration is unavailable.")
+            message = f"Calibration update failed. {error} {availability}"
+            if entry is not None and entry is not self.active_entry:
+                self._view_states[entry.id].status_message = message
+            if self.active_entry is None or self.active_entry is entry:
+                self.statusBar().showMessage(message)
             return
-        if self.data is not self._calibration_session:
+        if entry is None or (entry.status is Lifecycle.COMPLETED and entry.session.revision_polarization is None):
             self.statusBar().showMessage("Calibration cache updated for future observations.")
             return
-        self.data.replace_calibration_tables(tables)
+        session.replace_calibration_tables(tables)
+        for pol, view in self._view_states[entry.id].polarization_views.items():
+            if pol != session.revision_polarization:
+                view.calibration_points = ()
+        if entry is not self.active_entry:
+            state = self._view_states[entry.id]
+            if session.revision_polarization is not None:
+                state = state.polarization_views[session.revision_polarization]
+            state.status_message = "Calibration tables updated."
+            if entry.stage is Stage.SUMMARY:
+                lhc = session.selection.polarization == "LHC"
+                try:
+                    table, source = session.prepare_table_calibration(lhc, use_nearest=True)
+                except ValueError as exc:
+                    state.calibration_points = ()
+                    state.status_message = f"Calibration tables updated. {exc}"
+                else:
+                    state.calibration_points = table.samples(lhc)
+                    if source.method == "ENDPOINT":
+                        state.status_message += " " + self._endpoint_message(session, source, table)
+            if self.active_entry is None:
+                self.statusBar().showMessage(f"Calibration tables updated for {entry.filename}.")
+            return
         self.statusBar().showMessage("Calibration tables updated.")
         if self.polEnd.isVisible():
+            plots = self._plots()
+            ranges = save_ranges(plots)
             self.__prepare_table_calibration()
             detail = self.statusBar().currentMessage()
             if detail != "Calibration tables updated.":
                 self.statusBar().showMessage(f"Calibration tables updated. {detail}")
             self.__show_final_spectrum()
+            restore_ranges(plots, ranges)
 
     @QtCore.pyqtSlot()
     def __calibration_update_finished(self):
         self._calibration_worker.deleteLater()
         self._calibration_worker = None
         self._calibration_session = None
-        self.download_caltabs_a.setEnabled(self.calibrate)
+        self._update_context()
         if self._close_after_refresh:
             self.close()
 
     def __updateLabel(self, snr=None):
-        if self.data is not None:
+        if self.data is not None and self._scan_preview is not None:
             rms = self.fit_rms
-            snr = self.data.calculateSNR() if snr is None else snr
+            snr = self._scan_preview.snr if snr is None else snr
             tsys1 = self.data.obs.scans[2*self.actualScanNumber].tsys
             tsys2 = self.data.obs.scans[2*self.actualScanNumber + 1].tsys
             tsys = ((tsys1 + tsys2) / 2.0) / 1000.0
@@ -1205,18 +1826,23 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 f"{self.data.selection.polarization} · BBC {self.actualBBC}"
             )
             self.scanStacker.setLabel(self.mode, self.data.fitOrder, round(rms,3), self.actualScanNumber+1, len(self.data.obs.mergedScans), round(snr,3), tsys, self.actualBBC)
+            if self._revision_view:
+                decision = SCAN_DECISIONS[self.data.scans_proceed[self.actualScanNumber]]
+                self.scanStacker.revision_details.setText(f"{decision} · {len(self.data.scansInStack)} accepted")
 
     @QtCore.pyqtSlot()
     def toggle_on_off(self):
         on_off = self.is_on_off_action.isChecked()
         if self.target_filename is None:
             self._default_on_off = on_off
-        elif not self.__open_observation(self.target_filename, on_off):
+        else:
+            self._reinitialize_active(on_off=on_off)
             self.is_on_off_action.setChecked(self.is_on_off)
 
     @QtCore.pyqtSlot()
     def __show_advanced_information_widget(self):
-        self.advanced_properties_view.show()
+        if self.data is not None:
+            self.advanced_properties_view.show()
 
     @QtCore.pyqtSlot()
     def __show_about_widget(self):

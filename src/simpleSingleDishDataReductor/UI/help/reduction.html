@@ -8,18 +8,42 @@ LHC scans. Build a stack, finish LHC and review its spectrum, then repeat
 for RHC. Finishing RHC writes the FITS product and opens the combined view.</p>
 
 <h2><a name="open"></a>Opening observations</h2>
-<p>Use <b>Open observation archive…</b> on the startup screen or <b>File → Load archive</b>
-to select a .tar.bz2 observation archive. You can also pass the archive
-filename to <tt>ssddr</tt>. <b>File → Reload archive</b> starts the reduction
-again from the current archive. <b>Advanced → Observation properties</b>
-shows read-only metadata. Select values and use the standard Copy shortcut
-or <b>Copy selection</b>.</p>
+<p>Use <b>Add observation archives…</b> or pass archive paths to
+<tt>ssddr</tt>, for example <tt>ssddr first.tar.bz2 second.tar.bz2</tt>.
+One archive opens directly. For multiple archives the workspace lists
+each entry before its archive is processed. Select a row, set its observing
+mode and choose <b>Start reduction</b>. The same archive path keeps its
+existing entry, including when selected through a symbolic link.</p>
+<p>Choose <b>Back to workspace</b> at any stage. <b>Resume reduction</b>
+restores the previous stage, scan index, pending plot selections and
+plot ranges. Scientific state stays with the observation. Add more
+archives whenever you need them. <b>File → Reload archive</b> explicitly
+reinitializes the selected reduction after confirmation.</p>
+<p><b>Review reduction</b> opens the final LHC, RHC, I and V spectra.
+Choose <b>Edit LHC</b> or <b>Edit RHC</b> to reopen the saved scans,
+accepted residuals, fit settings, stack, final-spectrum edits and calibration
+in the usual reduction views. Opening a saved result preserves its status.
+The first scientific edit moves the observation to <b>In progress</b>.</p>
+<p>Choose <b>Finish LHC</b> or <b>Finish RHC</b> and then
+<b>Finish revision</b> to confirm your changes. Confirm both summaries
+if you edited both polarizations. Accepted stack changes rebuild the
+affected final spectrum. An unchanged polarization keeps its published
+spectrum and calibration. The revised FITS is published immediately to
+the previous destination by default, after validation.</p>
+<p>The final spectra screen shows applied calibration, warnings and the FITS path.
+The workspace highlights completed entries with warnings and lists the reasons.
+<b>Advanced → Observation properties</b> shows read-only metadata with
+a standard Copy shortcut and a <b>Copy selection</b> button.</p>
+<p>Sessions are retained in memory until you close the workspace. Closing
+asks for confirmation when reductions are unfinished. Exported files
+remain available after closing.</p>
 
 <h2><a name="modes"></a>Observing modes</h2>
-<p>Frequency-switch is the default. For on-off observations enable
-<b>Advanced → On-off data reduction</b> or start with <tt>ssddr --onoff</tt>.
-Changing the mode with an archive open reloads that observation in the
-selected mode.</p>
+<p>Frequency-switch is the default. Select <b>On-off</b> before starting
+an archive from the workspace. <tt>ssddr --onoff</tt> sets the initial mode
+for the archives on the command line. In an open reduction,
+<b>Advanced → On-off data reduction</b> reinitializes that observation in
+the selected mode after confirmation.</p>
 
 <h2><a name="bbc"></a>BBC and polarization selection</h2>
 <p>Choose a baseband converter in <b>Advanced → BBC for LHC</b> or
@@ -80,7 +104,9 @@ rebuild the summary from the stack.</p>
 for both selected BBCs. On opening a polarization summary it applies the
 table factor in Jy/K when available. It interpolates within coverage and
 uses the nearest endpoint for a finite epoch outside coverage. The status
-bar shows the coverage, factor and endpoint epoch.</p>
+bar shows the coverage, factor and endpoint epoch. The calibration plot
+highlights the observation epoch. If an endpoint factor was applied, the
+summary warning names the epoch that supplied it.</p>
 <p><b>Advanced → Download caltabs</b> refreshes the available tables.
 Use <b>Use calibrations</b> to apply an available table factor,
 <b>Set cal coeff manually</b> for a manual factor, or
@@ -93,14 +119,23 @@ Manual calibration remains available.</p>
 both polarizations before showing the completed plots.
 <b>Advanced → Save scans to json</b> exports the current merged scan spectra
 for all BBCs.
-<b>Save to JSON</b> in the summary exports the current edited spectrum
-for that polarization. Output files go to the process working directory
-and replace same-named products.</p>
+The default output location is the directory where the application was
+launched. Use <b>Choose FITS destination…</b> to set a different path.
+If a destination belongs to another workspace observation, choose a
+different path. For other existing files, choose another path, explicitly
+replace the file or cancel.</p>
+<p>If FITS export fails, the previously published FITS remains available and your reduction stays in progress with both
+polarizations available. Correct the problem and choose
+<b>Retry FITS export</b> from the RHC summary. The workspace records
+completion after the file is published.</p>
 
 <h2><a name="shortcuts"></a>Keyboard shortcuts</h2>
 <table border="1" cellspacing="0" cellpadding="5" width="100%">
 <tr><th>Shortcut</th><th>Action</th><th>Applicable view</th></tr>
-<tr><td>Left / Right</td><td>Previous / next scan</td><td>Scan selection</td></tr>
+<tr><td>Ctrl+O</td><td>Add observation archives</td><td>All views</td></tr>
+<tr><td>Ctrl+Shift+W</td><td>Back to workspace</td><td>Reduction and review</td></tr>
+<tr><td>Enter</td><td>Start, resume or review the selected archive</td><td>Workspace table</td></tr>
+<tr><td>Left / Right</td><td>Previous / next scan</td><td>Scan selection and polarization review</td></tr>
 <tr><td>K</td><td>Add to stack</td><td>Scan selection</td></tr>
 <tr><td>D</td><td>Discard from stack</td><td>Scan selection</td></tr>
 <tr><td>F</td><td>Baseline fitting mode</td><td>Scan and summary</td></tr>
@@ -111,14 +146,14 @@ and replace same-named products.</p>
 <tr><td>1–9</td><td>Fit with polynomial order 1–9</td><td>Scan and summary</td></tr>
 <tr><td>T</td><td>Fit with polynomial order 10</td><td>Scan and summary</td></tr>
 <tr><td>B</td><td>Reset the spectrum plot range</td><td>Polarization summary</td></tr>
-<tr><td>N</td><td>Finish polarization or finish reduction</td><td>Polarization summary</td></tr>
-<tr><td>P</td><td>Close the main window</td><td>Completed reduction</td></tr>
+<tr><td>N</td><td>Finish polarization, reduction or revision</td><td>Polarization summary</td></tr>
+<tr><td>P</td><td>Back to workspace</td><td>Completed spectra and revision views</td></tr>
 </table>
 
 <h2><a name="warnings"></a>Warnings and troubleshooting</h2>
 <ul>
 <li>If an archive fails to open, check the archive and observing mode.
-The active observation remains available after a failed open.</li>
+The entry stays available for retry. Other reductions remain available.</li>
 <li>If the stack is empty, accept scans or adjust the automatic selection
 threshold before finishing the polarization. If a fit fails, check the
 selected baseline regions and polynomial order.</li>

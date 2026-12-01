@@ -122,6 +122,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
     preferences = BbcPreferences(local_observation_environment / "prefs.ini")
     assert preferences.save_theme(theme)
     window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False, preferences=preferences)
+    monkeypatch.setattr(window, "_confirm", lambda *args: True)
 
     def switch_theme():
         app.processEvents()
@@ -181,10 +182,18 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         rest = window.data.obs.scans[0].rest[window.actualBBC - 1] / 1000
         tables = [caltab("test table", [lhc, rhc], [rest - 1, rest + 1])]
         warnings = []
+
+        def skip_download(dialog):
+            warnings.append(dialog.text())
+            skip = dialog.escapeButton()
+            assert skip.text() == "Skip calibration download"
+            skip.click()
+
         with monkeypatch.context() as patch:
             patch.setattr(window, "calibrate", True)
+            patch.setattr(window, "download_caltabs", lambda: pytest.fail("Skipped calibration download started"))
             patch.setattr(window, "display_caltab_prompt", actual_prompt.__get__(window))
-            patch.setattr(QMessageBox, "exec", lambda dialog: warnings.append(dialog.text()))
+            patch.setattr(QMessageBox, "exec", skip_download)
             patch.setattr(dataContainter, "_dataContainter__load_caltabs_wrapper",
                           lambda reducer: setattr(reducer, "caltabs", tables))
             window._mainWindowWidget__reload_data()
@@ -211,7 +220,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
             assert "the observation is unreadable" in messages.pop()
 
         with monkeypatch.context() as patch:
-            def failed_json():
+            def failed_json(**kwargs):
                 raise OSError("read-only destination")
 
             patch.setattr(active, "export_scans", failed_json)
@@ -295,7 +304,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         window.calCoeffChanger.setText(3.)
         window.calCoeffChanger.apply.click()
         with monkeypatch.context() as patch:
-            def failed_fits(*args):
+            def failed_fits(*args, **kwargs):
                 raise OSError("disk full")
 
             patch.setattr(window.data, "_export_fits", failed_fits)
@@ -458,6 +467,7 @@ def test_async_calibration_refresh_and_preferences(local_observation_environment
     assert preferences.save("RHC", 1)
     archive = ROOT / "tests" / CASES[0][0]
     window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False, preferences=preferences)
+    monkeypatch.setattr(window, "_confirm", lambda *args: True)
 
     def await_finished():
         deadline = monotonic() + 5
@@ -783,6 +793,96 @@ def test_reopen_polarization_and_change_bbc(local_observation_environment, monke
         with fits.open(next(local_observation_environment.glob("*.fits"))) as hdus:
             assert hdus[1].header["BBC1"] == 4
             assert hdus[1].header["BBC2"] == 2
+    finally:
+        window.close()
+        app.processEvents()
+        sip.delete(window)
+
+
+def test_mixed_mode_workspace_matches_independent_reductions(local_observation_environment):
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+    from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage
+
+    directory = local_observation_environment
+    app = QApplication.instance() or QApplication([])
+    paths = [ROOT / "tests" / case[0] for case in CASES]
+    preferences = BbcPreferences(directory / "workspace.ini")
+    assert preferences.save("LHC", 3)
+    assert preferences.save("RHC", 2)
+    window = mainWindowWidget(target_filenames=paths, calibrate=False, preferences=preferences,
+                              output_directory=directory)
+    control_dir = directory / "single"
+    control_dir.mkdir()
+    entries = list(window.workspace.entries.values())
+    entries[1].on_off = True
+
+    def accept(widget):
+        widget.scanStacker.addToStack.click()
+        widget.scanStacker.discardFromStack.click()
+        widget.scanStacker.addToStack.click()
+        widget.scanStacker.finishPol.click()
+        widget.polEnd.performFit.click()
+
+    try:
+        assert window.startup_view.isVisible()
+        assert all(entry.session is None for entry in entries)
+        for entry in entries:
+            window.enter_observation(entry)
+            assert window.BBCs == [3, 2]
+            accept(window)
+            assert entry.stage is Stage.SUMMARY
+            window.workspace_back.click()
+        for entry in reversed(entries):
+            window.enter_observation(entry)
+            assert window.polEnd.isVisible() and entry.session.selection.polarization == "LHC"
+            window.polEnd.goToNextPol.click()
+            accept(window)
+            window.polEnd.goToNextPol.click()
+            assert entry.status is Lifecycle.COMPLETED
+            assert entry.fits_path.is_file()
+            window.workspace_back.click()
+
+        for entry, (archive_name, on_off, pair_count, channels) in zip(entries, CASES, strict=True):
+            independent = dataContainter(
+                None, str(ROOT / "tests" / archive_name), on_off, load_calibration=False, bbcs=(3, 2),
+            )
+            for pol in ("LHC", "RHC"):
+                independent.select_polarization(pol)
+                independent.addToStack(0)
+                independent.discardFromStack(1)
+                independent.addToStack(2)
+                independent.calculateSpectrumFromStack(pol)
+                independent.fitChebyToFinalSpec(independent.actualBBC)
+                independent.clearStack(pol)
+                actual = entry.session.polarization_reviews[pol]
+                expected = independent.polarization_reviews[pol]
+                assert actual.accepted == expected.accepted == (0, 2)
+                assert actual.decisions == expected.decisions == (
+                    "ADDED", "DISCARDED", "ADDED", *("NOT_PROCEEDED",) * (pair_count - 3),
+                )
+                assert actual.bbc == expected.bbc
+                np.testing.assert_allclose(actual.residuals, expected.residuals, atol=1e-12, rtol=1e-10)
+                np.testing.assert_allclose(actual.mean, expected.mean, atol=1e-12, rtol=1e-10)
+            candidate = entry.session
+            assert candidate.velTab.shape == (4, channels)
+            assert candidate.bbcs_used == independent.bbcs_used == [3, 2]
+            assert candidate.saved_calibration == independent.saved_calibration == {
+                "LHC": (None, None), "RHC": (None, None),
+            }
+            np.testing.assert_allclose(candidate.velTab, independent.velTab, atol=1e-9, rtol=0)
+            np.testing.assert_allclose(candidate.freqTab, independent.freqTab, atol=1e-9, rtol=0)
+            np.testing.assert_allclose(candidate.getFinalPols(), independent.getFinalPols(), atol=1e-12, rtol=1e-10)
+            control_path = independent.saveReducedDataToFits(destination=control_dir / entry.fits_path.name)
+            with fits.open(entry.fits_path) as product, fits.open(control_path) as control:
+                product.verify("exception")
+                assert product[1].header == control[1].header
+                assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == "K"
+                for name in product[1].columns.names:
+                    np.testing.assert_allclose(product[1].data[name], control[1].data[name], atol=1e-12, rtol=6e-8)
     finally:
         window.close()
         app.processEvents()

@@ -33,6 +33,8 @@ class templateFigurePG(pg.GraphicsLayoutWidget):
             axis.setPen(axis_color)
             axis.setTickPen(axis_color)
             axis.setTextPen(text_color)
+        if plot.titleLabel.text:
+            plot.titleLabel.setText(plot.titleLabel.text, color=text_color)
         if plot.legend is not None:
             plot.legend.setLabelTextColor(text_color)
             for _, label in plot.legend.items:

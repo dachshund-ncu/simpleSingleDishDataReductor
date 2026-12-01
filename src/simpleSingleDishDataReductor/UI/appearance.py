@@ -9,11 +9,18 @@ from .preferences import DEFAULT_THEME, THEMES
 
 APP_NAME = "Simple Single Dish Data Reductor"
 
+# RT4SV++ uses magenta for selection and the primary light-theme controls.
+ACCENTS = {
+    "dark": dict(accent="#c2185b", focus="#ff8fba", hover="#58122f", active="#842049"),
+    "light": dict(accent="#9c2055", focus="#881441", hover="#f9dbe8", active="#f0aeca"),
+}
+
 
 def stylesheet(theme):
-    return files(__package__).joinpath("styles", f"{theme}.qss").read_text(
-        encoding="utf-8"
-    )
+    qss = files(__package__).joinpath("styles", f"{theme}.qss").read_text(encoding="utf-8")
+    for role, color in ACCENTS[theme].items():
+        qss = qss.replace(f"@{role}@", color)
+    return qss
 
 
 def current_theme():
@@ -32,11 +39,11 @@ def apply_theme(theme):
     foreground = "#f4eff1" if dark else "#21191d"
     surface = "#121212" if dark else "#fff8fa"
     panel = "#252525" if dark else "#fbf0f3"
-    accent = "#a53665" if dark else "#8e3d61"
+    accent = ACCENTS[theme]["accent"]
     for key, color in {
         role.Window: surface, role.Base: panel, role.AlternateBase: surface,
         role.Button: panel, role.WindowText: foreground, role.Text: foreground,
-        role.ButtonText: foreground, role.Highlight: accent,
+        role.ButtonText: foreground, role.Highlight: accent, getattr(role, "Accent", role.Highlight): accent,
         role.HighlightedText: "#ffffff", role.ToolTipBase: panel,
         role.ToolTipText: foreground, role.Link: "#8cc9ff" if dark else "#1764b7",
     }.items():

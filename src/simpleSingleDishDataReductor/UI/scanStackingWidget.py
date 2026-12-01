@@ -8,7 +8,7 @@ Class, that holds the scan stacking widget:
 
 from math import ceil, floor, isfinite
 
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
 from PyQt6.QtGui import QAction
 
 from .ui_elements.custom_widget import Panel
@@ -66,6 +66,15 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.set_mode("polyfit")
         self.setVisible(True)
 
+    def set_revision_mode(self, enabled):
+        self.revision_details.setVisible(enabled)
+        for plot in (self.newScanFigure.pTop, self.newScanFigure.pZoom, self.newStackedFigure.p,
+                     self.newOtherPropsFigure.pTSys, self.newOtherPropsFigure.pTotal):
+            plot.setMouseEnabled(x=enabled, y=enabled)
+        if not enabled:
+            self.newScanFigure.pTop.disableAutoRange()
+            self.newScanFigure.pZoom.disableAutoRange()
+
     def updateDataPlots(self):
         self.newScanFigure.drawData()
 
@@ -98,8 +107,8 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.fitPolynomial = custom_button("  Fit polynomial mode")
         self.automaticReduction = custom_button("  Automatic mode")
         self.perform_automated_reduction = custom_button(" Process scans")
-        self.nextScan = QAction("")
-        self.prevScan = QAction("")
+        self.nextScan = QAction("", self.scanTbar)
+        self.prevScan = QAction("", self.scanTbar)
         self.finishPol = custom_button("  Finish LHC", role="primary")
         self.backToLhc = custom_button("Return to LHC")
         self.backToLhc.hide()
@@ -140,6 +149,10 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.prevScan.setToolTip("Previous scan (Left)")
         self.nextScan.setToolTip("Next scan (Right)")
         self.vboxLeftWidget.addWidget(self.scanTbar)
+        self.revision_details = QtWidgets.QLabel()
+        self.revision_details.setWordWrap(True)
+        self.revision_details.hide()
+        self.vboxLeftWidget.addWidget(self.revision_details)
         self.vboxLeftWidget.addWidget(self.addToStack)
         self.vboxLeftWidget.addWidget(self.discardFromStack)
         self.vboxLeftWidget.addWidget(self.removeFromStack)
@@ -274,6 +287,8 @@ class scanStackingWidget(QtWidgets.QWidget):
 
     # ---- clicking and fitting ----
     def __onClick(self, event):
+        if event.button() != QtCore.Qt.MouseButton.LeftButton:
+            return
         axis = self.newScanFigure.fullYScanPlots["continuum"].xData
         if axis is None or not len(axis):
             return
@@ -294,7 +309,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         return selected
 
     def __onClickAuto(self, event):
-        if self.autoRedMode:
+        if self.autoRedMode and event.button() == QtCore.Qt.MouseButton.LeftButton:
             mp = self.newOtherPropsFigure.pTotal.vb.mapSceneToView(event.scenePos())
             self.__makeAfterClickActionOnAutoPlot(mp.y())
 

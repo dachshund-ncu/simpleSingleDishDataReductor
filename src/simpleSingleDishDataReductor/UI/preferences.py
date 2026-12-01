@@ -1,10 +1,10 @@
-"""Application-wide BBC and appearance preferences stored independently of observations."""
+"""Application preferences stored independently of observations."""
 
 import logging
 from pathlib import Path
 
 import platformdirs
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QByteArray, QSettings
 
 logger = logging.getLogger(__name__)
 DEFAULT_BBCS = (3, 2)
@@ -47,6 +47,16 @@ class BbcPreferences:
         if theme not in THEMES:
             raise ValueError("Invalid appearance theme")
         return self._save("Appearance/theme", theme)
+
+    def load_window_geometry(self) -> QByteArray:
+        if self.settings.status() == QSettings.Status.NoError:
+            geometry = self.settings.value("Appearance/windowGeometry")
+            if isinstance(geometry, QByteArray):
+                return geometry
+        return QByteArray()
+
+    def save_window_geometry(self, geometry: QByteArray) -> bool:
+        return self._save("Appearance/windowGeometry", geometry)
 
     def _save(self, key, value):
         repairing = self.settings.status() == QSettings.Status.FormatError

@@ -17,7 +17,7 @@ def main() -> None:
     )
     parser.add_argument("-n", "--nocal", action="store_true", help="do not use calibration tables")
     parser.add_argument("-f", "--onoff", action="store_true", help="do an on-off reduction instead of a frequency-switch")
-    parser.add_argument("filename", nargs="?", help=".tar.bz2 archive filename")
+    parser.add_argument("archives", nargs="*", metavar="archive", help=".tar.bz2 observation archives")
     args = parser.parse_args()
 
     from PyQt6.QtWidgets import QApplication
@@ -27,7 +27,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     _window = mainWindowWidget(
         software_path=str(Path(__file__).parent),
-        target_filename=args.filename,
+        target_filenames=args.archives,
         is_on_off=args.onoff,
         calibrate=not args.nocal,
     )

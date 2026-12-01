@@ -3,6 +3,8 @@ This class holds widget for polarization reduction end
 '''
 
 
+from math import isfinite
+
 from PyQt6 import QtCore, QtWidgets, QtGui
 from .ui_elements.customButton import custom_button
 from .moreEfficentFigureTemplate import templateFigurePG
@@ -286,6 +288,9 @@ class polEndFigurePG(templateFigurePG):
     def drawVline(self, pos, role):
         self.__vlineTab.append(self.marker(self.pSpec, pos, role, dashed=True))
 
+    def selection_lines(self):
+        return tuple((line.value(), self._colored_items[line][0]) for line in self.__vlineTab)
+
     def clearVlines(self):
         [self.pSpec.removeItem(i) for i in self.__vlineTab]
         self.__vlineTab = []
@@ -310,14 +315,14 @@ class calTabFigure(templateFigurePG):
     def __setUpNewFigure(self):
         self.pCalCoeffs = self.add_themed_plot()
         self.caltabPlot = self.point_curve(self.pCalCoeffs, [0], "spectrum", symbol="+")
-        self.usedCalCoeffPlot = self.point_curve(self.pCalCoeffs, [0], "fit", size=10)
-        self.pCalCoeffs.setLabel(axis='bottom', text="MJD")
+        self.usedCalCoeffPlot = self.point_curve(self.pCalCoeffs, [], "fit", size=10)
+        self.pCalCoeffs.setLabel(axis='bottom', text="MJD · highlighted point at observation epoch")
         self.pCalCoeffs.setLabel(axis='left', text="Jy/K")
     def plotCaltab(self, x,y):
         self.caltabPlot.setData(x,y)
     
     def plotUsedCalCoeff(self, x,y):
-        if y is None:
+        if y is None or not isfinite(x):
             self.usedCalCoeffPlot.setData([], [])
         else:
             self.usedCalCoeffPlot.setData([x], [y])

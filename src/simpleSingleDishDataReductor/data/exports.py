@@ -12,25 +12,29 @@ def observation_stem(obs) -> str:
     return f"{obs.scans[0].sourcename}_{str(round(obs.mjd, 3)).replace('.', '')}"
 
 
-def publish(filename: str, write) -> str:
-    """Replace the destination only after serialization and closing succeed."""
+def publish(filename: str | Path, write, *, overwrite=True) -> str:
+    """Publish a complete file, optionally requiring an unoccupied destination."""
     destination = Path(filename)
     with TemporaryDirectory(dir=destination.parent) as directory:
         temporary = Path(directory) / destination.name
         write(temporary)
-        os.replace(temporary, destination)
-    return filename
+        if overwrite:
+            os.replace(temporary, destination)
+        else:
+            os.link(temporary, destination)
+    return str(filename)
 
 
-def write_json(filename: str, payload: list | dict) -> str:
+def write_json(filename: str | Path, payload: list | dict, *, overwrite=True) -> str:
     def write(path: Path) -> None:
         with path.open("w") as stream:
             json.dump(payload, stream, indent=4)
 
-    return publish(filename, write)
+    return publish(filename, write, overwrite=overwrite)
 
 
-def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance=None) -> str:
+def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches,
+               provenance=None, *, destination=None, overwrite=True) -> str:
     unit = 'K' if coefficients['LHC'] is None else 'Jy'
     columns = [
         fits.Column(name=f'Pol {index}', format='E', unit=unit, array=spectrum[::-1])
@@ -39,7 +43,8 @@ def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients
     table = fits.BinTableHDU.from_columns(columns)
     add_spectral_header(table.header, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance)
     with fits.HDUList([primary_hdu(), table]) as hdus:
-        return publish(observation_stem(obs) + '.fits', lambda path: hdus.writeto(path, overwrite=True))
+        return publish(destination if destination is not None else observation_stem(obs) + '.fits',
+                       hdus.writeto, overwrite=overwrite)
 
 
 def primary_hdu():

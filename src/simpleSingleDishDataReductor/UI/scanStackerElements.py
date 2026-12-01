@@ -57,6 +57,9 @@ class newScanStackingFigure(templateFigurePG):
         self.vlineTabTop.append(self.marker(self.pTop, pos, role, dashed=True))
         self.vlineTabZoom.append(self.marker(self.pZoom, pos, role, dashed=True))
 
+    def selection_lines(self):
+        return tuple((line.value(), self._colored_items[line][0]) for line in self.vlineTabTop)
+
     def clearVlines(self):
         [self.pTop.removeItem(i) for i in self.vlineTabTop]
         [self.pZoom.removeItem(i) for i in self.vlineTabZoom]
@@ -191,6 +194,13 @@ class otherPropsFigure(templateFigurePG):
     def setTotalFluxDefaultBrush(self):
         for point in self.totalFluxPoints:
             self.color_item(point, "blue", "setBrush")
+
+    def amplitude_roles(self):
+        return tuple(self._colored_items[point][0] for point in self.totalFluxPoints)
+
+    def restore_amplitude_roles(self, roles):
+        for point, role in zip(self.totalFluxPoints, roles, strict=True):
+            self.color_item(point, role, "setBrush")
 
     def __makeHorizontalCrossHair(self):
         self.yTFCross = self.marker(self.pTotal, 0.0, "blue", angle=0)

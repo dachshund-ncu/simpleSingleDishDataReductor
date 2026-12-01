@@ -12,6 +12,7 @@ from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, write_fits, write_json
 from .numerics import channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels, polynomial_baseline
 from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
+from .review import BaselineSettings, PolarizationDraft, PolarizationReview
 from .session import Polarization, ReductionSelection
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,13 @@ class dataContainter:
         self.applied_provenance = dict(LHC=None, RHC=None)
         self.available_calibration = {}
         self.saved_calibration = {}
+        self.polarization_reviews: dict[Polarization, PolarizationReview] = {}
+        self.revision_polarization: Polarization | None = None
+        self.revision_needs_calibration = False
+        self.revised_polarizations: set[Polarization] = set()
+        self._confirmed_revisions: set[Polarization] = set()
+        self._revision_drafts: dict[Polarization, PolarizationDraft] = {}
+        self._accepted_baselines: dict[int, BaselineSettings] = {}
         self.fitOrder = 10
         self.fitBoundsChannels = [ 
             [10, 824],
@@ -68,6 +76,7 @@ class dataContainter:
         
         self.meanStack = np.empty(0)
         self._final_unscaled = np.empty(0)
+        self._final_baseline = None
         self.finalRHC = []
         self.finalLHC = []
         self.calCoeffLHC = None
@@ -92,6 +101,8 @@ class dataContainter:
         for pol in self.available_calibration:
             setattr(self, f"calCoeff{pol}", None)
         self.available_calibration.clear()
+        for pol, draft in self._revision_drafts.items():
+            self._revision_drafts[pol] = replace(draft, available=None, available_factor=None)
 
     def download_caltabs(self) -> bool:
         try:
@@ -104,16 +115,17 @@ class dataContainter:
     def __load_caltabs_wrapper(self):
         self.replace_calibration_tables(self._calibration_service().load())
 
-    def export_scans(self) -> str:
+    def export_scans(self, *, destination=None, overwrite=True) -> str:
         payload = [
             {f"BBC_{bbc}": spectrum.tolist() for bbc, spectrum in enumerate(scan.pols, start=1)}
             for scan in self.obs.mergedScans
         ]
-        return write_json(observation_stem(self.obs) + "_scans.json", payload)
+        return write_json(destination or observation_stem(self.obs) + "_scans.json", payload, overwrite=overwrite)
 
-    def export_final_spectrum(self) -> str:
+    def export_final_spectrum(self, *, destination=None, overwrite=True) -> str:
         label = f"BBC_{self.actualBBC}"
-        return write_json(f"{observation_stem(self.obs)}_{label}.json", {label: self.finalFitRes.tolist()})
+        return write_json(destination or f"{observation_stem(self.obs)}_{label}.json",
+                          {label: self.finalFitRes.tolist()}, overwrite=overwrite)
 
     def save_scans_to_json(self) -> str | None:
         try:
@@ -154,11 +166,18 @@ class dataContainter:
     def addToStack(self, scan_index: int) -> None:
         """Accept or replace this scan using its current data and fit settings."""
         residuals = self._scan_contribution(scan_index)
+        baseline = self._baseline_settings(self.fitBoundsChannels)
         if scan_index in self.scansInStack:
-            self.stack[self.scansInStack.index(scan_index)] = residuals
+            position = self.scansInStack.index(scan_index)
+            if (self.revision_polarization and np.array_equal(self.stack[position], residuals)
+                    and self._accepted_baselines.get(scan_index) == baseline):
+                return
+            self.stack[position] = residuals
         else:
             self.stack.append(residuals)
             self.scansInStack.append(scan_index)
+        self._accepted_baselines[scan_index] = baseline
+        self._mark_revision()
         self.scans_proceed[scan_index] = 'ADDED'
         self._reset_working_spectrum()
 
@@ -172,7 +191,10 @@ class dataContainter:
             position = self.scansInStack.index(scan_index)
             self.scansInStack.pop(position)
             self.stack.pop(position)
+            self._accepted_baselines.pop(scan_index, None)
             self._reset_working_spectrum()
+        if status != self.scans_proceed[scan_index]:
+            self._mark_revision()
         self.scans_proceed[scan_index] = status
 
     def stack_mean(self):
@@ -187,7 +209,7 @@ class dataContainter:
             raise ValueError("A finite, nonempty stack is required to finish a polarization.")
         self._reset_working_spectrum()
         self._working_pol = pol
-        if pol is not None:
+        if pol is not None and pol != self.revision_polarization:
             self.applied_coefficients[pol] = self.applied_provenance[pol] = None
         self.meanStack = mean
         self._final_unscaled = mean.copy()
@@ -203,9 +225,18 @@ class dataContainter:
         selected = self.totalFluxTab[self.actualBBC - 1] < threshold
         indices = np.flatnonzero(selected).tolist()
         contributions = [self._scan_contribution(scan) for scan in indices]
+        baseline = self._baseline_settings(self.fitBoundsChannels)
+        decisions = ['ADDED' if keep else 'DISCARDED' for keep in selected]
+        if (self.revision_polarization and decisions == self.scans_proceed
+                and indices == self.scansInStack
+                and self._accepted_baselines == dict.fromkeys(indices, baseline)
+                and all(np.array_equal(a, b) for a, b in zip(self.stack, contributions, strict=True))):
+            return bool(indices)
+        self._mark_revision()
         self.stack = contributions
         self.scansInStack = indices
-        self.scans_proceed = ['ADDED' if keep else 'DISCARDED' for keep in selected]
+        self._accepted_baselines = dict.fromkeys(indices, baseline)
+        self.scans_proceed = decisions
         self._reset_working_spectrum()
         return bool(indices)
 
@@ -233,12 +264,14 @@ class dataContainter:
         if not np.array_equal(interpolated, spectrum, equal_nan=True):
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
             spectrum[:] = interpolated
+            self._mark_revision()
 
     def cancel_removal(self, bbc_index, scan_index):
         scan = self.obs.mergedScans[scan_index]
         if not np.array_equal(scan.pols[bbc_index - 1], scan.backupPols[bbc_index - 1], equal_nan=True):
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
             scan.cancel_remove(bbc_index)
+            self._mark_revision()
 
     @property
     def finalFitRes(self):
@@ -250,9 +283,12 @@ class dataContainter:
     @finalFitRes.setter
     def finalFitRes(self, spectrum):
         coefficient = self.applied_coefficients.get(self._working_pol)
-        self._final_unscaled = np.array(spectrum, dtype=float, copy=True)
+        unscaled = np.array(spectrum, dtype=float, copy=True)
         if coefficient is not None:
-            self._final_unscaled /= coefficient
+            unscaled /= coefficient
+        if not np.array_equal(self._final_unscaled, unscaled, equal_nan=True):
+            self._mark_revision()
+        self._final_unscaled = unscaled
 
     def fitChebyToFinalSpec(self, BBC, ranges=None):
         axis = self.velTab[BBC - 1]
@@ -260,7 +296,12 @@ class dataContainter:
         if ranges is None:
             ranges = self.finalFitBoundChannels
         mask = channel_mask(len(axis), ranges, inclusive=False)
-        self._final_unscaled = spectrum - polynomial_baseline(axis, spectrum, mask, self.fitOrder)
+        fitted = spectrum - polynomial_baseline(axis, spectrum, mask, self.fitOrder)
+        baseline = self._baseline_settings(ranges)
+        if baseline != self._final_baseline or not np.array_equal(spectrum, fitted, equal_nan=True):
+            self._mark_revision()
+        self._final_unscaled = fitted
+        self._final_baseline = baseline
 
     def convertVelsToChannels(self, BBC, velTab):
         """Map physical intervals to inclusive, zero-based indices in array order."""
@@ -282,42 +323,174 @@ class dataContainter:
 
     def removeChansOnFinalSpectrum(self, channelsToRemove):
         mask = channel_mask(len(self._final_unscaled), channelsToRemove)
-        self._final_unscaled = interpolate_channels(self._final_unscaled, mask)
+        edited = interpolate_channels(self._final_unscaled, mask)
+        if not np.array_equal(edited, self._final_unscaled, equal_nan=True):
+            self._mark_revision()
+        self._final_unscaled = edited
 
     def cancelChangesFinal(self):
+        if self._final_baseline is not None or not np.array_equal(self._final_unscaled, self.meanStack):
+            self._mark_revision()
         self._final_unscaled = self.meanStack.copy()
+        self._final_baseline = None
 
     def _reset_working_spectrum(self):
-        if self._working_pol is not None:
+        if self._working_pol is not None and self._working_pol != self.revision_polarization:
             pol = self._working_pol
             self.applied_coefficients[pol], self.applied_provenance[pol] = self.saved_calibration.get(pol, (None, None))
         self._working_pol = None
         self.meanStack = np.empty(0)
         self._final_unscaled = np.empty(0)
+        self._final_baseline = None
 
-    def clearStack(self, pol='LHC', *, export=False):
+    def _baseline_settings(self, bounds):
+        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds))
+
+    def _polarization_review(self):
+        index = self.actualBBC - 1
+        edited = {}
+        for scan_index, scan in enumerate(self.obs.mergedScans):
+            if scan is not None and not np.array_equal(scan.pols[index], scan.backupPols[index], equal_nan=True):
+                spectrum = scan.pols[index].copy()
+                spectrum.setflags(write=False)
+                edited[scan_index] = spectrum
+        return PolarizationReview(
+            self.actualBBC, tuple(self.scans_proceed), tuple(self.scansInStack), tuple(self.stack),
+            self._accepted_baselines.copy(), self._baseline_settings(self.fitBoundsChannels),
+            self._final_baseline, edited, self.meanStack, self._final_unscaled,
+            tuple(tuple(interval) for interval in self.finalFitBoundChannels),
+        )
+
+    def _mark_revision(self):
+        if self.revision_polarization is not None:
+            self.revised_polarizations.add(self.revision_polarization)
+            self._confirmed_revisions.discard(self.revision_polarization)
+
+    @property
+    def unconfirmed_revisions(self):
+        return self.revised_polarizations - self._confirmed_revisions
+
+    def _snapshot_revision(self, pol):
+        return PolarizationDraft(
+            self._polarization_review(), (self.applied_coefficients[pol], self.applied_provenance[pol]),
+            self.available_calibration.get(pol), getattr(self, f"calCoeff{pol}"), self.revision_needs_calibration,
+        )
+
+    def _restore_edited_scans(self, bbc, edited):
+        index = bbc - 1
+        for scan_index, scan in enumerate(self.obs.mergedScans):
+            scan.pols[index][:] = edited.get(scan_index, scan.backupPols[index])
+
+    def open_revision(self, pol: Polarization):
+        """Activate the retained reduction or draft for this polarization."""
+        origin = self.revision_polarization
+        if origin == pol:
+            return
+        if origin is not None:
+            self._revision_drafts[origin] = self._snapshot_revision(origin)
+        draft = self._revision_drafts.get(pol)
+        if draft is None:
+            draft = PolarizationDraft(self.polarization_reviews[pol], self.saved_calibration[pol],
+                                      self.available_calibration.get(pol), getattr(self, f"calCoeff{pol}"))
+        record = draft.review
+        self.revision_polarization = pol
+        self.revision_needs_calibration = draft.needs_calibration
+        self._selection = replace(self.selection.with_bbc(pol, record.bbc), polarization=pol)
+        self._restore_edited_scans(record.bbc, record.edited_scans)
+        self.scans_proceed = list(record.decisions)
+        self.scansInStack = list(record.accepted)
+        self.stack = list(record.residuals)
+        self._accepted_baselines = record.accepted_baselines.copy()
+        self.fitOrder = record.scan_baseline.order
+        self.fitBoundsChannels = [list(bounds) for bounds in record.scan_baseline.bounds]
+        self.finalFitBoundChannels = [list(bounds) for bounds in record.final_bounds]
+        self.meanStack = record.mean
+        self._final_unscaled = record.final_unscaled
+        self._final_baseline = record.final_baseline
+        self._working_pol = pol if record.final_unscaled.size else None
+        self.applied_coefficients[pol], self.applied_provenance[pol] = draft.applied
+        self.available_calibration.pop(pol, None)
+        if draft.available is not None:
+            self.available_calibration[pol] = draft.available
+        setattr(self, f"calCoeff{pol}", draft.available_factor)
+
+    @property
+    def has_editable_final(self):
+        return self._working_pol == self.selection.polarization and bool(self._final_unscaled.size)
+
+    def confirm_revision(self, pol):
+        """Save the editable candidate pending publication with the other polarization."""
+        if pol != self.revision_polarization or not self.has_editable_final:
+            raise ValueError(f"{pol} needs a final spectrum from its current stack.")
+        if pol in self.revised_polarizations:
+            self._revision_drafts[pol] = self._snapshot_revision(pol)
+            self._confirmed_revisions.add(pol)
+
+    def publish_revisions(self, destination, *, overwrite):
+        if not self.revised_polarizations or self.unconfirmed_revisions:
+            raise ValueError("Confirm the summaries for all revised polarizations before exporting.")
+        spectra = [self.finalLHC, self.finalRHC]
+        bbcs = self.bbcs_used.copy()
+        calibration = self.saved_calibration.copy()
+        for index, pol in enumerate(("LHC", "RHC")):
+            if pol in self.revised_polarizations:
+                draft = self._revision_drafts[pol]
+                factor, _ = draft.applied
+                spectrum = draft.review.final_unscaled
+                spectra[index] = spectrum.copy() if factor is None else spectrum * factor
+                bbcs[index] = draft.review.bbc
+                calibration[pol] = draft.applied
+        coefficients = {pol: pair[0] for pol, pair in calibration.items()}
+        provenance = {pol: pair[1] for pol, pair in calibration.items()}
+        path = self._write_fits(*spectra, *bbcs, coefficients, provenance,
+                                destination=destination, overwrite=overwrite)
+
+        self.finalLHC, self.finalRHC = spectra
+        self.bbcs_used = bbcs
+        self.saved_calibration = calibration
+        self.applied_coefficients.update(coefficients)
+        self.applied_provenance.update(provenance)
+        for pol in self.revised_polarizations:
+            self.polarization_reviews[pol] = self._revision_drafts[pol].review
+        self.revised_polarizations.clear()
+        self._confirmed_revisions.clear()
+        self._revision_drafts.clear()
+        self.revision_polarization = None
+        self.revision_needs_calibration = False
+        self.clearStackedData()
+        return path
+
+    def clearStack(self, pol='LHC', *, export=False, destination=None, overwrite=True):
         spectrum = self.finalFitRes
         if spectrum.shape != self.velTab[self.actualBBC - 1].shape or not np.isfinite(spectrum).all():
             raise ValueError(f"A finite {pol} spectrum on the selected grid is required.")
         if self._working_pol not in (None, pol):
             raise ValueError("The editable spectrum belongs to the other polarization.")
+        review = self._polarization_review()
+        path = None
         if pol == 'RHC':
             args = (np.asarray(self.finalLHC), spectrum, self.bbcs_used[0], self.actualBBC)
             if export:
-                self._export_fits(*args)
+                if destination is None and overwrite:
+                    path = self._export_fits(*args)
+                else:
+                    path = self._export_fits(*args, destination=destination, overwrite=overwrite)
             else:
                 coefficients, _ = self._result_calibration("RHC")
                 self._validate_polarizations(*args, coefficients=coefficients)
         setattr(self, f"final{pol}", spectrum)
         self.bbcs_used[0 if pol == 'LHC' else 1] = self.actualBBC
         self.saved_calibration[pol] = (self.applied_coefficients[pol], self.applied_provenance[pol])
+        self.polarization_reviews[pol] = review
         self._working_pol = None
         self.clearStackedData()
+        return path
 
     def clearStackedData(self):
         self._reset_working_spectrum()
         self.stack = []
         self.scansInStack = []
+        self._accepted_baselines.clear()
         self.scans_proceed = self.__makeScansProceedTable()
 
     @property
@@ -342,6 +515,13 @@ class dataContainter:
             raise ValueError(f"Unknown polarization: {polarization}")
         if not isinstance(bbc, (int, np.integer)) or not 1 <= bbc <= len(self.velTab):
             raise ValueError(f"BBC {bbc} is outside the observation.")
+        if self.revision_polarization == polarization:
+            if bbc == self.actualBBC:
+                return
+            self._mark_revision()
+            self.revision_needs_calibration = True
+            self.applied_coefficients[polarization] = self.applied_provenance[polarization] = None
+            self._restore_edited_scans(bbc, {})
         if polarization == self.selection.polarization:
             self.clearStackedData()
         if self.available_calibration.pop(polarization, None) is not None:
@@ -351,7 +531,9 @@ class dataContainter:
     def select_polarization(self, polarization: Polarization) -> None:
         if polarization not in ("LHC", "RHC"):
             raise ValueError(f"Unknown polarization: {polarization}")
-        if polarization != self.selection.polarization:
+        if self.revision_polarization is not None:
+            self.open_revision(polarization)
+        elif polarization != self.selection.polarization:
             self.clearStackedData()
             self._selection = replace(self.selection, polarization=polarization)
 
@@ -444,6 +626,8 @@ class dataContainter:
         scaled = self._final_unscaled * coefficient
         if not np.isfinite(scaled).all():
             raise ValueError("Calibration gives nonfinite spectrum values.")
+        if (self.applied_coefficients[pol], self.applied_provenance[pol]) != (coefficient, source):
+            self._mark_revision()
         self._working_pol = pol
         self.applied_coefficients[pol] = float(coefficient)
         self.applied_provenance[pol] = source
@@ -452,6 +636,8 @@ class dataContainter:
     def uncalibrate(self, lhc=True):
         pol = 'LHC' if lhc else 'RHC'
         if self._working_pol == pol:
+            if self.applied_coefficients[pol] is not None:
+                self._mark_revision()
             self.applied_coefficients[pol] = None
             self.applied_provenance[pol] = None
         return self.finalFitRes
@@ -466,7 +652,14 @@ class dataContainter:
             return True
     
     def setFitOrder(self, fitOrder):
+        if self.fitOrder != fitOrder:
+            self._mark_revision()
         self.fitOrder = fitOrder
+
+    def set_scan_fit_bounds(self, bounds):
+        if self.fitBoundsChannels != bounds:
+            self._mark_revision()
+        self.fitBoundsChannels = bounds
     
     def _result_calibration(self, pending=None):
         coefficients = self.applied_coefficients.copy()
@@ -476,17 +669,25 @@ class dataContainter:
                 coefficients[pol], provenance[pol] = factor, source
         return coefficients, provenance
 
-    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, *, pending="RHC"):
+    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, *, pending="RHC", destination=None, overwrite=True):
         coefficients, provenance = self._result_calibration(pending)
+        return self._write_fits(lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance,
+                                destination=destination, overwrite=overwrite)
+
+    def _write_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance, *, destination, overwrite):
         self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc, coefficients=coefficients)
         matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
+        options = {} if destination is None and overwrite else dict(destination=destination, overwrite=overwrite)
         return write_fits(
             self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
-            self.freqTab, self.velTab, coefficients, matches, provenance,
+            self.freqTab, self.velTab, coefficients, matches, provenance, **options,
         )
 
-    def saveReducedDataToFits(self):
-        self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used, pending=None)
+    def saveReducedDataToFits(self, *, destination=None, overwrite=True):
+        if self.revised_polarizations:
+            raise ValueError("Confirm and publish the revised polarizations before exporting.")
+        return self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used,
+                                 pending=None, destination=destination, overwrite=overwrite)
 
     def append0(self, napis):
         return pad_coordinate(napis)
