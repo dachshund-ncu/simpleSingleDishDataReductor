@@ -24,36 +24,24 @@ def calibration_text(session, polarization):
     return details + f" · observation MJD {session.obs.mjd:.6f}"
 
 
-class finishWidgetP(QtWidgets.QWidget):
+class finishWidgetP(Panel):
     def __init__(self):
-        super().__init__()
+        super().__init__(surface="view")
         self.setVisible(False)
-        self.layout = QtWidgets.QGridLayout(self)
+        self.layout = QtWidgets.QVBoxLayout(self)
         self.layout.setSpacing(8)
-        self.layout.setContentsMargins(0,0,0,0)
-        #self.fig = finishFigure()
+        self.layout.setContentsMargins(8, 8, 8, 8)
         self.fig = newFinishFigure(self)
-        #self.NT = NavigationToolbar(self.fig, self)
         self.__declareButtons()
         self.__addIconsToButtons()
-        self.__wrapFiguresInWidgets()
-        self.__placeEv()
+        self.__placeSpectrum()
     
     def __declareButtons(self):
-        self.leftWidget = QtWidgets.QWidget()
-        self.leftWidget.setProperty("reductionSidebar", True)
-        self.leftWLayout = QtWidgets.QVBoxLayout(self.leftWidget)
-        self.leftWidget.setContentsMargins(0,0,0,0)
-        # --
         self.endDataReduction = custom_button("  End data reduction", role="primary")
         self.endDataReduction.setToolTip("Back to workspace (P)")
-        # --
         self.show_lhc = custom_button("Edit &LHC")
         self.show_rhc = custom_button("Edit &RHC")
         self.properties = custom_button("Observation &properties")
-        for button in (self.show_lhc, self.show_rhc, self.properties, self.endDataReduction):
-            self.leftWLayout.addWidget(button)
-        self.leftWLayout.addStretch()
 
     def __addIconsToButtons(self):
         bind_icon(self.endDataReduction, "flag-checkered-solid")
@@ -61,16 +49,13 @@ class finishWidgetP(QtWidgets.QWidget):
         bind_icon(self.show_rhc, "chart-line-solid")
         bind_icon(self.properties, "gears-solid")
 
-    def __wrapFiguresInWidgets(self):
-        self.figWidget = Panel(surface="view")
-        layoutTmp = QtWidgets.QVBoxLayout(self.figWidget)
-        layoutTmp.setContentsMargins(6, 6, 6, 6)
+    def __placeSpectrum(self):
         self.gridWarning = QtWidgets.QLabel()
         self.gridWarning.setObjectName("gridWarning")
         self.gridWarning.setWordWrap(True)
         self.gridWarning.hide()
-        layoutTmp.addWidget(self.gridWarning)
-        layoutTmp.addWidget(self.fig)
+        self.layout.addWidget(self.gridWarning)
+        self.layout.addWidget(self.fig, 1)
         self.export_path = QtWidgets.QLineEdit()
         self.export_path.setReadOnly(True)
         self.export_path.setAccessibleName("Exported FITS path")
@@ -79,19 +64,12 @@ class finishWidgetP(QtWidgets.QWidget):
         label.setBuddy(self.export_path)
         path_row.addWidget(label)
         path_row.addWidget(self.export_path, 1)
-        layoutTmp.addLayout(path_row)
+        self.layout.addLayout(path_row)
         self.calibration = QtWidgets.QLabel()
         self.calibration.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.calibration.setWordWrap(True)
         self.calibration.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        layoutTmp.addWidget(self.calibration)
-
-
-    def __placeEv(self):
-        self.layout.addWidget(self.leftWidget, 0,0)
-        self.layout.addWidget(self.figWidget, 0,1)
-        self.layout.setColumnStretch(0,0)
-        self.layout.setColumnStretch(1,5)
+        self.layout.addWidget(self.calibration)
     
     def plotPols(self, lhc_vels, rhc_vels, I, V, LHC, RHC):
         self.fig.plotI.setData(lhc_vels, I)

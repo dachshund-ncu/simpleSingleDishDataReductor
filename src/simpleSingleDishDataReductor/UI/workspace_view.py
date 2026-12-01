@@ -6,6 +6,7 @@ from ..data.workspace import Lifecycle
 from .appearance import set_style_property
 from .icons import bind_icon
 from .ui_elements.custom_widget import Panel
+from .ui_elements.row_selection import style_row_selection
 
 
 STATUS_ICONS = {
@@ -82,6 +83,7 @@ class WorkspaceView(QtWidgets.QWidget):
         layout.addWidget(self.summary)
         self.table = QtWidgets.QTableWidget(0, 6)
         self.table.setObjectName("workspaceTable")
+        style_row_selection(self.table)
         self.table.setHorizontalHeaderLabels(
             ["Archive", "Status", "Mode", "Source", "Stage / FITS / Warning", "Auto calibration"]
         )

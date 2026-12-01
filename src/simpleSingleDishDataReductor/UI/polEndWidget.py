@@ -12,20 +12,19 @@ from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_widget import Panel
 from .icons import bind_icon
 
-class polEndWidget(QtWidgets.QWidget):
+class polEndWidget(Panel):
     def __init__(self):
         '''
         Initializing the widget
         -> declare figures etc.
         '''
-        super().__init__()
+        super().__init__(surface="view")
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
         self.layout.setSpacing(8)
-        self.layout.setContentsMargins(0,0,0,0)
+        self.layout.setContentsMargins(8, 8, 8, 8)
         self.newPolEndFig = polEndFigurePG(self)
         self.calCoeffFig = calTabFigure(self)
-        self.__wrapFiguresInWidgets()
         self.__declareNecessaryButtons()
         self.__addIconsToButtons()
         self.__placeNecessaryButtons()
@@ -87,8 +86,6 @@ class polEndWidget(QtWidgets.QWidget):
         self.vboxLeftWidget.addWidget(self.context_label)
         # buttons placing
         self.vboxLeftWidget.addWidget(self.goToNextPol)
-        self.vboxLeftWidget.addWidget(self.backToPol)
-        self.vboxLeftWidget.addWidget(self.backToLhc)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
         self.vboxLeftWidget.addWidget(self.fitPolynomial)
         self.vboxLeftWidget.addWidget(self.removeChannels)
@@ -120,22 +117,10 @@ class polEndWidget(QtWidgets.QWidget):
         bind_icon(self.zoomButton, "magnifying-glass-plus-solid")
         bind_icon(self.setDefaultRangeButton, "house-solid")
 
-    def __wrapFiguresInWidgets(self):
-        self.newPolEndFigWidget = Panel(surface="view")
-        layoutTMP = QtWidgets.QVBoxLayout(self.newPolEndFigWidget)
-        layoutTMP.setContentsMargins(6, 6, 6, 6)
-        layoutTMP.addWidget(self.newPolEndFig)
-        # --
-        self.calCoeffFigWidget = Panel(surface="view")
-        layoutTMP = QtWidgets.QVBoxLayout(self.calCoeffFigWidget)
-        layoutTMP.setContentsMargins(6, 6, 6, 6)
-        layoutTMP.addWidget(self.calCoeffFig)
-
-
     def __placeNecessaryButtons(self):
         self.layout.addWidget(self.leftWidget, 0,0, 4, 1)
-        self.layout.addWidget(self.newPolEndFigWidget, 0,1,3,4)
-        self.layout.addWidget(self.calCoeffFigWidget, 3,1,1,4)
+        self.layout.addWidget(self.newPolEndFig, 0, 1, 3, 1)
+        self.layout.addWidget(self.calCoeffFig, 3, 1)
 
         [self.layout.setRowStretch(i, 1) for i in range(self.layout.rowCount())]
         self.layout.setColumnStretch(1, 1)

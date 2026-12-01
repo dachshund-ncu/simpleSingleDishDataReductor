@@ -190,3 +190,57 @@ def test_main_window_restores_geometry_from_preferences(tmp_path, maximized):
     finally:
         reopened.close()
         sip.delete(reopened)
+
+
+def test_workspace_selection_stays_continuous_across_cells_and_themes(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6 import sip
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.UI.appearance import row_selection_color
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+
+    app = QApplication.instance() or QApplication([])
+    window = mainWindowWidget(
+        target_filenames=[str(tmp_path / name) for name in ("one.tar.bz2", "two.tar.bz2")],
+        preferences=BbcPreferences(tmp_path / "preferences.ini"), calibrate=False,
+    )
+    table = window.startup_view.table
+    try:
+        for theme in ("light", "dark"):
+            next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+            table.setCurrentCell(0, 0)
+            table.setFocus()
+            app.processEvents()
+            archive = table.visualItemRect(table.item(1, 0))
+            source = table.visualItemRect(table.item(1, 3))
+            probes = [(archive.right() - 3, archive.center().y()),
+                      (source.left() - 1, source.center().y()), (source.left(), source.center().y())]
+            corner = (archive.left() + 2, archive.top() + 1)
+
+            def sample(points):
+                pixmap = table.grab()
+                image, ratio = pixmap.toImage(), pixmap.devicePixelRatio()
+                pixels = []
+                for x, y in points:
+                    point = table.viewport().pos() + QPoint(x, y)
+                    pixels.append(image.pixelColor(round(point.x() * ratio), round(point.y() * ratio)))
+                return pixels
+
+            base = sample(probes)[0]
+            base_corner = sample([corner])
+            QTest.keyClick(table, Qt.Key.Key_Down)
+            app.processEvents()
+            assert table.hasFocus() and table.currentRow() == 1
+            alpha = row_selection_color(theme)
+            for pixel in sample(probes):
+                for actual, source_color, underneath in zip(pixel.getRgb()[:3], alpha.getRgb()[:3], base.getRgb()[:3]):
+                    expected = source_color * alpha.alphaF() + underneath * (1 - alpha.alphaF())
+                    assert abs(actual - expected) <= 1
+            assert sample([corner]) == base_corner
+    finally:
+        window.close()
+        sip.delete(window)

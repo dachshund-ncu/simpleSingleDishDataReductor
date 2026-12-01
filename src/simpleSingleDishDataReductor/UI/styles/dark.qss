@@ -31,17 +31,8 @@ QPushButton[role="danger"]:enabled, QLabel[hotBbc="true"], QLabel#gridWarning {
     color: #ffb5bd;
 }
 
-QLabel[hotBbc="true"], QLabel#gridWarning {
+QWidget#bbcRow[hotBbc="true"][activeBbc="false"], QLabel#gridWarning {
     background-color: #4b262e;
-}
-
-QLabel[activeBbc="true"][hotBbc="true"] {
-    background-color: @primary_pressed@;
-}
-
-/* Keep the lifecycle colors readable on the selected row. */
-QTableWidget#workspaceTable {
-    selection-background-color: @primary_pressed@;
 }
 
 QPushButton#workspaceStatus[lifecycle="NOT_STARTED"] { color: #ffc184; }

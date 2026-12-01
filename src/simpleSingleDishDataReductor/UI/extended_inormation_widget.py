@@ -5,6 +5,7 @@ from html import escape
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 from .icons import bind_icon
+from .ui_elements.row_selection import style_row_selection
 
 
 class ObservationPropertiesDialog(QtWidgets.QDialog):
@@ -15,6 +16,7 @@ class ObservationPropertiesDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         self.table = QtWidgets.QTableWidget(0, 2, self)
         self.table.setObjectName("observationProperties")
+        style_row_selection(self.table)
         self.table.setHorizontalHeaderLabels(["Property", "Value"])
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)

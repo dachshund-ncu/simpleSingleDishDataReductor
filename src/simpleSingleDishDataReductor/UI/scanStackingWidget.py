@@ -20,24 +20,23 @@ from .appearance import set_style_property
 from typing import Literal
 
 
-class scanStackingWidget(QtWidgets.QWidget):
+class scanStackingWidget(Panel):
     def __init__(self, parent=None):
         """
         initializing the widget:
         -> will initialize the layout
         -> will declare necessary widgets and place them correctly
         """
-        super().__init__(parent)
+        super().__init__(parent, surface="view")
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
         self.layout.setSpacing(8)
-        self.layout.setContentsMargins(0,0,0,0)
+        self.layout.setContentsMargins(8, 8, 8, 8)
         self.newScanFigure = newScanStackingFigure()
         self.newStackedFigure = stackedSpectrumFigure()
         self.newOtherPropsFigure = otherPropsFigure()
         self.__declareNecessaryButtons()
         self.__addIconsToButtons()
-        self.__wrapFiguresInWidgets()
         self.__placeNecessaryButtons()
         self.__defaultSettings()
 
@@ -116,6 +115,8 @@ class scanStackingWidget(QtWidgets.QWidget):
         # -- scan properties --
         self.grid_labels = QtWidgets.QGridLayout()
         self.grid_labels.setHorizontalSpacing(0)
+        self.grid_labels.setColumnStretch(0, 1)
+        self.grid_labels.setColumnStretch(1, 1)
         self.props_labels = [
             QtWidgets.QLabel(text) for text in
             ("Mode", "—", "Scan", "—", "Fit order", "—", "Fit RMS", "—", "Signal-to-noise", "—")
@@ -129,10 +130,20 @@ class scanStackingWidget(QtWidgets.QWidget):
         for i in range(len(self.props_labels)):
             self.grid_labels.addWidget(self.props_labels[i], int(i/2), int(i%2))
 
-        for i in range(len(self.bbc_labels)):
-            label = self.bbc_labels[i]
-            label.setObjectName("bbcCell")
-            self.grid_labels.addWidget(label, i // 2 + 5, i % 2)
+        self.bbc_rows = []
+        for i in range(0, len(self.bbc_labels), 2):
+            row = QtWidgets.QWidget()
+            row.setObjectName("bbcRow")
+            row.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground)
+            columns = QtWidgets.QHBoxLayout(row)
+            columns.setContentsMargins(4, 0, 4, 0)
+            columns.setSpacing(0)
+            for label in self.bbc_labels[i:i + 2]:
+                columns.addWidget(label, 1)
+            self.bbc_rows.append(row)
+            self.grid_labels.addWidget(row, i // 2 + 5, 0, 1, 2)
+        self.labelsWidget = QtWidgets.QWidget()
+        self.labelsWidget.setLayout(self.grid_labels)
 
         self.perform_automated_reduction.setEnabled(False)
 
@@ -160,7 +171,6 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.vboxLeftWidget.addWidget(self.discardFromStack)
         self.vboxLeftWidget.addWidget(self.removeFromStack)
         self.vboxLeftWidget.addWidget(self.finishPol)
-        self.vboxLeftWidget.addWidget(self.backToLhc)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
         self.vboxLeftWidget.addWidget(self.fitPolynomial)
         self.vboxLeftWidget.addWidget(self.removeChannels)
@@ -190,9 +200,9 @@ class scanStackingWidget(QtWidgets.QWidget):
     def __placeNecessaryButtons(self):
         # layouts placing
         self.layout.addWidget(self.leftWidget, 0, 0, 3, 1)
-        self.layout.addWidget(self.newScanFigureWidget, 0, 1, 2,1)
-        self.layout.addWidget(self.newStackedFigureWidget, 2, 1, 1, 1)
-        self.layout.addWidget(self.newOtherPropsFigureWidget, 0, 2, 2, 1)
+        self.layout.addWidget(self.newScanFigure, 0, 1, 2, 1)
+        self.layout.addWidget(self.newStackedFigure, 2, 1)
+        self.layout.addWidget(self.newOtherPropsFigure, 0, 2, 2, 1)
         self.layout.addWidget(self.labelsWidget, 2,2, 1,1)
 
         self.layout.setColumnStretch(0,0)
@@ -267,26 +277,6 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.removeChannels.setCheckable(True)
         self.automaticReduction.setCheckable(True)
         self.fitPolynomial.setChecked(True)
-
-    def __wrapFiguresInWidgets(self):
-        """
-        Simply wraps transparent figures in custom widgets
-        """
-        self.newScanFigureWidget = Panel(surface="view")
-        layoutNSFW = QtWidgets.QVBoxLayout(self.newScanFigureWidget)
-        layoutNSFW.setContentsMargins(6, 6, 6, 6)
-        layoutNSFW.addWidget(self.newScanFigure)
-        self.newStackedFigureWidget = Panel(surface="view")
-        layoutNSFW = QtWidgets.QVBoxLayout(self.newStackedFigureWidget)
-        layoutNSFW.setContentsMargins(6, 6, 6, 6)
-        layoutNSFW.addWidget(self.newStackedFigure)
-        self.newOtherPropsFigureWidget = Panel(surface="view")
-        layoutNSFW = QtWidgets.QVBoxLayout(self.newOtherPropsFigureWidget)
-        layoutNSFW.setContentsMargins(6, 6, 6, 6)
-        layoutNSFW.addWidget(self.newOtherPropsFigure)
-        # ----------
-        self.labelsWidget = Panel(surface="view")
-        self.labelsWidget.setLayout(self.grid_labels)
 
     # ---- clicking and fitting ----
     def __onClick(self, event):
@@ -395,9 +385,13 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.props_labels[7].setText(str(fitRms))
         self.props_labels[9].setText(str(SNR))
 
-        for index, label in enumerate(self.bbc_labels):
-            bbc = index // 2
-            if index % 2:
-                label.setText(f"{TSys[bbc]:.2f} K")
-            set_style_property(label, "activeBbc", bbc + 1 == BBC_number)
-            set_style_property(label, "hotBbc", TSys[bbc] > 990)
+        for bbc, row in enumerate(self.bbc_rows):
+            name, value = self.bbc_labels[bbc * 2:bbc * 2 + 2]
+            value.setText(f"{TSys[bbc]:.2f} K")
+            active = bbc + 1 == BBC_number
+            hot = TSys[bbc] > 990
+            set_style_property(row, "activeBbc", active)
+            set_style_property(row, "hotBbc", hot)
+            for label in (name, value):
+                set_style_property(label, "activeBbc", active)
+                set_style_property(label, "hotBbc", hot)

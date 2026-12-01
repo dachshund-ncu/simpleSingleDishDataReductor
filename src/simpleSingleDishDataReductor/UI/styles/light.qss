@@ -110,11 +110,10 @@ QPushButton[role="danger"]:enabled {
 
 QLabel[hotBbc="true"], QLabel#gridWarning {
     color: #8c2033;
-    background-color: #f8dce2;
 }
 
-QLabel[activeBbc="true"][hotBbc="true"] {
-    background-color: @selection@;
+QWidget#bbcRow[hotBbc="true"][activeBbc="false"], QLabel#gridWarning {
+    background-color: #f8dce2;
 }
 
 QPushButton#workspaceStatus[lifecycle="NOT_STARTED"] { color: #854000; }

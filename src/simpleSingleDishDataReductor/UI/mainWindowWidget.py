@@ -422,6 +422,15 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.fits_destination_button.setVisible(
             editing and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction)
         )
+        return_to_lhc = editing and not self.lhcReduction and not self._revision_view
+        self.scanStacker.backToLhc.setVisible(return_to_lhc and self.scanStacker.isVisible())
+        self.polEnd.backToLhc.setVisible(return_to_lhc and self.polEnd.isVisible())
+        self.polEnd.backToPol.setVisible(self.polEnd.isVisible())
+        for button in self._combined_navigation:
+            button.setVisible(self.finishW.isVisible())
+        self.session_actions.setVisible(
+            any(not button.isHidden() for button in self.session_actions.findChildren(QtWidgets.QPushButton))
+        )
         if self.fits_destination_button.isVisible():
             self.fits_destination_button.setToolTip(str(entry.fits_destination or self._default_fits_path()))
         if self.polEnd.isVisible():
@@ -514,7 +523,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.setVisible(True)
         self.changeBbcLhc.setEnabled(self.lhcReduction or self.data.bbcs_used[0] is None)
         self.changeBbcRhc.setEnabled(not self._revision_view or not self.lhcReduction)
-        self.scanStacker.backToLhc.setVisible(not self.lhcReduction and not self._revision_view)
         self._update_context()
 
     def __declareAndPlaceButtons(self):
@@ -528,6 +536,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.window = QtWidgets.QWidget(self)
         self.setCentralWidget(self.window)
         self.layout = QtWidgets.QGridLayout(self.window)
+        self.layout.setRowStretch(1, 1)
         # shortcuts
         self.fit_order_shortcuts = [
             QtGui.QShortcut(QtGui.QKeySequence(key), self) for key in "123456789t"
@@ -555,9 +564,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         Declares custom widgets, defined in separate files
         The archive opener is visible until an observation loads.
         """
-        self.context_bar = QtWidgets.QWidget()
+        self.context_bar = Panel()
         context = QtWidgets.QVBoxLayout(self.context_bar)
-        context.setContentsMargins(0, 0, 0, 0)
+        context.setContentsMargins(8, 6, 8, 6)
+        context.setSpacing(4)
         row = QtWidgets.QHBoxLayout()
         self.workspace_back = QtWidgets.QPushButton("Back to &workspace")
         self.workspace_back.setProperty("role", "primary")
@@ -569,12 +579,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.context_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.context_label.setWordWrap(True)
         row.addWidget(self.context_label, 1)
-        review_controls = QtWidgets.QWidget()
-        review_controls.setProperty("reductionSidebar", True)
-        review_layout = QtWidgets.QHBoxLayout(review_controls)
-        review_layout.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(review_controls)
         context.addLayout(row)
+        self.session_actions = QtWidgets.QWidget()
+        self.session_actions.setProperty("reductionSidebar", True)
+        session_layout = QtWidgets.QHBoxLayout(self.session_actions)
+        session_layout.setContentsMargins(0, 0, 0, 0)
+        context.addWidget(self.session_actions)
         self.export_error_label = QtWidgets.QLabel()
         self.export_error_label.setObjectName("gridWarning")
         self.export_error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
@@ -623,23 +633,31 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.finishW.show_lhc.clicked.connect(lambda: self._open_polarization_revision("LHC"))
         self.finishW.show_rhc.clicked.connect(lambda: self._open_polarization_revision("RHC"))
         self.finishW.properties.clicked.connect(self.__show_advanced_information_widget)
+        self._combined_navigation = (
+            self.finishW.show_lhc, self.finishW.show_rhc, self.finishW.properties, self.finishW.endDataReduction,
+        )
+        for button in (self.polEnd.backToPol, self.scanStacker.backToLhc, self.polEnd.backToLhc,
+                       *self._combined_navigation):
+            button.hide()
+            session_layout.addWidget(button)
         self.review_final = QtWidgets.QPushButton("&Final spectra")
         bind_icon(self.review_final, "chart-line-solid")
         self.review_final.clicked.connect(self.__finishDataReduction)
         self.review_final.hide()
-        review_layout.addWidget(self.review_final)
+        session_layout.addWidget(self.review_final)
         self.review_lhc = QtWidgets.QPushButton("Edit &LHC")
         self.review_rhc = QtWidgets.QPushButton("Edit &RHC")
         for button, pol in ((self.review_lhc, "LHC"), (self.review_rhc, "RHC")):
             bind_icon(button, "chart-line-solid")
             button.clicked.connect(fctls.partial(self._open_polarization_revision, pol))
             button.hide()
-            review_layout.addWidget(button)
+            session_layout.addWidget(button)
         self.fits_destination_button = QtWidgets.QPushButton("Choose FITS destination…")
         self.fits_destination_button.clicked.connect(self._set_fits_destination)
         bind_icon(self.fits_destination_button, "paper-plane-regular")
         self.fits_destination_button.hide()
-        review_layout.addWidget(self.fits_destination_button)
+        session_layout.addWidget(self.fits_destination_button)
+        session_layout.addStretch()
         self.orderChanger = changeOrder(self)
         self.calCoeffChanger = changeCalCoeffWindow(self)
         self.layout.addWidget(self.scanStacker, 1, 0)
@@ -695,6 +713,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # Submenus for BBC
         self.changeBbcLhc = self.advanced_menu.addMenu("BBC for LHC")
         self.changeBbcRhc = self.advanced_menu.addMenu("BBC for RHC")
+        for menu in (self.changeBbcLhc, self.changeBbcRhc):
+            menu.setProperty("roundedSelection", True)
 
         self.changeBBCLHCActions = []
         self.changeBBCRHCActions = []
@@ -1103,7 +1123,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.active_entry.stage = Stage.SUMMARY
         self.scanStacker.hide()
         self.polEnd.show()
-        self.polEnd.backToLhc.setVisible(not self.lhcReduction and not self._revision_view)
         (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
         self._update_context()
 

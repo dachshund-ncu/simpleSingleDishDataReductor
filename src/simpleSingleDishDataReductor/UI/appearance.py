@@ -19,6 +19,16 @@ ACCENTS = {
     "light": dict(accent="#8e3d61", focus="#8e3d61", primary_hover="#98506f",
                   primary_pressed="#9c5474", primary_focus="#421127"),
 }
+ROW_SELECTION_RADIUS = 6
+ROW_SELECTION_ALPHA = {"dark": 108, "light": 44}
+
+
+def row_selection_color(theme):
+    color = QtGui.QColor(ACCENTS[theme]["accent"])
+    color.setAlpha(ROW_SELECTION_ALPHA[theme])
+    return color
+
+
 COLORS = {
     "dark": dict(
         window="#121212", view="#1a1a1a", panel="#252525", dialog="#252525",
@@ -54,6 +64,9 @@ def stylesheet(theme):
                     for name in ("material.qss", f"{theme}.qss"))
     for role, color in (COLORS[theme] | ACCENTS[theme]).items():
         qss = qss.replace(f"@{role}@", color)
+    rgba = ", ".join(map(str, row_selection_color(theme).getRgb()))
+    qss = qss.replace("@row_selection@", f"rgba({rgba})")
+    qss = qss.replace("@row_radius@", str(ROW_SELECTION_RADIUS))
     for icon, name in (("check", "check"), ("down", f"{theme}-chevron-down"),
                        ("up", f"{theme}-chevron-up")):
         asset = files(__package__).joinpath("icons", "lucide", f"{name}.svg")

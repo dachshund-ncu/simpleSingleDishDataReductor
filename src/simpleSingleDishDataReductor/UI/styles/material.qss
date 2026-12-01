@@ -43,15 +43,16 @@ QLabel#reductionContext, QLabel#workspaceContext {
     padding: 3px 2px;
 }
 
-QLabel[activeBbc="true"] {
-    background-color: @selection@;
-    color: @selected_text@;
-    font-weight: 600;
+QWidget#bbcRow {
+    border-radius: @row_radius@px;
 }
 
-/* The adjacent BBC cells share square edges to form one row highlight. */
-QLabel#bbcCell {
-    padding: 0 3px;
+QWidget#bbcRow[activeBbc="true"] {
+    background-color: @row_selection@;
+}
+
+QLabel[activeBbc="true"] {
+    font-weight: 600;
 }
 
 QLabel#gridWarning {
@@ -97,6 +98,16 @@ QMenu::item:disabled {
 QMenu::item:checked {
     background-color: @selection@;
     color: @selected_text@;
+}
+
+QMenu[roundedSelection="true"]::item:checked,
+QMenu[roundedSelection="true"]::item:checked:selected {
+    background-color: @row_selection@;
+    color: @text@;
+}
+
+QMenu[roundedSelection="true"]::item:checked:selected {
+    border: 1px solid @outline@;
 }
 
 QMenu::separator {
@@ -350,9 +361,19 @@ QComboBox QAbstractItemView {
     background-color: @menu@;
     border: 1px solid @divider@;
     border-radius: 8px;
-    selection-background-color: @selection@;
-    selection-color: @selected_text@;
+    selection-background-color: transparent;
+    selection-color: @text@;
     outline: none;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background-color: @row_selection@;
+    border-radius: @row_radius@px;
+}
+
+QAbstractItemView[roundedSelection="true"] {
+    selection-background-color: transparent;
+    selection-color: @text@;
 }
 
 QListView:focus:enabled, QTableView:focus:enabled, QTreeView:focus:enabled {
