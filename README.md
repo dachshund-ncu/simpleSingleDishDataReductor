@@ -1,112 +1,237 @@
-[![astropy](http://img.shields.io/badge/powered%20by-AstroPy-orange.svg?style=flat)](http://www.astropy.org/)
+[![Astropy](https://img.shields.io/badge/powered%20by-Astropy-orange.svg?style=flat)](https://www.astropy.org/)
 
 # simpleSingleDishDataReductor
-Interactive reduction for spectra from the Nicolaus Copernicus University
-32 m radio telescope in frequency-switch and on-off modes. The Qt interface
-uses PyQtGraph for scan diagnostics, stack previews and final spectra.
 
-### Installation and use
+Interactive software for reducing single-dish radio astronomical observations obtained with the Nicolaus Copernicus University 32 m radio telescope.
 
-Use Python 3.11 or newer. The development environment selects Python 3.12.
-From a checkout, use uv 0.11.7 and Git LFS to install the locked dependencies and run the GUI.
+The application supports frequency-switch and on-off observing modes and provides a Qt-based graphical interface with PyQtGraph-powered spectral visualization, scan diagnostics and interactive data reduction tools.
+
+## Features
+
+- Frequency-switch and on-off data reduction.
+- Independent LHC and RHC BBC selection.
+- Interactive scan inspection and selection.
+- Threshold-based automatic scan selection.
+- Polynomial baseline fitting.
+- Channel removal and interpolation.
+- Interactive spectrum stacking and final-spectrum editing.
+- Automatic and manual flux calibration.
+- LHC, RHC, Stokes I and Stokes V visualization.
+- FITS and JSON export.
+- Persistent application preferences.
+- Light and dark themes.
+- Integrated reduction guide and keyboard shortcut reference.
+
+## Installation
+
+Python 3.11 or newer is required. The development environment uses Python 3.12.
+
+For a reproducible installation, use uv 0.11.7 and Git LFS with the checked-in dependency lockfile.
 
 ```bash
 git lfs install
 export UV_GIT_LFS=true
 uv sync --locked
-uv run --locked --no-sync ssddr
-uv run --locked --no-sync python -m simpleSingleDishDataReductor --help
 ```
 
-Open an observation in the GUI or pass a `.tar.bz2` archive. Frequency-switch
-is the default. Use `--onoff` for on-off observations or `--nocal` to skip
-automatic flux calibration and table access.
+Launch the application:
 
 ```bash
-uv run --locked --no-sync ssddr --onoff observation.tar.bz2
+uv run --locked --no-sync ssddr
 ```
 
-You can also install the package with `python -m pip install .` and start it
-with `ssddr` or `python -m simpleSingleDishDataReductor`. Pip resolves
-dependencies from the package metadata. Use uv with the checked-in lock for a
-reproducible environment. Both help commands work without a display or
-astronomy reference data.
+Alternatively, install the package using pip:
 
-Reduced FITS and optional JSON outputs are written to the current directory.
-The FITS filename uses the source name and observation MJD. A successful export
-replaces an existing file of the same name.
+```bash
+python -m pip install .
+```
 
-### Appearance
+The installed application can be launched with:
 
-The menu bar displays the NCU university mark and **NCU | Institute of
-Astronomy**, following the visual conventions used by RT4SV++. Dark mode is
-the default. Choose **Appearance → Light** or **Appearance → Dark** at any
-point during a reduction. The GUI applies the choice immediately and stores
-it as `Appearance/theme` alongside BBC selections in `preferences.ini`.
-The plot canvas and idle sidebar buttons are transparent in both themes.
-The sidebar highlights the active mode and responds to pointer and keyboard
-focus. Find the installed version under **Help → About**.
+```bash
+ssddr
+```
+
+or:
+
+```bash
+python -m simpleSingleDishDataReductor
+```
+
+## Usage
+
+Open an observation archive through the graphical interface or provide a `.tar.bz2` archive as a command-line argument.
+
+Frequency-switch is the default observing mode:
+
+```bash
+ssddr observation.tar.bz2
+```
+
+For on-off observations:
+
+```bash
+ssddr --onoff observation.tar.bz2
+```
+
+To disable automatic flux calibration and calibration table access:
+
+```bash
+ssddr --nocal observation.tar.bz2
+```
+
+Display available command-line options:
+
+```bash
+ssddr --help
+```
+
+Both CLI help entry points work without a graphical display or cached astronomy reference data.
+
+## Graphical interface
+
+The application follows the visual conventions of the NCU Institute of Astronomy software ecosystem, shared with RT4SV++.
+
+Both light and dark themes are available. Dark mode is enabled by default.
 
 ![Light theme scan view showing spectra, diagnostics and the stack preview](docs/screenshots/light-scan.png)
 
-See the [dark scan view](docs/screenshots/dark-scan.png),
-[final-spectrum editor](docs/screenshots/dark-edit.png) and
-[calibration dialogs and warnings](docs/screenshots/calibration-and-warnings.png).
-The screenshots were captured with Qt offscreen on Linux.
+![Dark theme scan view](docs/screenshots/dark-scan.png)
 
-### Calibration and BBC preferences
+Switch between themes using the **Appearance** menu. Changes are applied immediately without interrupting the active reduction session. The selected theme is automatically remembered.
 
-The GUI checks coverage for both selected BBCs when you open or reload an
-observation. It applies the table factor when you finish each polarization.
-Within a table's coverage it interpolates. For an observation outside coverage
-it shows the nearest endpoint, its MJD and the factor it will apply. Manual
-calibration and undo are available in the final-spectrum view, including with
-`--nocal`.
+Additional views:
 
-Use **Advanced → Download caltabs** to refresh the tables in the background.
-Offline reductions can use cached tables. A failed refresh leaves usable tables
-and working spectra intact. After a successful refresh, use **Use calibrations**
-to explicitly replace an applied factor in the final-spectrum view.
+- [Final-spectrum editor](docs/screenshots/dark-edit.png)
+- [Calibration dialogs and warnings](docs/screenshots/calibration-and-warnings.png)
+- [Observation properties](docs/screenshots/phase41-dark-observation-properties.png)
+- [Integrated reduction guide](docs/screenshots/phase41-dark-help.png)
 
-The app remembers each explicitly selected BBC in `preferences.ini` under the
-platform's user configuration directory for `ssddr` (usually
-`~/.config/ssddr` on Linux). The defaults are LHC BBC 3 and RHC BBC 2.
-Calibration is cached in `caltabs/dataset-v1.json` in the same directory.
-Usable legacy tables in `caltabs/` are migrated on first use. See the
-[Phase 3 report](PHASE_3_REPORT.md) for cache recovery and FITS calibration fields.
+The **Help** menu provides access to the reduction guide, keyboard shortcuts and application information.
 
-Use **Return to scan edit** in a polarization summary to revise scan decisions.
-After returning, **Add to stack** and **Discard from stack** stay in the scan
-view. Use **Finish LHC** or **Finish RHC** to reopen the summary.
-**Return to LHC** is available from RHC scan selection and its summary.
-It opens a fresh LHC stack and unlocks the LHC BBC menu. If there are RHC scan decisions or an
-open RHC summary, the app asks before discarding that work. The previous
-LHC result stays saved until you finish and confirm the revised LHC spectrum.
+## Reduction workflow
 
-### Tests
+The interactive reduction workflow includes:
 
-Run the offline unit suite with the locked development dependencies.
+1. Opening an observation archive.
+2. Selecting the appropriate BBC for each polarization.
+3. Inspecting individual scans and their diagnostics.
+4. Fitting baselines and selecting scans for stacking.
+5. Editing the stacked spectrum.
+6. Applying flux calibration when required.
+7. Completing both polarizations.
+8. Inspecting and exporting the final spectra.
+
+Use **Return to scan edit** from a polarization summary to revise scan decisions. After returning, **Add to stack** and **Discard from stack** continue working in the scan view.
+
+Use **Finish LHC** or **Finish RHC** to reopen the corresponding polarization summary.
+
+During RHC reduction, **Return to LHC** allows the operator to revise the preceding polarization. The application requests confirmation before discarding existing RHC work. The previous completed LHC result remains available until the revised spectrum is confirmed.
+
+## Flux calibration
+
+The application supports automatic calibration using downloaded calibration tables and manual calibration in the final-spectrum editor.
+
+When an observation is opened or reloaded, calibration coverage is checked for both selected BBCs.
+
+Calibration coefficients are determined as follows:
+
+- Within the available temporal coverage, coefficients are interpolated between calibration epochs.
+- Outside the available coverage, the application displays a warning and identifies the nearest available calibration epoch and coefficient.
+- Manual coefficients can be applied independently for each polarization.
+
+Use **Advanced → Download caltabs** to refresh calibration tables in the background.
+
+Previously downloaded tables remain available for offline reduction. Failed downloads do not invalidate an existing calibration dataset or modify working spectra.
+
+After refreshing the tables, use **Use calibrations** to explicitly replace an applied calibration coefficient in the final-spectrum editor.
+
+Manual calibration and calibration undo remain available when the application is launched with `--nocal`.
+
+## Application preferences
+
+Application preferences and cached calibration data are stored in the platform-specific user configuration directory.
+
+On Linux, the default location is:
+
+```text
+~/.config/ssddr/
+├── preferences.ini
+└── caltabs/
+    └── dataset-v1.json
+```
+
+The application remembers:
+
+- Selected LHC BBC.
+- Selected RHC BBC.
+- Application theme.
+
+The default BBC selections are:
+
+| Polarization | Default BBC |
+|---|---|
+| LHC | 3 |
+| RHC | 2 |
+
+Calibration tables are stored as a validated dataset in `caltabs/dataset-v1.json`. Existing usable legacy calibration tables are migrated automatically.
+
+## Data export
+
+Reduced spectra can be exported to FITS. Additional intermediate and final reduction products can be exported to JSON.
+
+Output files are written to the current working directory.
+
+The FITS filename is derived from the source name and observation MJD. Successful export replaces an existing file with the same name.
+
+FITS products include polarization-specific spectral metadata, BBC identifiers, physical units, applied calibration coefficients and calibration provenance.
+
+When polarization grids differ but their array dimensions and physical units remain compatible, the application displays a warning. Combined polarization products use the LHC reference grid without automatic alignment or resampling.
+
+## Development
+
+Initialize the development environment:
 
 ```bash
+git lfs install
+export UV_GIT_LFS=true
 uv sync --locked
+```
+
+### Unit tests
+
+Run the offline unit test suite:
+
+```bash
 uv run --locked --no-sync pytest -q tests/unit
 ```
 
-Run the bundled observational reductions and the offscreen Qt workflow separately.
+### Integration tests
+
+Run observational reduction tests and Qt workflow tests:
 
 ```bash
 QT_QPA_PLATFORM=offscreen uv run --locked --no-sync pytest -q -rs tests/integration
 ```
 
-The observational tests require Astropy's cached IERS B table and the JPL DE430
-ephemeris used by the locked reader. If either is missing, pytest reports which
-cache entry is required and skips the observational cases. All tests block
-network access. An existing reference cache can be selected with
-`SSDDR_ASTROPY_CACHE` set to an absolute directory containing
-`astropy/download/url`. The Qt case needs the Qt offscreen platform plugin. See
-[the Phase 1 report in Git history](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/blob/96dcd1dea045c4eeaeaf8a2923aa2f16d8ed6e94/PHASE_1_REPORT.md) for numerical tolerances and regression evidence.
+The observational tests require cached astronomy reference data:
 
-### Build and CI
+- Astropy IERS B tables.
+- JPL DE430 ephemeris.
+
+All tests block network access. Missing astronomy reference data results in the corresponding observational tests being skipped with an explanatory message.
+
+An existing Astropy reference cache can be selected using:
+
+```bash
+export SSDDR_ASTROPY_CACHE=/absolute/path/to/cache
+```
+
+The selected directory must contain `astropy/download/url`.
+
+The Qt integration tests require the Qt offscreen platform plugin. Legacy numerical regression tests additionally require the corresponding repository history.
+
+### Static analysis and build
 
 ```bash
 uv lock --check
@@ -114,7 +239,14 @@ uvx ruff@0.15.10 check src tests
 uv build
 ```
 
-GitHub Actions runs fast tests, static checks, builds and installed-wheel
-checks on Linux with Python 3.11 and 3.12. Run the observational tests locally
-with the cached references and the Git history containing `2185bc6`.
-See the [Phase 3 report](PHASE_3_REPORT.md) for reproduction commands.
+GitHub Actions verifies the application on Linux with Python 3.11 and 3.12, including unit tests, static analysis, package builds and installed-wheel resource checks.
+
+## License
+
+This project is distributed under the MIT License.
+
+## Affiliation
+
+**Nicolaus Copernicus University — Institute of Astronomy**
+
+Developed for the reduction of radio astronomical observations obtained with the NCU 32 m radio telescope.
