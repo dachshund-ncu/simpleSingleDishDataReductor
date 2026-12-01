@@ -1,15 +1,14 @@
 """Qt-independent observation reduction session and compatibility API."""
 
-import configparser
 from dataclasses import replace
 import logging
-import os
 from pathlib import Path
 
 import numpy as np
 import platformdirs
 
-from .caltabClass import caltab
+from .calibration_cache import CalibrationCache
+from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, write_fits, write_json
 from .numerics import channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels, polynomial_baseline
 from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
@@ -23,19 +22,23 @@ class dataContainter:
                  software_path: str | None,
                  target_filename: str | None = None,
                  onOff: bool = False,
-                 load_calibration: bool = True):
+                 load_calibration: bool = True, *, bbcs=(1, 2), calibration_cache=None):
         self.isOnOff = onOff
         self.caltabs = []
         self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
         self.configDir = platformdirs.user_config_dir('ssddr')
-        if load_calibration:
-            self.__load_caltabs_wrapper()
+        self.calibration_cache = calibration_cache
 
         self.bbcs_used = [None, None]
         self.applied_coefficients = dict(LHC=None, RHC=None)
         self._working_pol = None
         self.noOfBBC = 4
-        self._selection = ReductionSelection()
+        if len(bbcs) != 2 or any(type(bbc) is not int or not 1 <= bbc <= self.noOfBBC for bbc in bbcs):
+            raise ValueError("Two one-based BBC selections between 1 and 4 are required.")
+        self._selection = ReductionSelection(tuple(bbcs))
+        self.applied_provenance = dict(LHC=None, RHC=None)
+        self.available_calibration = {}
+        self.saved_calibration = {}
         self.fitOrder = 10
         self.fitBoundsChannels = [ 
             [10, 824],
@@ -69,60 +72,36 @@ class dataContainter:
         self.finalLHC = []
         self.calCoeffLHC = None
         self.calCoeffRHC = None
+        if load_calibration:
+            self.__load_caltabs_wrapper()
 
     @property
     def caltabsLoaded(self) -> bool:
         return bool(self.caltabs)
 
+    def _calibration_service(self):
+        if self.calibration_cache is None:
+            self.calibration_cache = CalibrationCache(
+                Path(self.configDir) / "caltabs", Path(self.DE_CAT) / "caltabPaths.ini"
+            )
+        return self.calibration_cache
+
+    def replace_calibration_tables(self, tables):
+        self.caltabs = tables
+        for pol in self.available_calibration:
+            setattr(self, f"calCoeff{pol}", None)
+        self.available_calibration.clear()
+
     def download_caltabs(self) -> bool:
-        previous = self.caltabs
         try:
-            self.caltabs = self.__download_tables()
-            directory = os.path.join(self.configDir, 'caltabs')
-            os.makedirs(directory, exist_ok=True)
-            self.__copy_caltabs_to_config(directory)
-        except (OSError, ValueError, KeyError, configparser.Error):
-            self.caltabs = previous
+            self.replace_calibration_tables(self._calibration_service().refresh())
+        except (OSError, ValueError):
             logger.exception("Could not update calibration tables")
             return False
         return True
 
     def __load_caltabs_wrapper(self):
-        directory = os.path.join(self.configDir, 'caltabs')
-        self.__read_caltabs_from_config(directory)
-
-    def __read_caltabs_from_config(self, directory: str):
-        '''
-        Simply reads the caltab from config files
-        '''
-        dirs = []
-        for root, subdirectories, _ in os.walk(directory):
-            dirs.extend(os.path.join(root, name) for name in subdirectories)
-        
-        for directory_single in dirs:
-            try:
-                table = caltab(
-                    os.path.basename(directory_single),
-                    [os.path.join(directory_single, name) for name in ('CALTAB_L1', 'CALTAB_R1')],
-                    np.loadtxt(os.path.join(directory_single, 'freq_ranges')),
-                )
-            except (OSError, ValueError) as exc:
-                logger.warning("Calibration cache entry %s: %s", directory_single, exc)
-            else:
-                self.caltabs.append(table)
-
-    def __copy_caltabs_to_config(self, directory):
-        '''
-        Copies the caltabs to the .config/ssddr directory
-        '''
-        for c in self.caltabs:
-            target_dir = os.path.join(directory, c.label)
-            if not os.path.exists(target_dir):
-                os.mkdir(target_dir)
-            c.save_caltab(target_dir)
-            with open(os.path.join(target_dir, 'freq_ranges'), 'w+') as freq_file:
-                freq_file.write(f"{c.freqRange[0]}\n")
-                freq_file.write(f"{c.freqRange[1]}")
+        self.caltabs = self._calibration_service().load()
 
     def export_scans(self) -> str:
         payload = [
@@ -207,6 +186,8 @@ class dataContainter:
             raise ValueError("A finite, nonempty stack is required to finish a polarization.")
         self._reset_working_spectrum()
         self._working_pol = pol
+        if pol is not None:
+            self.applied_coefficients[pol] = self.applied_provenance[pol] = None
         self.meanStack = mean
         self._final_unscaled = mean.copy()
         return self.finalFitRes
@@ -307,7 +288,8 @@ class dataContainter:
 
     def _reset_working_spectrum(self):
         if self._working_pol is not None:
-            self.applied_coefficients[self._working_pol] = None
+            pol = self._working_pol
+            self.applied_coefficients[pol], self.applied_provenance[pol] = self.saved_calibration.get(pol, (None, None))
         self._working_pol = None
         self.meanStack = np.empty(0)
         self._final_unscaled = np.empty(0)
@@ -323,10 +305,12 @@ class dataContainter:
             if export:
                 self._export_fits(*args)
             else:
-                self._validate_polarizations(*args)
+                coefficients, _ = self._result_calibration("RHC")
+                self._validate_polarizations(*args, coefficients=coefficients)
         setattr(self, f"final{pol}", spectrum)
         self.bbcs_used[0 if pol == 'LHC' else 1] = self.actualBBC
-        self._working_pol = None   # Keep the applied coefficient with the saved polarization.
+        self.saved_calibration[pol] = (self.applied_coefficients[pol], self.applied_provenance[pol])
+        self._working_pol = None
         self.clearStackedData()
 
     def clearStackedData(self):
@@ -347,7 +331,10 @@ class dataContainter:
     def actualBBC(self, bbc: int) -> None:
         if not hasattr(self, "_selection"):
             self._selection = ReductionSelection()
-        self._selection = self.selection.with_bbc(self.selection.polarization, bbc)
+        pol = self.selection.polarization
+        if self.available_calibration.pop(pol, None) is not None:
+            setattr(self, f"calCoeff{pol}", None)
+        self._selection = self.selection.with_bbc(pol, bbc)
 
     def select_bbc(self, polarization: Polarization, bbc: int) -> None:
         if polarization not in ("LHC", "RHC"):
@@ -356,6 +343,8 @@ class dataContainter:
             raise ValueError(f"BBC {bbc} is outside the observation.")
         if polarization == self.selection.polarization:
             self.clearStackedData()
+        if self.available_calibration.pop(polarization, None) is not None:
+            setattr(self, f"calCoeff{polarization}", None)
         self._selection = self.selection.with_bbc(polarization, bbc)
 
     def select_polarization(self, polarization: Polarization) -> None:
@@ -370,7 +359,7 @@ class dataContainter:
             self.clearStackedData()
             self.actualBBC = BBC
 
-    def _validate_polarizations(self, lhc, rhc, lhc_bbc, rhc_bbc):
+    def _validate_polarizations(self, lhc, rhc, lhc_bbc, rhc_bbc, *, coefficients=None):
         if lhc_bbc is None or rhc_bbc is None:
             raise ValueError("Both polarizations must be reduced before combining them.")
         lhc_grid, rhc_grid = self.velTab[lhc_bbc - 1], self.velTab[rhc_bbc - 1]
@@ -385,8 +374,8 @@ class dataContainter:
                 or rhc.shape != self.freqTab[rhc_bbc - 1].shape
                 or not np.isfinite(lhc).all() or not np.isfinite(rhc).all()):
             raise ValueError("Both polarizations need finite spectra matching their BBC grid dimensions.")
-        if ((self.applied_coefficients['LHC'] is None) !=
-                (self.applied_coefficients['RHC'] is None)):
+        coefficients = self.applied_coefficients if coefficients is None else coefficients
+        if (coefficients['LHC'] is None) != (coefficients['RHC'] is None):
             raise ValueError("Both polarizations must have the same calibration units (K or Jy).")
 
     def final_grid_differences(self):
@@ -404,23 +393,9 @@ class dataContainter:
 
     def getFinalPols(self):
         lhc, rhc = np.asarray(self.finalLHC), np.asarray(self.finalRHC)
-        self._validate_polarizations(lhc, rhc, *self.bbcs_used)
+        coefficients, _ = self._result_calibration()
+        self._validate_polarizations(lhc, rhc, *self.bbcs_used, coefficients=coefficients)
         return lhc / 2.0 + rhc / 2.0, rhc - lhc, lhc, rhc
-
-    def __download_tables(self) -> list[caltab]:
-        config = configparser.ConfigParser()
-        with open(os.path.join(self.DE_CAT, 'caltabPaths.ini'), encoding='utf-8') as stream:
-            config.read_file(stream)
-        if not config.sections():
-            raise ValueError("The calibration table configuration is empty.")
-        return [
-            caltab(
-                label,
-                [config[label]['lhcCaltab'], config[label]['rhcCaltab']],
-                [config[label].getfloat('minFreq'), config[label].getfloat('maxFreq')],
-            )
-            for label in config.sections()
-        ]
 
     def findProperCaltabIndex(self, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
@@ -439,10 +414,28 @@ class dataContainter:
         table = self.caltabs[table_index]
         return table, table.coefficient(self.obs.mjd, lhc, use_nearest=use_nearest)
 
+    def prepare_table_calibration(self, lhc=True, *, use_nearest=False):
+        pol = 'LHC' if lhc else 'RHC'
+        self.available_calibration.pop(pol, None)
+        setattr(self, f"calCoeff{pol}", None)
+        bbc = self.selection.bbcs[0 if lhc else 1]
+        table, coefficient = self.findCalCoefficients(lhc, use_nearest=use_nearest, bbc=bbc)
+        source = table.provenance(self.obs.mjd, lhc)
+        self.available_calibration[pol] = (coefficient, source)
+        setattr(self, f"calCoeff{pol}", coefficient)
+        if source.method == "ENDPOINT":
+            logger.warning("%s %s BBC %s uses factor %g from MJD %g for observation MJD %g",
+                           table.label, pol, bbc, coefficient, source.epochs[0], self.obs.mjd)
+        return table, source
+
     def calibrate(self, lhc=True, coefficient=None):
         pol = 'LHC' if lhc else 'RHC'
+        source = CalibrationProvenance("MANUAL")
         if coefficient is None:
             coefficient = self.calCoeffLHC if lhc else self.calCoeffRHC
+            available = self.available_calibration.get(pol)
+            if available is not None and available[0] == coefficient:
+                source = available[1]
         if coefficient is None or not np.isfinite(coefficient) or coefficient <= 0:
             raise ValueError("Calibration coefficients must be finite and positive.")
         if not self._final_unscaled.size or self._working_pol not in (None, pol):
@@ -452,12 +445,14 @@ class dataContainter:
             raise ValueError("Calibration gives nonfinite spectrum values.")
         self._working_pol = pol
         self.applied_coefficients[pol] = float(coefficient)
+        self.applied_provenance[pol] = source
         return scaled
 
     def uncalibrate(self, lhc=True):
         pol = 'LHC' if lhc else 'RHC'
         if self._working_pol == pol:
             self.applied_coefficients[pol] = None
+            self.applied_provenance[pol] = None
         return self.finalFitRes
 
     def __makeScansProceedTable(self) -> list[str]:
@@ -472,16 +467,25 @@ class dataContainter:
     def setFitOrder(self, fitOrder):
         self.fitOrder = fitOrder
     
-    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc):
-        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc)
+    def _result_calibration(self, pending=None):
+        coefficients = self.applied_coefficients.copy()
+        provenance = self.applied_provenance.copy()
+        for pol, (factor, source) in self.saved_calibration.items():
+            if pol != pending:
+                coefficients[pol], provenance[pol] = factor, source
+        return coefficients, provenance
+
+    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, *, pending="RHC"):
+        coefficients, provenance = self._result_calibration(pending)
+        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc, coefficients=coefficients)
         matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
         return write_fits(
             self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
-            self.freqTab, self.velTab, self.applied_coefficients, matches,
+            self.freqTab, self.velTab, coefficients, matches, provenance,
         )
 
     def saveReducedDataToFits(self):
-        self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used)
+        self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used, pending=None)
 
     def append0(self, napis):
         return pad_coordinate(napis)

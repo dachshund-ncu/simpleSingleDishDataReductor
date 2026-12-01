@@ -72,6 +72,7 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
             assert table.header[f"BBC{column}"] == bbc
             assert table.header[f"FREQ{column}"] == reducer.obs.scans[0].rest[bbc - 1] * 1e6
             assert table.header[f"CALCOEF{column}"] is None
+            assert table.header[f"CALMETH{column}"] == "NONE"
             expected = [
                 reducer.freqTab[bbc - 1].min(), reducer.freqTab[bbc - 1].max(),
                 reducer.velTab[bbc - 1].min(), reducer.velTab[bbc - 1].max(),
@@ -99,7 +100,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
     from PyQt6.QtWidgets import QApplication, QMessageBox
 
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
-
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
     from simpleSingleDishDataReductor.data.caltabClass import caltab
 
     actual_prompt = mainWindowWidget.display_caltab_prompt
@@ -108,7 +109,8 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
     monkeypatch.setattr(mainWindowWidget, "display_message", lambda self, text: messages.append(text))
     monkeypatch.setattr(mainWindowWidget, "display_caltab_prompt", lambda self, text: pytest.fail(text))
     archive = ROOT / "tests" / CASES[0][0]
-    window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False)
+    preferences = BbcPreferences(local_observation_environment / "prefs.ini")
+    window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False, preferences=preferences)
     try:
         # Exercise the real prompt with a local table newer than the observation.
         lhc = local_observation_environment / "lhc"
@@ -248,6 +250,8 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
             assert hdus[1].header["TUNIT1"] == hdus[1].header["TUNIT2"] == "Jy"
             assert hdus[1].header["GRIDMATCH"] is False
             assert hdus[1].header["CALCOEF1"] == 2.
+            assert hdus[1].header["CALMETH1"] == hdus[1].header["CALMETH2"] == "MANUAL"
+            assert "CALTAB1" not in hdus[1].header
             assert hdus[1].header["CALCOEF2"] == 3.
         assert not messages
     finally:
@@ -354,3 +358,134 @@ def test_numerical_comparison_with_2185bc6(
             new_span = new_header["FRQ_END"] - new_header["FRQ_BEG"]
             np.testing.assert_allclose(new_span, new_header["FRQ_RANG"], rtol=0, atol=1e-9)
             np.testing.assert_allclose(old_span * (2 if onoff else 1), new_span, rtol=0, atol=1e-9)
+
+
+def test_async_calibration_refresh_and_preferences(local_observation_environment, monkeypatch):
+    from threading import Event
+    from time import monotonic
+
+    from PyQt6 import sip
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+    from simpleSingleDishDataReductor.data.caltabClass import caltab
+
+    app = QApplication.instance() or QApplication([])
+    path = local_observation_environment / "prefs.ini"
+    preferences = BbcPreferences(path)
+    assert preferences.save("LHC", 4)
+    assert preferences.save("RHC", 1)
+    archive = ROOT / "tests" / CASES[0][0]
+    window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False, preferences=preferences)
+
+    def await_finished():
+        deadline = monotonic() + 5
+        while window._calibration_worker is not None and monotonic() < deadline:
+            app.processEvents()
+            QTest.qWait(5)
+        assert window._calibration_worker is None
+
+    def table(label, factor):
+        return caltab.from_text(label, (1, 25), [
+            {"text": f"{window.data.obs.mjd - 50000} {factor}", "name": name,
+             "url": None, "sha256": digit * 64}
+            for name, digit in (("left", "a"), ("right", "b"))
+        ], label)
+
+    started = Event()
+    release = Event()
+    try:
+        assert window.BBCs == [4, 1]
+        window.changeBBCLHCActions[2].trigger()
+        assert window.BBCs == [3, 1]
+        assert BbcPreferences(path).load() == (3, 1)
+        data = window.data
+        original, candidate = table("original", 2), table("candidate", 4)
+
+        class Service:
+            error = False
+
+            def refresh(self):
+                started.set()
+                if not release.wait(5):
+                    raise OSError("test did not release worker")
+                if self.error:
+                    raise OSError("offline")
+                return (candidate,)
+
+        service = Service()
+        data.calibration_cache = service
+        data.replace_calibration_tables((original,))
+        window.download_caltabs()
+        assert window._calibration_worker is None  # --nocal
+        window.calibrate = True
+        data.addToStack(0)
+        data.calculateSpectrumFromStack("LHC")
+        data.removeChansOnFinalSpectrum([[40, 43]])
+        window.polEnd.show()
+        window._mainWindowWidget__apply_table_calibration()
+        before = data.finalFitRes.copy()
+        source = data.applied_provenance["LHC"]
+
+        window.download_caltabs()
+        assert started.wait(3)
+        worker = window._calibration_worker
+        assert worker is not None
+        assert "Updating" in window.statusBar().currentMessage()
+        window.download_caltabs()
+        assert worker is window._calibration_worker
+        release.set()
+        await_finished()
+        assert "updated" in window.statusBar().currentMessage()
+        assert data.scansInStack == [0]
+        assert data.scans_proceed[0] == "ADDED"
+        np.testing.assert_array_equal(data.finalFitRes, before)
+        assert data.applied_provenance["LHC"] == source
+        assert data.calCoeffLHC == 4.
+        assert data.applied_coefficients["LHC"] == 2.
+        assert window.polEnd.useCalibrations.isEnabled()
+
+        service.error = True
+        window.download_caltabs()
+        await_finished()
+        assert "offline" in window.statusBar().currentMessage()
+        assert data.findCalCoefficients(use_nearest=True)[1] == 4.
+        np.testing.assert_array_equal(data.finalFitRes, before)
+        window.polEnd.useCalibrations.click()
+        np.testing.assert_array_equal(data.finalFitRes, 2 * before)
+        assert data.applied_provenance["LHC"].generation == "candidate"
+
+        service.error = False
+        started.clear()
+        release.clear()
+        window.download_caltabs()
+        assert started.wait(3)
+        monkeypatch.setattr(dataContainter, "_dataContainter__load_caltabs_wrapper",
+                            lambda session: session.replace_calibration_tables((original,)))
+        window._mainWindowWidget__reload_data()
+        assert window.data is not data
+        assert window.data.selection.bbcs == (3, 1)
+        assert window.data.scansInStack == []
+        assert window.data.applied_coefficients == {"LHC": None, "RHC": None}
+        release.set()
+        await_finished()
+        assert window.data.caltabs == (original,)
+        assert "future observations" in window.statusBar().currentMessage()
+
+        started.clear()
+        release.clear()
+        window.data.calibration_cache = service
+        window.download_caltabs()
+        assert started.wait(3)
+        assert not window.close()
+        assert window.isVisible()
+        release.set()
+        await_finished()
+        assert not window.isVisible()
+    finally:
+        release.set()
+        await_finished()
+        window.close()
+        sip.delete(window)

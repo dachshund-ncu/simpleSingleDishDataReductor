@@ -8,7 +8,7 @@ from simpleSingleDishDataReductor.data.caltabClass import caltab
 
 
 def reduction():
-    data = dataContainter.__new__(dataContainter)
+    data = dataContainter(None, load_calibration=False)
     data.velTab = np.array([np.arange(7.), np.arange(10., 17.)])
     data.fitOrder = 1
     data.actualBBC = 2
@@ -306,6 +306,8 @@ def test_calibration_selects_bbc_band_and_polarization(tmp_path):
         data.findCalCoefficients(lhc=True)
     data.setActualBBC(1)
     assert data.findCalCoefficients(lhc=True) == (low, 2.5)
+    assert data.prepare_table_calibration(lhc=True)[0] is low
+    assert data.prepare_table_calibration(lhc=False)[0] is high
     assert low.coefficient(50000.25, True) == 2.
     assert low.coefficient(50001.25, True) == 4.
     for date in (50000.249, 50001.251, np.nan, np.inf):
@@ -613,3 +615,79 @@ def test_observation_adapter_rejects_bad_pair_shape():
     pair.pols = np.zeros((4, 7))
     with pytest.raises(ValueError, match="Merged scan 1"):
         validate_observation(observation, 4, on_off=False)
+
+
+@pytest.mark.parametrize(("mjd", "method", "epochs", "factor"), [
+    (50001.25, "EXACT", (50001.25, 50001.25), 2.),
+    (50002.25, "INTERP", (50001.25, 50003.25), 3.),
+    (50000., "ENDPOINT", (50001.25, 50001.25), 2.),
+    (50004., "ENDPOINT", (50003.25, 50003.25), 4.),
+])
+def test_applied_calibration_fits_round_trip(tmp_path, monkeypatch, mjd, method, epochs, factor):
+    from astropy.io import fits
+
+    monkeypatch.chdir(tmp_path)
+    data = reduction()
+    data.isOnOff = True
+    data.obs.scans = [SimpleNamespace(
+        rest=[6100., 6200.], vlsr=[0., 0.], bw=[4., 4.], NNch=7,
+        sourcename="synthetic", isotime="2020-01-01T00:00:00",
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+        tsys=[1000., 2000.],
+    )]
+    data.obs.mjd = mjd
+    data.velTab = data._dataContainter__generateVelTab()
+    base = np.arange(7.)
+    data.finalFitRes = base
+    first = caltab.from_text("first", (5, 8), [
+        {"text": "1.25 2\n3.25 4", "name": "left", "url": None, "sha256": "a" * 64},
+        {"text": "1 8", "name": "right", "url": None, "sha256": "b" * 64},
+    ], "first-generation")
+    second = caltab.from_text("second", (5, 8), [
+        {"text": "1 10", "name": "left", "url": None, "sha256": "c" * 64},
+        {"text": "1 12", "name": "right", "url": None, "sha256": "d" * 64},
+    ], "second-generation")
+    data.replace_calibration_tables((first,))
+    data.prepare_table_calibration(use_nearest=True)
+    data.calibrate()
+    data.clearStack("LHC")
+    data.replace_calibration_tables((second,))
+    assert data.applied_coefficients["LHC"] == factor
+    data.select_polarization("RHC")
+    data.select_bbc("RHC", 1)
+    data.finalFitRes = base
+    data.calibrate(False, 1.)
+    assert data.applied_provenance["RHC"].method == "MANUAL"
+    data.uncalibrate(False)
+    assert data.applied_provenance["RHC"] is None
+    data.prepare_table_calibration(False, use_nearest=True)
+    data.calibrate(False)
+    data.clearStack("RHC", export=True)
+
+    def verify(expected_rhc, generation):
+        with fits.open(next(tmp_path.glob("*.fits"))) as hdus:
+            hdus.verify("exception")
+            header = hdus[1].header
+            assert header["CALMETH1"] == method
+            assert header["CALMJD1A"] == epochs[0]
+            assert header["CALMJD1B"] == epochs[1]
+            assert header["CALOBS1"] == mjd
+            assert header["CALTAB1"] == "first/left"
+            assert header["CALSHA1"] == "a" * 64
+            assert header["CALGEN1"] == "first-generation"
+            assert header["CALGEN2"] == generation
+            assert header["CALCOEF1"] == factor
+            assert header["CALCOEF2"] == expected_rhc
+            assert header["CALSHA2"] == "d" * 64
+            assert header["GRIDMATCH"] is False
+            assert (header["BBC1"], header["BBC2"]) == (2, 1)
+            assert header["TUNIT1"] == header["TUNIT2"] == "Jy"
+            np.testing.assert_array_equal(hdus[1].data["Pol 1"], (base * factor)[::-1])
+            np.testing.assert_array_equal(hdus[1].data["Pol 2"], (base * expected_rhc)[::-1])
+
+    verify(12., "second-generation")
+    # Working on a replacement spectrum cannot change the completed output's provenance.
+    data.finalFitRes = base
+    data.calibrate(False, 9.)
+    data.saveReducedDataToFits()
+    verify(12., "second-generation")

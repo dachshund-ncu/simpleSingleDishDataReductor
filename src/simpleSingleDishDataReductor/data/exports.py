@@ -30,14 +30,14 @@ def write_json(filename: str, payload: list | dict) -> str:
     return publish(filename, write)
 
 
-def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches) -> str:
+def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance=None) -> str:
     unit = 'K' if coefficients['LHC'] is None else 'Jy'
     columns = [
         fits.Column(name=f'Pol {index}', format='E', unit=unit, array=spectrum[::-1])
         for index, spectrum in enumerate(spectra, start=1)
     ]
     table = fits.BinTableHDU.from_columns(columns)
-    add_spectral_header(table.header, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches)
+    add_spectral_header(table.header, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance)
     with fits.HDUList([primary_hdu(), table]) as hdus:
         return publish(observation_stem(obs) + '.fits', lambda path: hdus.writeto(path, overwrite=True))
 
@@ -52,7 +52,7 @@ def primary_hdu():
     primaryHDU = fits.PrimaryHDU(header=hdr)
     return primaryHDU
 
-def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches):
+def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance=None):
     fscan = obs.scans[0]
     hdr['AUTHOR'] = ('Michal Durjasz')
     hdr['INSTRUME'] = ('MYLOVE')
@@ -112,6 +112,19 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
         hdr[f'VEL_MIN{column}'] = (float(velocity.min()), f'{pol} minimum radio LSR velocity [km/s]')
         hdr[f'VEL_MAX{column}'] = (float(velocity.max()), f'{pol} maximum radio LSR velocity [km/s]')
         hdr[f'CALCOEF{column}'] = (coefficients[pol], f'{pol} calibration factor [Jy/K]')
+        source = (provenance or {}).get(pol)
+        method = 'NONE' if coefficients[pol] is None else (source.method if source else 'MANUAL')
+        hdr[f'CALMETH{column}'] = (method, f'{pol} calibration method')
+        if source is not None and source.epochs is not None and method != 'NONE':
+            # Long string values use FITS CONTINUE where necessary.
+            identity = (source.table or 'UNKNOWN').encode('ascii', 'backslashreplace').decode('ascii')
+            hdr[f'CALTAB{column}'] = identity
+            hdr[f'CALSHA{column}'] = source.checksum or 'UNKNOWN'
+            hdr[f'CALGEN{column}'] = source.generation or 'UNKNOWN'
+            hdr[f'CALOBS{column}'] = (source.observation_mjd, 'Observation epoch used [MJD]')
+            hdr[f'CALMJD{column}A'] = (source.epochs[0], 'Lower calibration epoch [MJD]')
+            hdr[f'CALMJD{column}B'] = (source.epochs[1], 'Upper calibration epoch [MJD]')
+
     hdr['TSYS1'] = (float(fscan.tsys[bbcs[0]-1]) / 1000.0, 'Measured Tsys pol 1')
     hdr['TSYS2'] = (float(fscan.tsys[bbcs[1]-1]) / 1000.0, 'Measured Tsys pol 2')
 

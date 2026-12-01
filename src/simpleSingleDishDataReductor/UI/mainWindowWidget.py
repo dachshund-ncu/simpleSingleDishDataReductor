@@ -8,6 +8,8 @@ from PyQt6.QtWidgets import QMenuBar
 
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
+from .calibrationUpdate import CalibrationUpdate
+from .preferences import BbcPreferences
 from .scanStackingWidget import scanStackingWidget
 from .polEndWidget import polEndWidget
 from .finishWidget import finishWidgetP
@@ -17,7 +19,6 @@ from .ui_elements.custom_menu import CustomMenu
 from .ui_elements import style_sheet
 from .extended_inormation_widget import extended_information_widget
 import numpy as np
-import sys
 import logging
 from tarfile import TarError
 
@@ -38,7 +39,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             software_path: str | None = None,
             target_filename: str | None = None,
             is_on_off: bool = False,
-            calibrate: bool = True):
+            calibrate: bool = True, *, preferences=None):
         super().__init__()
         self.setVisible(False)
         self.setStyleSheet(style_sheet)
@@ -55,12 +56,18 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._default_on_off = is_on_off
         self.calibrate = calibrate
         self.data = None
+        self.preferences = BbcPreferences() if preferences is None else preferences
+        self._selected_bbcs = self.preferences.load()
+        self._calibration_worker = None
+        self._calibration_session = None
+        self._close_after_refresh = False
 
         # -- initialize ui elements
         self.__declareAndPlaceButtons()
         self.__declareMenu()
         self.__declareAndPlaceCustomWidgets()
         self.__connectButtonsToSlots()
+        self.download_caltabs_a.setEnabled(self.calibrate)
 
 
         self.setWindowIcon(satellite_dish)
@@ -70,6 +77,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.__open_observation(target_filename, is_on_off)
 
     def closeEvent(self, event):
+        if self._calibration_worker is not None:
+            self._close_after_refresh = True
+            self.statusBar().showMessage("Closing when the calibration update finishes…")
+            event.ignore()
+            return
         QtWidgets.QApplication.instance().quit()
         event.accept()
 
@@ -96,9 +108,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 target_filename=filename,
                 onOff=on_off,
                 load_calibration=self.calibrate,
+                bbcs=self._selected_bbcs,
             )
-            data.select_bbc("LHC", 3)
-            data.select_bbc("RHC", 2)
         except (OSError, EOFError, TarError, ValueError, LookupError, ImportError, AttributeError, TypeError) as exc:
             logger.exception("Could not load observation %s", filename)
             self.display_message(f"Could not load {filename}: {exc}")
@@ -133,7 +144,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if not self.calibrate or self.data is None:
             return
         if not self.data.caltabs:
-            self.display_caltab_prompt("Seems there are no downloaded caltabs. Would you like to download them?")
+            self.display_caltab_prompt("Automatic calibration is unavailable for both polarizations. Would you like to download calibration tables?")
             return
 
         warnings = []
@@ -552,21 +563,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         msgBox.setText(text)
         msgBox.exec()
 
-    def __display_download_caltabs_propmpt(self, isSuccess: bool):
-        '''
-        Meant to be triggered only after the caltabs are downloaded
-        Use with caution
-        '''
-
-        msgBox = QtWidgets.QMessageBox()
-        if isSuccess:
-            text = "Downloaded caltabs:"
-            for c in self.data.caltabs:
-                text += f"\n{c.label}, MJD {c.getMinEpoch()} -->  {c.getMaxEpoch()}"
-        else:
-            text = "Failed to download caltabs. Check internet connection or \"caltabPaths.ini\""
-        msgBox.setText(text)
-        msgBox.exec()
     '''
     Methods below are being used as SLOTS
     '''
@@ -644,6 +640,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.polEnd.fitBoundChannels = []
         self.polEnd.removeChannelsTab = []
         self.polEnd.plotCalCoeffsTable([], [])
+        self.data.available_calibration.pop(self.data.selection.polarization, None)
         self.__set_available_coefficient(None)
         self.__show_final_spectrum()
         if self.calibrate:
@@ -655,15 +652,30 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         else:
             self.data.calCoeffRHC = coefficient
 
-    def __apply_table_calibration(self):
+    def __prepare_table_calibration(self):
         try:
-            table, coefficient = self.data.findCalCoefficients(self.lhcReduction, use_nearest=True)
-            self.data.calibrate(self.lhcReduction, coefficient)
+            table, source = self.data.prepare_table_calibration(self.lhcReduction, use_nearest=True)
         except ValueError as exc:
+            self.polEnd.plotCalCoeffsTable([], [])
             self.statusBar().showMessage(str(exc))
-            return
-        self.__set_available_coefficient(coefficient)
+            return False
         self.polEnd.plotCalCoeffsTable(*table.samples(self.lhcReduction))
+        if source.method == "ENDPOINT":
+            epochs, _ = table.samples(self.lhcReduction)
+            pol = self.data.selection.polarization
+            coefficient, _ = self.data.available_calibration[pol]
+            self.statusBar().showMessage(
+                f"{pol} coverage MJD {epochs[0]:g}–{epochs[-1]:g}. "
+                f"Nearest available factor {coefficient:g} Jy/K at MJD {source.epochs[0]:g}."
+            )
+        return True
+
+    def __apply_table_calibration(self):
+        if self.__prepare_table_calibration():
+            try:
+                self.data.calibrate(self.lhcReduction)
+            except ValueError as exc:
+                self.statusBar().showMessage(str(exc))
         self.__show_final_spectrum()
 
     def __show_final_spectrum(self):
@@ -672,9 +684,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
         self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
         self.polEnd.setFluxLabel(coefficient)
-        self.polEnd.plotUsedCalCoeff(self.data.obs.mjd, coefficient)
+        source = self.data.applied_provenance[pol]
+        epoch = source.epochs[0] if source and source.method == "ENDPOINT" else self.data.obs.mjd
+        self.polEnd.plotUsedCalCoeff(epoch, coefficient)
         self.polEnd.cancelCalibrations.setEnabled(coefficient is not None)
-        self.polEnd.useCalibrations.setEnabled(coefficient is None and available is not None)
+        self.polEnd.useCalibrations.setEnabled(available is not None and (coefficient != available or (
+            pol in self.data.available_calibration and source != self.data.available_calibration[pol][1]
+        )))
 
 
     @QtCore.pyqtSlot()
@@ -923,11 +939,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __closeApp(self):
         if self.finishW.isVisible():
-            sys.exit()
+            self.close()
 
     @QtCore.pyqtSlot()
     def __close_app_from_menu(self):
-        sys.exit()
+        self.close()
 
     @QtCore.pyqtSlot()
     def __returnToScanEdit(self):
@@ -964,6 +980,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None:
             return
         self.data.select_bbc(polarization, index + 1)
+        self._selected_bbcs = self.data.selection.bbcs
+        if not self.preferences.save(polarization, index + 1):
+            self.statusBar().showMessage("Could not save BBC preferences.")
         for position, action in enumerate(actions):
             action.setChecked(position == index)
         if polarization == self.data.selection.polarization:
@@ -1010,6 +1029,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.display_message(str(exc))
             return
+        self.data.available_calibration.pop(self.data.selection.polarization, None)
         self.__set_available_coefficient(coefficient)
         self.__show_final_spectrum()
         self.calCoeffChanger.setVisible(False)
@@ -1063,14 +1083,46 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def download_caltabs(self):
-        """
-        Downloads caltabs
-        """
-        if self.data is None: return
-        success = self.data.download_caltabs()
-        self.__display_download_caltabs_propmpt(success)
-        if success and self.calibrate and self.polEnd.isVisible():
-            self.__apply_table_calibration()
+        if not self.calibrate or self.data is None or self._calibration_worker is not None:
+            return
+        self._calibration_session = self.data
+        worker = CalibrationUpdate(self.data._calibration_service(), self)
+        self._calibration_worker = worker
+        worker.completed.connect(self.__calibration_updated)
+        worker.finished.connect(self.__calibration_update_finished)
+        self.download_caltabs_a.setEnabled(False)
+        self.statusBar().showMessage("Updating calibration tables…")
+        worker.start()
+
+    @QtCore.pyqtSlot(object, str)
+    def __calibration_updated(self, tables, error):
+        if self._close_after_refresh:
+            return
+        if tables is None:
+            availability = ("Existing calibration tables remain available."
+                            if self.data.caltabs else "Automatic calibration is unavailable.")
+            self.statusBar().showMessage(f"Calibration update failed. {error} {availability}")
+            return
+        if self.data is not self._calibration_session:
+            self.statusBar().showMessage("Calibration cache updated for future observations.")
+            return
+        self.data.replace_calibration_tables(tables)
+        self.statusBar().showMessage("Calibration tables updated.")
+        if self.polEnd.isVisible():
+            self.__prepare_table_calibration()
+            detail = self.statusBar().currentMessage()
+            if detail != "Calibration tables updated.":
+                self.statusBar().showMessage(f"Calibration tables updated. {detail}")
+            self.__show_final_spectrum()
+
+    @QtCore.pyqtSlot()
+    def __calibration_update_finished(self):
+        self._calibration_worker.deleteLater()
+        self._calibration_worker = None
+        self._calibration_session = None
+        self.download_caltabs_a.setEnabled(self.calibrate)
+        if self._close_after_refresh:
+            self.close()
 
     def __updateLabel(self, snr=None):
         if self.data is not None:
