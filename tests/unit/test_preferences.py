@@ -32,3 +32,20 @@ def test_corrupt_preferences_use_defaults(tmp_path):
     assert preferences.load() == (3, 2)
     assert preferences.save("LHC", 4)
     assert BbcPreferences(path).load() == (4, 2)
+
+
+def test_theme_defaults_and_bbc_preferences_share_one_file(tmp_path):
+    path = tmp_path / "preferences.ini"
+    path.write_text("[Appearance]\ntheme=invalid\n[BBC]\nLHC=1\nRHC=4\n")
+    preferences = BbcPreferences(path)
+    assert preferences.load_theme() == "dark"
+    assert preferences.save_theme("light")
+    preferences = BbcPreferences(path)
+    assert preferences.load_theme() == "light"
+    assert preferences.load() == (1, 4)
+    assert preferences.save("LHC", 2)
+    assert preferences.save_theme("dark")
+    assert BbcPreferences(path).load_theme() == "dark"
+    assert BbcPreferences(path).load() == (2, 4)
+    with pytest.raises(ValueError):
+        preferences.save_theme("invalid")

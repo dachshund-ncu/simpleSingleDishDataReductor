@@ -8,33 +8,19 @@ Class, that holds the scan stacking widget:
 
 from math import ceil, floor, isfinite
 
-from PyQt6 import QtWidgets, QtGui
+from PyQt6 import QtWidgets
 from PyQt6.QtGui import QAction
 
-from .ui_elements.customLeftBarWidget import cWidget
-from .ui_elements.custom_widget import custom_widget, CustomWidgetSemiTransparent
+from .ui_elements.custom_widget import Panel
 from .ui_elements.customButton import custom_button
-from .ui_elements.custom_label import custom_label
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
-from .ui_elements.custom_toolbar import CustomToolbar
 from .scanStackerElements import newScanStackingFigure, stackedSpectrumFigure, otherPropsFigure
-from .icons import (
-    arrow_left_icon,
-    arrow_right_icon,
-    ban_icon,
-    chart_line_icon,
-    confirmation_icon,
-    eraser_icon,
-    flag_icon,
-    minus_solid_icon,
-    robot_icon,
-    trash_can_icon,
-    x_mark_icon,
-)
+from .icons import bind_icon
+from .appearance import set_style_property
 from typing import Literal
 
 
-class scanStackingWidget(custom_widget):
+class scanStackingWidget(QtWidgets.QWidget):
     def __init__(self, parent=None):
         """
         initializing the widget:
@@ -78,7 +64,6 @@ class scanStackingWidget(custom_widget):
         # -- for auto threshold --
         self.autoThreshold: float | None = None
         self.set_mode("polyfit")
-        # self.labelsWidget.setStyleSheet("background-color: #222; border: 1px solid red;")
         self.setVisible(True)
 
     def updateDataPlots(self):
@@ -96,15 +81,16 @@ class scanStackingWidget(custom_widget):
         self.newOtherPropsFigure.dotTF.setData([time[1]], [totalFluxDot])
     
     def __declareNecessaryButtons(self):
-        self.scanTbar = CustomToolbar()
-        self.leftWidget = cWidget()
+        self.scanTbar = QtWidgets.QToolBar()
+        self.leftWidget = QtWidgets.QWidget()
+        self.leftWidget.setProperty("reductionSidebar", True)
         self.vboxLeftWidget = QtWidgets.QVBoxLayout(self.leftWidget )
         self.vboxLeftWidget.setContentsMargins(0,0,0,0)
         self.nextPrevScanLayout = QtWidgets.QHBoxLayout()
         # buttons
         self.addToStack = custom_button(f"  Add to stack")
-        self.discardFromStack = custom_button("  Discard from stack")
-        self.removeFromStack = custom_button("  Remove from stack")
+        self.discardFromStack = custom_button("  Discard from stack", role="danger")
+        self.removeFromStack = custom_button("  Remove from stack", role="danger")
         self.removeChannels = custom_button("  Remove channels")
         self.performRemoval = custom_button("  Perform Removal")
         self.cancelRemoval = custom_button("  Cancel Removal")
@@ -114,13 +100,20 @@ class scanStackingWidget(custom_widget):
         self.perform_automated_reduction = custom_button(" Process scans")
         self.nextScan = QAction("")
         self.prevScan = QAction("")
-        self.finishPol = custom_button("  Finish LHC")
+        self.finishPol = custom_button("  Finish LHC", role="primary")
+        self.backToLhc = custom_button("Return to LHC")
+        self.backToLhc.hide()
         # labels
         # -- scan properties --
         self.grid_labels = QtWidgets.QGridLayout()
-        self.props_labels = [custom_label("label {i}") for i in range(10)]
+        self.props_labels = [
+            QtWidgets.QLabel(text) for text in
+            ("Mode", "—", "Scan", "—", "Fit order", "—", "Fit RMS", "—", "Signal-to-noise", "—")
+        ]
         # -- BBC --
-        self.bbc_labels = [custom_label(f"label {i}") for i in range(8)]
+        self.bbc_labels = [
+            QtWidgets.QLabel(text) for i in range(1, 5) for text in (f"BBC {i}", "—")
+        ]
 
         # labels placing
         for i in range(len(self.props_labels)):
@@ -141,20 +134,22 @@ class scanStackingWidget(custom_widget):
         self.scanTbar.addWidget(spacer())
         self.scanTbar.addAction(self.nextScan)
 
+        self.context_label = QtWidgets.QLabel("Open an observation")
+        self.context_label.setObjectName("reductionContext")
+        self.vboxLeftWidget.addWidget(self.context_label)
+        self.prevScan.setToolTip("Previous scan (Left)")
+        self.nextScan.setToolTip("Next scan (Right)")
         self.vboxLeftWidget.addWidget(self.scanTbar)
         self.vboxLeftWidget.addWidget(self.addToStack)
         self.vboxLeftWidget.addWidget(self.discardFromStack)
         self.vboxLeftWidget.addWidget(self.removeFromStack)
         self.vboxLeftWidget.addWidget(self.finishPol)
-        self.vboxLeftWidget.addSpacing(8)
+        self.vboxLeftWidget.addWidget(self.backToLhc)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.fitPolynomial)
         self.vboxLeftWidget.addWidget(self.removeChannels)
         self.vboxLeftWidget.addWidget(self.automaticReduction)
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.performPolyFit)
         self.vboxLeftWidget.addWidget(self.performRemoval)
         self.vboxLeftWidget.addWidget(self.cancelRemoval)
@@ -162,19 +157,19 @@ class scanStackingWidget(custom_widget):
         self.vboxLeftWidget.addStretch()
 
     def __addIconsToButtons(self):
-        self.addToStack.setIcon(confirmation_icon)
-        self.discardFromStack.setIcon(x_mark_icon)
-        self.nextScan.setIcon(arrow_right_icon)
-        self.prevScan.setIcon(arrow_left_icon)
-        self.removeFromStack.setIcon(trash_can_icon)
-        self.fitPolynomial.setIcon(chart_line_icon)
-        self.removeChannels.setIcon(eraser_icon)
-        self.automaticReduction.setIcon(robot_icon)
-        self.performRemoval.setIcon(minus_solid_icon)
-        self.cancelRemoval.setIcon(ban_icon)
-        self.performPolyFit.setIcon(confirmation_icon)
-        self.finishPol.setIcon(flag_icon)
-        self.perform_automated_reduction.setIcon(confirmation_icon)
+        bind_icon(self.addToStack, "check-solid")
+        bind_icon(self.discardFromStack, "xmark-solid")
+        bind_icon(self.nextScan, "arrow-right-solid")
+        bind_icon(self.prevScan, "arrow-left-solid")
+        bind_icon(self.removeFromStack, "trash-can-solid")
+        bind_icon(self.fitPolynomial, "chart-line-solid")
+        bind_icon(self.removeChannels, "eraser-solid")
+        bind_icon(self.automaticReduction, "robot-solid")
+        bind_icon(self.performRemoval, "minus-solid")
+        bind_icon(self.cancelRemoval, "ban-solid")
+        bind_icon(self.performPolyFit, "check-solid")
+        bind_icon(self.finishPol, "flag-checkered-solid")
+        bind_icon(self.perform_automated_reduction, "check-solid")
 
     def __placeNecessaryButtons(self):
         # layouts placing
@@ -184,7 +179,7 @@ class scanStackingWidget(custom_widget):
         self.layout.addWidget(self.newOtherPropsFigureWidget, 0, 2, 2, 1)
         self.layout.addWidget(self.labelsWidget, 2,2, 1,1)
 
-        self.layout.setColumnStretch(0,1)
+        self.layout.setColumnStretch(0,0)
         self.layout.setColumnStretch(1,3)
         self.layout.setColumnStretch(2,2)
         [self.layout.setRowStretch(i, 1) for i in range(self.layout.rowCount())]
@@ -261,20 +256,20 @@ class scanStackingWidget(custom_widget):
         """
         Simply wraps transparent figures in custom widgets
         """
-        self.newScanFigureWidget = CustomWidgetSemiTransparent()
+        self.newScanFigureWidget = Panel()
         layoutNSFW = QtWidgets.QVBoxLayout(self.newScanFigureWidget)
-        layoutNSFW.setContentsMargins(0,0,0,0)
+        layoutNSFW.setContentsMargins(3, 3, 3, 3)
         layoutNSFW.addWidget(self.newScanFigure)
-        self.newStackedFigureWidget = CustomWidgetSemiTransparent()
+        self.newStackedFigureWidget = Panel()
         layoutNSFW = QtWidgets.QVBoxLayout(self.newStackedFigureWidget)
-        layoutNSFW.setContentsMargins(0, 0, 0, 0)
+        layoutNSFW.setContentsMargins(3, 3, 3, 3)
         layoutNSFW.addWidget(self.newStackedFigure)
-        self.newOtherPropsFigureWidget = CustomWidgetSemiTransparent()
+        self.newOtherPropsFigureWidget = Panel()
         layoutNSFW = QtWidgets.QVBoxLayout(self.newOtherPropsFigureWidget)
-        layoutNSFW.setContentsMargins(0, 0, 0, 0)
+        layoutNSFW.setContentsMargins(3, 3, 3, 3)
         layoutNSFW.addWidget(self.newOtherPropsFigure)
         # ----------
-        self.labelsWidget = CustomWidgetSemiTransparent()
+        self.labelsWidget = Panel()
         self.labelsWidget.setLayout(self.grid_labels)
 
     # ---- clicking and fitting ----
@@ -304,8 +299,6 @@ class scanStackingWidget(custom_widget):
             self.__makeAfterClickActionOnAutoPlot(mp.y())
 
     def __makeAfterClickActionOnSpectrumPlot(self, x):
-        green = (0, 150, 0)
-        red = (255, 127, 80)
         if self.polyFitMode:
             if self.fitDone:
                 self.fitBoundsChannels = []
@@ -319,7 +312,7 @@ class scanStackingWidget(custom_widget):
                 self.fitBoundsChannels.append(self.tmpChans)
                 self.tmpChans = []
                 self.clickedOnce = False
-            self.newScanFigure.drawVline(x, green)
+            self.newScanFigure.drawVline(x, "accepted")
 
         elif self.removeChannelsMode:
             if self.removeDone:
@@ -334,7 +327,7 @@ class scanStackingWidget(custom_widget):
                 self.removeChannelsTab.append(self.tmpChans)
                 self.tmpChans = []
                 self.clickedOnce = False  
-            self.newScanFigure.drawVline(x, red)
+            self.newScanFigure.drawVline(x, "removal")
 
     def __makeAfterClickActionOnAutoPlot(self, y):
             self.autoThreshold = y
@@ -378,35 +371,15 @@ class scanStackingWidget(custom_widget):
             if TSys[i] > 1000.0:
                 TSys[i] = 1000.0
         # --- properties ---
-        self.props_labels[0].setText('Mode:')
         self.props_labels[1].setText(mode)
-        self.props_labels[2].setText('Scan:')
         self.props_labels[3].setText(str(int(scanNo)) + ' / ' + str(int(scanMax)))
-        self.props_labels[4].setText('Polyn. fit order:')
         self.props_labels[5].setText(str(int(polyOrder)))
-        self.props_labels[6].setText('Fit RMS:')
         self.props_labels[7].setText(str(fitRms))
-        self.props_labels[8].setText('Signal-to-noise ratio:')
         self.props_labels[9].setText(str(SNR))
 
-        # --- bbc ---
-        BBC_n = BBC_number-1 # convert to array indice 
-        font_chosen = QtGui.QFont("Arial", 12, QtGui.QFont.Weight.Bold)
-        font_not_chosen = QtGui.QFont("Arial", 12)
-        indices = [int(BBC_n*2), int(BBC_n*2) + 1]
-
-        for i in range(len(self.bbc_labels)):
-            if i%2 == 0:
-                self.bbc_labels[i].setText(f"BBC {int(i/2)+1}")
-            else:
-                self.bbc_labels[i].setText(f"{round(TSys[int(i/2)],2)} K")
-            if i in indices:
-                self.bbc_labels[i].setFont(font_chosen)
-            else:
-                self.bbc_labels[i].setFont(font_not_chosen)
-            
-            if TSys[int(i/2)] > 990:
-                self.bbc_labels[i].setBackgroundColor("red")
-            else:
-                self.bbc_labels[i].setBackgroundColor("transparent")
-
+        for index, label in enumerate(self.bbc_labels):
+            bbc = index // 2
+            if index % 2:
+                label.setText(f"{TSys[bbc]:.2f} K")
+            set_style_property(label, "activeBbc", bbc + 1 == BBC_number)
+            set_style_property(label, "hotBbc", TSys[bbc] > 990)

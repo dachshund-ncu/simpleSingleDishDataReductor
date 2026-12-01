@@ -1,0 +1,115 @@
+from importlib.metadata import version
+from importlib.resources import files
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.mark.parametrize(("theme", "replacement"), [("dark", "light"), ("light", "dark")])
+def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6 import sip
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeySequence, QPalette
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QLabel
+
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+
+    app = QApplication.instance() or QApplication([])
+    preferences = BbcPreferences(tmp_path / "preferences.ini")
+    assert preferences.save_theme(theme)
+    window = mainWindowWidget(preferences=preferences, calibrate=False)
+    try:
+        source = "Long observation identifier " * 14 + "end"
+        first = SimpleNamespace(
+            sourcename=source, mjd=60001, isotime="2023-02-26T12:34:56.123",
+            rah=1, ram=2, ras=3, decd=-4, decm=5, decs=6,
+            EL=34.567, AZ=150.123, rest=[1420.405751768, 6668.5192],
+        )
+        earlier = SimpleNamespace(mjd=60000, isotime="2023-02-25T01:02:03.456", EL=28.251, AZ=301.456)
+        window.advanced_properties_view.set_scans([first, earlier])
+        for action in (window.show_advanced_informations_a, window.about_menu_a, window.reduction_help_action):
+            action.trigger()
+        app.processEvents()
+        properties, about, help_dialog = window.advanced_properties_view, window.about_view, window.help_view
+        dialogs = (properties, about, help_dialog)
+        assert all(dialog.isVisible() for dialog in dialogs)
+
+        table = properties.table
+        assert [table.horizontalHeaderItem(i).text() for i in range(2)] == ["Property", "Value"]
+        rows = [row for row in range(table.rowCount()) if table.item(row, 1)]
+        assert {table.item(row, 0).text(): table.item(row, 1).text() for row in rows} == {
+            "Source": source,
+            "UTC start": earlier.isotime,
+            "UTC end": first.isotime,
+            "Number of scans": "2",
+            "Right ascension (RA)": "01h02m03s",
+            "Declination (Dec)": "-4d05m06s",
+            "Elevation angle": "28.25 : 34.57 deg",
+            "Azimuth angle": "150.12 : 301.46 deg",
+            "BBC 1": "1420.405751768 MHz",
+            "BBC 2": "6668.5192 MHz",
+        }
+        assert table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+        for row in rows:
+            for column in range(2):
+                assert not table.item(row, column).flags() & Qt.ItemFlag.ItemIsEditable
+        assert table.item(rows[-1], 1).textAlignment() & Qt.AlignmentFlag.AlignRight
+        source_height = table.rowHeight(rows[0])
+        assert source_height > table.rowHeight(rows[-1])
+        properties.resize(400, 350)
+        app.processEvents()
+        assert table.rowHeight(rows[0]) > source_height
+        assert table.verticalScrollBar().maximum() > 0
+        properties.activateWindow()
+        table.setFocus()
+        table.setCurrentCell(rows[0], 1)
+        app.processEvents()
+        key = QKeySequence(QKeySequence.StandardKey.Copy)[0]
+        QTest.keyClick(table, key.key(), key.keyboardModifiers())
+        assert app.clipboard().text() == source
+
+        assert about.findChild(QLabel, "aboutVersion").text() == (
+            f"Version {version('simpleSingleDishDataReductor')}"
+        )
+        assert not about.findChild(QLabel, "universityLogo").pixmap().isNull()
+        links = [label for label in about.findChildren(QLabel) if label.openExternalLinks()]
+        assert len(links) == 3
+
+        browser = help_dialog.browser
+        guide = files("simpleSingleDishDataReductor.UI").joinpath("help", "reduction.html")
+        assert "Applicable view" in guide.read_text(encoding="utf-8")
+        assert browser.isReadOnly()
+        assert browser.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+        assert "Keyboard shortcuts" in browser.toPlainText()
+        sections = help_dialog.findChild(QComboBox)
+        index = sections.findText("Keyboard shortcuts")
+        assert index >= 0
+        sections.activated.emit(index)
+        assert browser.verticalScrollBar().value() > 0
+        cursor = browser.document().find("Keyboard shortcuts")
+        assert cursor.hasSelection()
+        browser.setTextCursor(cursor)
+        help_scroll = browser.verticalScrollBar().value()
+        original_palette = about.palette().color(QPalette.ColorRole.WindowText)
+        next(action for action in window.theme_actions.actions()
+             if action.text().lower() == replacement).trigger()
+        app.processEvents()
+        assert window.theme == replacement
+        assert app.palette().color(QPalette.ColorRole.WindowText) != original_palette
+        for dialog in dialogs:
+            assert dialog.isVisible()
+            assert dialog.palette().color(QPalette.ColorRole.WindowText) == app.palette().color(
+                QPalette.ColorRole.WindowText
+            )
+        link_color = app.palette().color(QPalette.ColorRole.Link).name()
+        assert all(link_color in label.text() for label in links)
+        assert table.currentItem().text() == source
+        assert browser.textCursor().selectedText() == "Keyboard shortcuts"
+        assert browser.verticalScrollBar().value() == help_scroll
+    finally:
+        window.close()
+        app.processEvents()
+        sip.delete(window)

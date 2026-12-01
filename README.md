@@ -1,15 +1,18 @@
 [![astropy](http://img.shields.io/badge/powered%20by-AstroPy-orange.svg?style=flat)](http://www.astropy.org/)
 
 # simpleSingleDishDataReductor
-Single dish radio telescope data reductor. 
-Designed to work with data, obtained from 32m NCU radio telescope autocorrelator (in both frequency-switch and on-off mode). It makes use of the QT interface and pyqtgraph plotting library to interactively visualize the data.
+Interactive reduction for spectra from the Nicolaus Copernicus University
+32 m radio telescope in frequency-switch and on-off modes. The Qt interface
+uses PyQtGraph for scan diagnostics, stack previews and final spectra.
 
 ### Installation and use
 
 Use Python 3.11 or newer. The development environment selects Python 3.12.
-From a checkout, install the locked dependencies with uv and run the GUI.
+From a checkout, use uv 0.11.7 and Git LFS to install the locked dependencies and run the GUI.
 
 ```bash
+git lfs install
+export UV_GIT_LFS=true
 uv sync --locked
 uv run --locked --no-sync ssddr
 uv run --locked --no-sync python -m simpleSingleDishDataReductor --help
@@ -33,6 +36,24 @@ Reduced FITS and optional JSON outputs are written to the current directory.
 The FITS filename uses the source name and observation MJD. A successful export
 replaces an existing file of the same name.
 
+### Appearance
+
+The menu bar displays the NCU university mark and **NCU | Institute of
+Astronomy**, following the visual conventions used by RT4SV++. Dark mode is
+the default. Choose **Appearance → Light** or **Appearance → Dark** at any
+point during a reduction. The GUI applies the choice immediately and stores
+it as `Appearance/theme` alongside BBC selections in `preferences.ini`.
+The plot canvas and idle sidebar buttons are transparent in both themes.
+The sidebar highlights the active mode and responds to pointer and keyboard
+focus. Find the installed version under **Help → About**.
+
+![Light theme scan view showing spectra, diagnostics and the stack preview](docs/screenshots/light-scan.png)
+
+See the [dark scan view](docs/screenshots/dark-scan.png),
+[final-spectrum editor](docs/screenshots/dark-edit.png) and
+[calibration dialogs and warnings](docs/screenshots/calibration-and-warnings.png).
+The screenshots were captured with Qt offscreen on Linux.
+
 ### Calibration and BBC preferences
 
 The GUI checks coverage for both selected BBCs when you open or reload an
@@ -53,6 +74,14 @@ platform's user configuration directory for `ssddr` (usually
 Calibration is cached in `caltabs/dataset-v1.json` in the same directory.
 Usable legacy tables in `caltabs/` are migrated on first use. See the
 [Phase 3 report](PHASE_3_REPORT.md) for cache recovery and FITS calibration fields.
+
+Use **Return to scan edit** in a polarization summary to revise scan decisions.
+After returning, **Add to stack** and **Discard from stack** stay in the scan
+view. Use **Finish LHC** or **Finish RHC** to reopen the summary.
+**Return to LHC** is available from RHC scan selection and its summary.
+It opens a fresh LHC stack and unlocks the LHC BBC menu. If there are RHC scan decisions or an
+open RHC summary, the app asks before discarding that work. The previous
+LHC result stays saved until you finish and confirm the revised LHC spectrum.
 
 ### Tests
 

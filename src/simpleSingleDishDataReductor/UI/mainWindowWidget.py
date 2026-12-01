@@ -8,16 +8,19 @@ from PyQt6.QtWidgets import QMenuBar
 
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
+from .about import AboutDialog
+from .appearance import APP_NAME, apply_theme, university_branding
+from .moreEfficentFigureTemplate import templateFigurePG
 from .calibrationUpdate import CalibrationUpdate
-from .preferences import BbcPreferences
+from .preferences import BbcPreferences, THEMES
 from .scanStackingWidget import scanStackingWidget
 from .polEndWidget import polEndWidget
 from .finishWidget import finishWidgetP
 from .fitOrderChangeWidget import changeOrder
 from .manualCalCoeffSetter import changeCalCoeffWindow
 from .ui_elements.custom_menu import CustomMenu
-from .ui_elements import style_sheet
-from .extended_inormation_widget import extended_information_widget
+from .extended_inormation_widget import ObservationPropertiesDialog
+from .help_dialog import HelpDialog
 import numpy as np
 import logging
 from tarfile import TarError
@@ -26,8 +29,7 @@ from astropy.io.fits import VerifyError
 import functools as fctls
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.numerics import channel_mask
-from simpleSingleDishDataReductor.UI.icons import satellite_dish
-from simpleSingleDishDataReductor.UI import about_text_for_widget, shortcuts_text_for_widget
+from .icons import bind_icon, refresh_icon
 
 
 logger = logging.getLogger(__name__)
@@ -42,10 +44,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             calibrate: bool = True, *, preferences=None):
         super().__init__()
         self.setVisible(False)
-        self.setStyleSheet(style_sheet)
 
         # -- initialize window name --
-        self.setWindowTitle("Simple single dish data reductor")
+        self.setWindowTitle(APP_NAME)
 
         # -- initialize default parameters --
         self.__initialize_data_reduction_parameters()
@@ -58,6 +59,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.data = None
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
+        self.theme = self.preferences.load_theme()
+        apply_theme(self.theme)
         self._calibration_worker = None
         self._calibration_session = None
         self._close_after_refresh = False
@@ -70,8 +73,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.download_caltabs_a.setEnabled(self.calibrate)
 
 
-        self.setWindowIcon(satellite_dish)
-        self.resize(1366, 720)
+        bind_icon(self, "satellite-dish-solid", window=True)
+        available = self.screen().availableGeometry()
+        self.resize(min(1366, available.width()), min(780, available.height() - 48))
         self.setVisible(True)
         if target_filename is not None:
             self.__open_observation(target_filename, is_on_off)
@@ -126,6 +130,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __initialize_data_reduction_parameters(self):
         self.actualScanNumber = 0
         self.timeInfoAlreadyPlotted = False
+        self._manual_summary = set()
         self.mode: str | None = None
 
     def __display_initial_informations(self):
@@ -137,7 +142,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.__add_bbc_menus()
             self.__connect_bbc_menus()
             self.__setCheckedBBCActions()
-            self.__set_advanced_label()
+            self.advanced_properties_view.set_scans(self.data.obs.scans)
             self.__check_calibration_coverage()
 
     def __check_calibration_coverage(self):
@@ -191,10 +196,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     def __reset_ui(self) -> None:
         self.__delete_bbc_menus()
-        self.scanStacker.finishPol.setText("  Finish LHC")
-        self.polEnd.goToNextPol.setText("  Finish polarization")
-        self.changeBbcLhc.setEnabled(True)
-        self.changeBbcRhc.setEnabled(True)
+        self.scanStacker.finishPol.setText("Finish LHC")
+        self.polEnd.goToNextPol.setText("Finish polarization")
         self.scanStacker.reset_plots()
         self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
         self.scanStacker.perform_automated_reduction.setEnabled(False)
@@ -203,9 +206,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
 
     def __show_scan_stacker(self):
+        self.startup_view.hide()
         self.polEnd.setVisible(False)
         self.finishW.setVisible(False)
         self.scanStacker.setVisible(True)
+        self.changeBbcLhc.setEnabled(self.lhcReduction or self.data.bbcs_used[0] is None)
+        self.changeBbcRhc.setEnabled(True)
+        self.scanStacker.backToLhc.setVisible(not self.lhcReduction)
 
     def __declareAndPlaceButtons(self):
         """
@@ -238,21 +245,32 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __declareAndPlaceCustomWidgets(self):
         """
         Declares custom widgets, defined in separate files
-        Only self.scanStacker should be visible at the start of the program
+        The archive opener is visible until an observation loads.
         """
+        self.startup_view = QtWidgets.QWidget()
+        startup_layout = QtWidgets.QVBoxLayout(self.startup_view)
+        startup_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        title = QtWidgets.QLabel(APP_NAME)
+        title.setObjectName("startupTitle")
+        title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        open_archive = QtWidgets.QPushButton("Open observation archive…")
+        open_archive.setProperty("role", "primary")
+        open_archive.clicked.connect(self.__load_file_from_gui)
+        startup_layout.addWidget(title)
+        startup_layout.addWidget(open_archive, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
+        self.layout.addWidget(self.startup_view, 0, 1, 2, 1)
         self.scanStacker = scanStackingWidget()
+        self.scanStacker.hide()
         self.polEnd = polEndWidget()
         self.finishW = finishWidgetP()
-        self.orderChanger = changeOrder()
-        self.calCoeffChanger = changeCalCoeffWindow()
+        self.orderChanger = changeOrder(self)
+        self.calCoeffChanger = changeCalCoeffWindow(self)
         self.layout.addWidget(self.scanStacker, 0, 1, 2, 1)
         self.layout.addWidget(self.polEnd, 0, 1, 2, 1)
         self.layout.addWidget(self.finishW, 0, 1, 2, 1)
-        self.advanced_properties_view = extended_information_widget()
-        self.about_view = extended_information_widget()
-        self.shortcuts_view = extended_information_widget()
-        self.about_view.set_text(about_text_for_widget)
-        self.shortcuts_view.set_text(shortcuts_text_for_widget)
+        self.advanced_properties_view = ObservationPropertiesDialog(self)
+        self.about_view = AboutDialog(self)
+        self.help_view = HelpDialog(self)
 
 
     def __add_bbc_menus(self):
@@ -307,7 +325,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addSeparator()
         self.download_caltabs_a = QtGui.QAction("Download caltabs", self)
         self.save_scans_to_json_a = QtGui.QAction("Save scans to json", self)
-        self.show_advanced_informations_a = QtGui.QAction("Show advanced informations", self)
+        self.show_advanced_informations_a = QtGui.QAction("Observation properties", self)
 
         self.advanced_menu.addAction(self.show_advanced_informations_a)
         self.advanced_menu.addAction(self.download_caltabs_a)
@@ -333,9 +351,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __declare_help_menu(self) -> None:
         self.help_menu = CustomMenu("Help", self)
         self.about_menu_a = QtGui.QAction("About", self)
-        self.shortcuts_menu_a = QtGui.QAction("Shortcuts", self)
+        self.reduction_help_action = QtGui.QAction("Reduction help", self)
         self.help_menu.addAction(self.about_menu_a)
-        self.help_menu.addAction(self.shortcuts_menu_a)
+        self.help_menu.addAction(self.reduction_help_action)
 
     def __declareMenu(self):
         """
@@ -350,7 +368,31 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
         menubar.addMenu(self.file_menu)
         menubar.addMenu(self.advanced_menu)
+        appearance_menu = menubar.addMenu("Appearance")
+        self.theme_actions = QtGui.QActionGroup(self)
+        for theme in THEMES:
+            action = appearance_menu.addAction(theme.capitalize())
+            action.setCheckable(True)
+            action.setChecked(theme == self.theme)
+            self.theme_actions.addAction(action)
+            action.triggered.connect(fctls.partial(self.__select_theme, theme))
         menubar.addMenu(self.help_menu)
+        menubar.setCornerWidget(university_branding(menubar))
+
+    def __select_theme(self, theme):
+        if theme == self.theme:
+            return
+        apply_theme(theme)
+        self.theme = theme
+        for figure in self.findChildren(templateFigurePG):
+            figure.set_theme(theme)
+        refresh_icon(self, theme)
+        for child in self.findChildren(QtWidgets.QWidget):
+            refresh_icon(child, theme)
+        for action in self.findChildren(QtGui.QAction):
+            refresh_icon(action, theme)
+        if not self.preferences.save_theme(theme):
+            self.statusBar().showMessage("Could not save appearance preference.")
 
     def __setCheckedBBCActions(self):
         """
@@ -376,6 +418,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.addToStack.clicked.connect(self.__addToStackSlot)
         self.scanStacker.removeFromStack.clicked.connect(self.__deleteFromStackSlot)
         self.scanStacker.finishPol.clicked.connect(self.__finishPol)
+        self.scanStacker.backToLhc.clicked.connect(self.__return_to_lhc)
         self.scanStacker.fitPolynomial.clicked.connect(self.__setPolyFitMode)
         self.scanStacker.removeChannels.clicked.connect(self.__setRemoveChansMode)
         self.scanStacker.automaticReduction.clicked.connect(self.__setAutoReductionMode)
@@ -386,10 +429,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.perform_automated_reduction.clicked.connect(self.__perform_auto_reduction)
         # -- about menu --
         self.about_menu_a.triggered.connect(self.__show_about_widget)
-        self.shortcuts_menu_a.triggered.connect(self.__show_shortcuts_widget)
+        self.reduction_help_action.triggered.connect(self.__show_help_dialog)
 
         # -- pol end widget --
         self.polEnd.backToPol.clicked.connect(self.__returnToScanEdit)
+        self.polEnd.backToLhc.clicked.connect(self.__return_to_lhc)
         self.polEnd.goToNextPol.clicked.connect(self.__goToNextPol)
         self.polEnd.performFit.clicked.connect(self.__fitToFinalSpectum)
         self.polEnd.performRemoval.clicked.connect(self.__removeOnFinalSpectrum)
@@ -547,10 +591,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         '''
         if not self.calibrate:
             return
-        msgBox = QtWidgets.QMessageBox()
+        msgBox = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
+                                       "Calibration coverage", text, parent=self)
         downloadBtn = msgBox.addButton("Download caltabs", QtWidgets.QMessageBox.ButtonRole.ActionRole)
         cancelBtn = msgBox.addButton(QtWidgets.QMessageBox.StandardButton.Abort)
-        msgBox.setText(text)
         msgBox.exec()
         if msgBox.clickedButton() == downloadBtn:
             self.download_caltabs()
@@ -558,7 +602,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
 
     def display_message(self, text: str) -> None:
-        msgBox = QtWidgets.QMessageBox()
+        msgBox = QtWidgets.QMessageBox(self)
         msgBox.setWindowTitle("Message")
         msgBox.setText(text)
         msgBox.exec()
@@ -607,13 +651,15 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
-        if self.data.checkIfAllScansProceeded():
-            self.scanStacker.newOtherPropsFigure.setTotalFluxStacked(self.actualScanNumber)
+        self.scanStacker.newOtherPropsFigure.setTotalFluxStacked(self.actualScanNumber)
+        self.__after_scan_decision()
+
+    def __after_scan_decision(self):
+        if (self.data.selection.polarization not in self._manual_summary
+                and self.data.scansInStack and self.data.checkIfAllScansProceeded()):
             self.__plotScanNo(self.actualScanNumber)
             self.__finishPol()
         else:
-            #print(f'Setting stacked {self.actualScanNumber}')
-            self.scanStacker.newOtherPropsFigure.setTotalFluxStacked(self.actualScanNumber)
             self.__nextScanSlot()
 
     @QtCore.pyqtSlot()
@@ -635,6 +681,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
         self.scanStacker.setVisible(False)
         self.polEnd.setVisible(True)
+        self.polEnd.backToLhc.setVisible(not self.lhcReduction)
         (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
         self.polEnd.setPolyFitMode()
         self.polEnd.fitBoundChannels = []
@@ -683,6 +730,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         coefficient = self.data.applied_coefficients[pol]
         available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
         self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        self.polEnd.context_label.setText(f"{pol} · BBC {self.actualBBC}")
         self.polEnd.setFluxLabel(coefficient)
         source = self.data.applied_provenance[pol]
         epoch = source.epochs[0] if source and source.method == "ENDPOINT" else self.data.obs.mjd
@@ -718,11 +766,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         self.data.discardFromStack(self.actualScanNumber)
         self.scanStacker.newOtherPropsFigure.setTotalFluxDiscarded(self.actualScanNumber)
-        if self.data.checkIfAllScansProceeded():
-            self.__plotScanNo(self.actualScanNumber)
-            self.__finishPol()
-        else:
-            self.__nextScanSlot()
+        self.__after_scan_decision()
 
     @QtCore.pyqtSlot()
     def __setPolyFitMode(self):
@@ -876,28 +920,51 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.display_message(str(exc))
             return
         if self.lhcReduction:
-            self.scanStacker.finishPol.setText("  Finish RHC")
-            self.polEnd.goToNextPol.setText("  Finish reduction")
-            self.data.select_polarization("RHC")
-            self.scanStacker.autoThreshold = None
+            self.__open_scan_polarization("RHC")
         else:
-            self.__finishDataReduction()
             self.scanStacker.autoThreshold = None
-            return
+            self.__finishDataReduction()
 
-        self.scanStacker.perform_automated_reduction.setEnabled(False)
+    def __open_scan_polarization(self, polarization):
+        self.data.select_polarization(polarization)
         self.actualScanNumber = 0
-        # --- UI ---
-        self.polEnd.setVisible(False)
-        self.scanStacker.removeLines()
+        self.scanStacker.finishPol.setText(f"Finish {polarization}")
+        self.polEnd.goToNextPol.setText(
+            "Finish polarization" if self.lhcReduction else "Finish reduction"
+        )
+        self.calCoeffChanger.hide()
         self.polEnd.removeLines()
-        # self.layout.removeWidget(self.polEnd)
-        # self.layout.addWidget(self.scanStacker)
+        self.scanStacker.autoThreshold = None
+        self.scanStacker.perform_automated_reduction.setEnabled(False)
+        self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
+        self.scanStacker.setFitDone()
+        self.scanStacker.setRemoveDone()
+        self.scanStacker.resetRemoveChans()
+        self.__show_scan_stacker()
+        self.__setPolyFitMode()
         self.__plotTimeInfo()
         self.__plotScanNo(self.actualScanNumber)
-        self.scanStacker.setVisible(True)
-        # ---------
-        self.scanStacker.newOtherPropsFigure.setTotalFluxDefaultBrush()
+        self.__show_scan_decisions()
+
+    @QtCore.pyqtSlot()
+    def __return_to_lhc(self):
+        if self.data is None or self.lhcReduction:
+            return
+        if not (self.scanStacker.isVisible() or self.polEnd.isVisible()):
+            return
+        if self.polEnd.isVisible() or any(status != "NOT_PROCEEDED" for status in self.data.scans_proceed):
+            answer = QtWidgets.QMessageBox.question(
+                self, "Return to LHC",
+                "Returning to LHC will clear the current RHC scan decisions and any edits "
+                "to the final RHC spectrum. The saved LHC result remains available until "
+                "you finish its new reduction. Return to LHC?",
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No,
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+        self._manual_summary.add("LHC")
+        self.__open_scan_polarization("LHC")
 
     @QtCore.pyqtSlot()
     def __finishDataReduction(self):
@@ -947,11 +1014,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __returnToScanEdit(self):
-        if self.data is None: return
-        #UI
-        self.polEnd.setVisible(False)
-        (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(True)
-        self.scanStacker.setVisible(True)
+        if self.data is None or not self.polEnd.isVisible():
+            return
+        self._manual_summary.add(self.data.selection.polarization)
+        self.calCoeffChanger.hide()
+        self.__show_scan_stacker()
 
     @QtCore.pyqtSlot()
     def __cancelFitOrderChange(self):
@@ -1134,6 +1201,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             # tmp
             #rms = 0.15
             #snr = 3.5
+            self.scanStacker.context_label.setText(
+                f"{self.data.selection.polarization} · BBC {self.actualBBC}"
+            )
             self.scanStacker.setLabel(self.mode, self.data.fitOrder, round(rms,3), self.actualScanNumber+1, len(self.data.obs.mergedScans), round(snr,3), tsys, self.actualBBC)
 
     @QtCore.pyqtSlot()
@@ -1146,40 +1216,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __show_advanced_information_widget(self):
-        self.advanced_properties_view.setVisible(True)
+        self.advanced_properties_view.show()
 
     @QtCore.pyqtSlot()
     def __show_about_widget(self):
         self.about_view.setVisible(True)
 
     @QtCore.pyqtSlot()
-    def __show_shortcuts_widget(self):
-        self.shortcuts_view.setVisible(True)
-
-    def __set_advanced_label(self):
-        if self.data is None: return
-        scans_sorted = sorted(self.data.obs.scans, key=lambda s: s.mjd, reverse=False)
-        time_begin = scans_sorted[0].isotime
-        time_end = scans_sorted[-1].isotime
-        label = ""
-        label += f"Source: {self.data.obs.scans[0].sourcename}\n"
-        label += f"UTC Start: {time_begin}\n"
-        label += f"UTC End: {time_end}\n"
-        label += f"No. of scans: {len(scans_sorted)}\n"
-        label += f"Rest frequencies: \n"
-        for bbc_index, bbc_restf in enumerate(self.data.obs.scans[0].rest):
-            label += f"   BBC{bbc_index+1}: {bbc_restf} MHz\n"
-        label += f"Coordinates: \n"
-        label += f"    RA: {self.data.obs.scans[0].rah:02.0f}h{self.data.obs.scans[0].ram:02.0f}m{self.data.obs.scans[0].ras:02.0f}s\n"
-        label += f"    DEC: {self.data.obs.scans[0].decd:02.0f}d{self.data.obs.scans[0].decm:02.0f}m{self.data.obs.scans[0].decs:02.0f}s\n"
-
-        scans_sorted_z = sorted(self.data.obs.scans, key=lambda s: s.EL, reverse=False)
-        el_min = scans_sorted_z[0].EL
-        el_max = scans_sorted_z[-1].EL
-        label += f"Elevation angle: {el_min:.2f} : {el_max:.2f} deg\n"
-
-        scans_sorted_az = sorted(self.data.obs.scans, key=lambda s: s.AZ, reverse=False)
-        az_min = scans_sorted_az[0].AZ
-        az_max = scans_sorted_az[-1].AZ
-        label += f"Azimuth angle: {az_min:.2f} : {az_max:.2f} deg\n"
-        self.advanced_properties_view.set_text(label)
+    def __show_help_dialog(self):
+        self.help_view.setVisible(True)

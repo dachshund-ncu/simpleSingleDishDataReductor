@@ -6,11 +6,8 @@ fihishing widget
 from PyQt6 import QtWidgets
 from .ui_elements.customButton import custom_button
 from .moreEfficentFigureTemplate import templateFigurePG
-from .ui_elements.customLeftBarWidget import cWidget
-from .ui_elements.custom_widget import CustomWidgetSemiTransparent
-from .icons import (
-    flag_icon,
-)
+from .ui_elements.custom_widget import Panel
+from .icons import bind_icon
 
 class finishWidgetP(QtWidgets.QWidget):
     def __init__(self):
@@ -28,23 +25,25 @@ class finishWidgetP(QtWidgets.QWidget):
         self.__placeEv()
     
     def __declareButtons(self):
-        self.leftWidget = cWidget()
+        self.leftWidget = QtWidgets.QWidget()
+        self.leftWidget.setProperty("reductionSidebar", True)
         self.leftWLayout = QtWidgets.QVBoxLayout(self.leftWidget)
         self.leftWidget.setContentsMargins(0,0,0,0)
         # --
-        self.endDataReduction = custom_button("  End data reduction")
+        self.endDataReduction = custom_button("  End data reduction", role="primary")
         # --
         self.leftWLayout.addWidget(self.endDataReduction)
         self.leftWLayout.addStretch()
 
     def __addIconsToButtons(self):
-        self.endDataReduction.setIcon(flag_icon)
+        bind_icon(self.endDataReduction, "flag-checkered-solid")
 
     def __wrapFiguresInWidgets(self):
-        self.figWidget = CustomWidgetSemiTransparent()
+        self.figWidget = Panel()
         layoutTmp = QtWidgets.QVBoxLayout(self.figWidget)
-        layoutTmp.setContentsMargins(0,0,0,0)
+        layoutTmp.setContentsMargins(3, 3, 3, 3)
         self.gridWarning = QtWidgets.QLabel()
+        self.gridWarning.setObjectName("gridWarning")
         self.gridWarning.setWordWrap(True)
         self.gridWarning.hide()
         layoutTmp.addWidget(self.gridWarning)
@@ -54,7 +53,7 @@ class finishWidgetP(QtWidgets.QWidget):
     def __placeEv(self):
         self.layout.addWidget(self.leftWidget, 0,0)
         self.layout.addWidget(self.figWidget, 0,1)
-        self.layout.setColumnStretch(0,1)
+        self.layout.setColumnStretch(0,0)
         self.layout.setColumnStretch(1,5)
     
     def plotPols(self, lhc_vels, rhc_vels, I, V, LHC, RHC):
@@ -72,19 +71,12 @@ class newFinishFigure(templateFigurePG):
         self.__setUpNewFigure()
     
     def __setUpNewFigure(self):
-        self.p = self.addPlot()
-        self.p.addLegend()
-        # --
-        white = (255,255,255)
-        blue=(100, 100, 255)
-        lime = (0,255,0)
-        red = (192, 10, 10)
-        # --
-        self.plotI = self.p.plot([0,1], pen=white, name='I')
-        self.plotV = self.p.plot([0,1], pen=blue, name='V')
-        self.plotLHC = self.p.plot([0,1], pen=red, name='LHC')
-        self.plotRHC = self.p.plot([0,1], pen=lime, name='RHC')
-        # --
+        self.p = self.add_themed_plot()
+        self.add_legend(self.p)
+        self.plotI = self.curve(self.p, [0, 1], "spectrum", name="I")
+        self.plotV = self.curve(self.p, [0, 1], "blue", name="V")
+        self.plotLHC = self.curve(self.p, [0, 1], "fit", name="LHC")
+        self.plotRHC = self.curve(self.p, [0, 1], "accepted", name="RHC")
         self.p.setLabel(axis='bottom', text='Velocity (km/s)')
         # --
         self.p.scene().setMoveDistance(100)

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from contextlib import nullcontext
 import os
 from pathlib import Path
@@ -98,12 +99,17 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         )
 
 
-def test_offscreen_polarization_workflow(local_observation_environment, monkeypatch):
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_offscreen_polarization_workflow(local_observation_environment, monkeypatch, theme):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PyQt6 import sip
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMessageBox
 
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.plot_style import plot_color
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
     from simpleSingleDishDataReductor.data.caltabClass import caltab
 
@@ -114,7 +120,58 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
     monkeypatch.setattr(mainWindowWidget, "display_caltab_prompt", lambda self, text: pytest.fail(text))
     archive = ROOT / "tests" / CASES[0][0]
     preferences = BbcPreferences(local_observation_environment / "prefs.ini")
+    assert preferences.save_theme(theme)
     window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False, preferences=preferences)
+
+    def switch_theme():
+        app.processEvents()
+        reducer = window.data
+        next_theme = "light" if window.theme == "dark" else "dark"
+        attributes = (
+            "selection", "fitOrder", "fitBoundsChannels", "finalFitBoundChannels",
+            "scans_proceed", "scansInStack", "bbcs_used", "available_calibration",
+            "applied_coefficients", "applied_provenance", "saved_calibration",
+        )
+
+        def spectra():
+            return [*reducer.velTab, *reducer.stack, reducer.finalLHC, reducer.finalRHC,
+                    reducer._final_unscaled]
+
+        metadata = deepcopy({name: getattr(reducer, name) for name in attributes})
+        snapshots = [np.array(array, copy=True) for array in spectra()]
+        active_view = next(view for view in (window.scanStacker, window.polEnd, window.finishW) if view.isVisible())
+        plot = {
+            window.scanStacker: window.scanStacker.newScanFigure.pZoom,
+            window.polEnd: window.polEnd.newPolEndFig.pSpec,
+            window.finishW: window.finishW.fig.p,
+        }[active_view]
+        # Exercise a manually zoomed range, independent of automatic padding.
+        plot.setRange(xRange=plot.viewRange()[0], yRange=plot.viewRange()[1], padding=0)
+        ranges = plot.viewRange()
+        dialogs = (window.advanced_properties_view, window.about_view, window.help_view)
+        # Styling must leave the session and its calculations alone.
+        with monkeypatch.context() as patch:
+            for method in ("fitChebyForScan", "calculateSNR", "calibrate", "clearStack"):
+                patch.setattr(reducer, method, lambda *args: pytest.fail("Theme recalculated reduction data"))
+            for dialog in dialogs:
+                dialog.show()
+            action = next(a for a in window.theme_actions.actions() if a.text().lower() == next_theme)
+            action.trigger()
+            app.processEvents()
+        assert all(dialog.isVisible() for dialog in dialogs)
+        for dialog in dialogs:
+            dialog.close()
+        window.activateWindow()
+        app.processEvents()
+        assert active_view.isVisible()
+        assert window.theme == preferences.load_theme() == next_theme
+        assert window.data is reducer
+        assert metadata == {name: getattr(reducer, name) for name in attributes}
+        for array, expected in zip(spectra(), snapshots, strict=True):
+            np.testing.assert_array_equal(array, expected)
+        assert plot.viewRange() == ranges
+        assert plot.getAxis("left").textPen().color() == QColor(plot_color(next_theme, "text"))
+
     try:
         # Exercise the real prompt with a local table newer than the observation.
         lhc = local_observation_environment / "lhc"
@@ -163,7 +220,9 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
 
         # The order shortcut applies the pending range immediately, clipped to the data.
         window.scanStacker.fitBoundsChannels = [[-20., 200.], [5000., 6000.]]
-        window.firstOrderFit.activated.emit()
+        window.activateWindow()
+        app.processEvents()
+        QTest.keyClick(window, Qt.Key.Key_1)
         assert window.data.fitOrder == 1
         assert window.data.fitBoundsChannels == [[1, 200]]
         assert window.scanStacker.fitDone
@@ -175,11 +234,17 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert messages.pop() == "No scan passed the automatic selection threshold."
         window.scanStacker.autoThreshold = 1e99
         assert window.doAutoReduction()
+        window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(300)
+        marker = window.scanStacker.newScanFigure.vlineTabTop[0]
+        switch_theme()
+        assert window.scanStacker.tmpChans == [300]
+        assert window.scanStacker.newScanFigure.vlineTabTop[0] is marker
+        assert marker.pen.color() == QColor(plot_color(window.theme, "accepted"))
         window.scanStacker.finishPol.click()
         assert window.polEnd.isVisible()
         axis = window.data.velTab[window.actualBBC - 1]
         window.polEnd.fitBoundChannels = [[axis[0] - 10., axis[30]]]
-        window.firstOrderFit.activated.emit()
+        QTest.keyClick(window, Qt.Key.Key_1)
         assert window.data.finalFitBoundChannels == [(0, 31)]
         assert window.polEnd.fitDone
         accepted = window.data.scansInStack.copy()
@@ -193,6 +258,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
             window._mainWindowWidget__apply_table_calibration()
         assert window.data.applied_coefficients == {"LHC": 2., "RHC": None}
         assert len(warnings) == 1
+        switch_theme()
         window.polEnd.cancelCalibrations.click()
 
         # Manual scaling is available with automatic calibration disabled.
@@ -209,6 +275,12 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         window.calCoeffChanger.apply.click()
         assert window.data.applied_coefficients == {"LHC": 2., "RHC": None}
         assert "Jy" in window.polEnd.newPolEndFig.pSpec.getAxis("left").labelText
+        window.polEnd.removeChannels.click()
+        window.polEnd.removeChannelsTab = [[axis[60], axis[65]]]
+        original = window.data.finalFitRes.copy()
+        window.polEnd.performRemoval.click()
+        assert not np.array_equal(window.data.finalFitRes, original)
+        switch_theme()
         window.polEnd.goToNextPol.click()
 
         window.scanStacker.autoThreshold = 1e99
@@ -242,6 +314,9 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert window.finishW.isVisible()
         assert window.finishW.gridWarning.isVisible()
         warning = window.finishW.gridWarning.text()
+        switch_theme()
+        assert window.finishW.gridWarning.isVisible()
+        assert window.finishW.gridWarning.text() == warning
         assert "LHC BBC 3 and RHC BBC 2" in warning
         assert "Combined products may be affected" in warning
         assert "channel spacings" in warning
@@ -643,3 +718,72 @@ def test_concurrent_observations(same_archive, local_observation_environment, mo
     assert Path.cwd() == root
     np.testing.assert_array_equal(right.pols, preserved)
     assert np.isfinite(second.fitChebyForScan(2, second.fitOrder, 0)[2]).all()
+
+
+def test_reopen_polarization_and_change_bbc(local_observation_environment, monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+
+    app = QApplication.instance() or QApplication([])
+    archive = ROOT / "tests" / CASES[0][0]
+    window = mainWindowWidget(str(SOFTWARE), str(archive), calibrate=False)
+
+    def open_summary():
+        window.scanStacker.autoThreshold = 1e99
+        assert window.doAutoReduction()
+        window.scanStacker.finishPol.click()
+        assert window.polEnd.isVisible()
+
+    try:
+        open_summary()
+        window.polEnd.backToPol.click()
+        for decision in (window.scanStacker.addToStack, window.scanStacker.discardFromStack):
+            decision.click()
+            assert window.scanStacker.isVisible()
+            assert not window.polEnd.isVisible()
+
+        window.scanStacker.finishPol.click()
+        window.polEnd.goToNextPol.click()
+        assert window.data.selection.polarization == "RHC"
+        original_lhc = window.data.finalLHC.copy()
+        assert window.data.bbcs_used == [3, None]
+        assert window.scanStacker.backToLhc.isVisible()
+
+        open_summary()
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+        window.polEnd.backToLhc.click()
+        assert window.polEnd.isVisible()
+        assert window.data.selection.polarization == "RHC"
+        assert window.data.scansInStack
+
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        window.polEnd.backToLhc.click()
+        assert window.scanStacker.isVisible()
+        assert window.data.selection.polarization == "LHC"
+        assert window.changeBbcLhc.isEnabled()
+        assert not window.data.scansInStack
+        assert not window.data.finalFitRes.size
+
+        window.changeBBCLHCActions[3].trigger()
+        assert window.actualBBC == 4
+        assert window.data.bbcs_used == [3, None]
+        np.testing.assert_array_equal(window.data.finalLHC, original_lhc)
+        open_summary()
+        window.polEnd.goToNextPol.click()
+        assert window.data.bbcs_used == [4, None]
+        assert window.data.selection.polarization == "RHC"
+        assert not window.data.scansInStack
+
+        open_summary()
+        window.polEnd.goToNextPol.click()
+        assert window.finishW.isVisible()
+        assert window.data.bbcs_used == [4, 2]
+        with fits.open(next(local_observation_environment.glob("*.fits"))) as hdus:
+            assert hdus[1].header["BBC1"] == 4
+            assert hdus[1].header["BBC2"] == 2
+    finally:
+        window.close()
+        app.processEvents()
+        sip.delete(window)

@@ -1,4 +1,4 @@
-"""Application-wide BBC preferences stored independently of observations."""
+"""Application-wide BBC and appearance preferences stored independently of observations."""
 
 import logging
 from pathlib import Path
@@ -8,6 +8,8 @@ from PyQt6.QtCore import QSettings
 
 logger = logging.getLogger(__name__)
 DEFAULT_BBCS = (3, 2)
+DEFAULT_THEME = "dark"
+THEMES = ("light", "dark")
 
 
 class BbcPreferences:
@@ -33,16 +35,30 @@ class BbcPreferences:
     def save(self, polarization, bbc):
         if polarization not in ("LHC", "RHC") or type(bbc) is not int or not 1 <= bbc <= 4:
             raise ValueError("Invalid BBC preference")
+        return self._save(f"BBC/{polarization}", bbc)
+
+    def load_theme(self):
+        if self.settings.status() != QSettings.Status.NoError:
+            return DEFAULT_THEME
+        value = self.settings.value("Appearance/theme", DEFAULT_THEME)
+        return value if value in THEMES else DEFAULT_THEME
+
+    def save_theme(self, theme):
+        if theme not in THEMES:
+            raise ValueError("Invalid appearance theme")
+        return self._save("Appearance/theme", theme)
+
+    def _save(self, key, value):
         repairing = self.settings.status() == QSettings.Status.FormatError
         if repairing:
             # Drop partially parsed values from a damaged file on explicit save.
             self.settings.clear()
-        self.settings.setValue(f"BBC/{polarization}", bbc)
+        self.settings.setValue(key, value)
         self.settings.sync()
         if repairing:
             self.settings = QSettings(self.settings.fileName(), QSettings.Format.IniFormat)
             self.settings.sync()
         if self.settings.status() != QSettings.Status.NoError:
-            logger.warning("Could not save BBC preferences to %s", self.settings.fileName())
+            logger.warning("Could not save %s to %s", key, self.settings.fileName())
             return False
         return True

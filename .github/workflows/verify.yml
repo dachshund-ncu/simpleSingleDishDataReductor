@@ -47,7 +47,14 @@ jobs:
 
           package = files("simpleSingleDishDataReductor")
           assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
-          assert len(list(package.joinpath("UI", "icons").glob("*.svg"))) == 23
+          ui = package.joinpath("UI")
+          for theme in ("light", "dark"):
+              assert "QPushButton" in ui.joinpath("styles", f"{theme}.qss").read_text(encoding="utf-8")
+          assert ui.joinpath("branding", "logo-umk-en.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+          assert ui.joinpath("branding", "RT4SVPP-LICENSE.md").is_file()
+          for icon in ("satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
+                       "weight-scale-solid-white", "weight-scale-solid-red"):
+              assert "<svg" in ui.joinpath("icons", f"{icon}.svg").read_text(encoding="utf-8")
           assert any(
               entry.name == "ssddr" and entry.group == "gui_scripts"
               for entry in distribution("simpleSingleDishDataReductor").entry_points

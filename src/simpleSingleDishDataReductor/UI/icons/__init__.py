@@ -1,53 +1,63 @@
-from PyQt6.QtGui import QIcon
-import os
-icon_cat = os.path.dirname(__file__)
-# -- generate icons --
-confirmation_icon = QIcon(os.path.join(icon_cat, "check-solid.svg"))
-satellite_dish = QIcon(os.path.join(icon_cat, "satellite-dish-solid.svg"))
-x_mark_icon = QIcon(os.path.join(icon_cat, "xmark-solid.svg"))
-arrow_left_icon = QIcon(os.path.join(icon_cat, "arrow-left-solid.svg"))
-arrow_right_icon = QIcon(os.path.join(icon_cat, "arrow-right-solid.svg"))
-trash_can_icon = QIcon(os.path.join(icon_cat, "trash-can-solid.svg"))
-eraser_icon = QIcon(os.path.join(icon_cat, "eraser-solid.svg"))
-chart_line_icon = QIcon(os.path.join(icon_cat, "chart-line-solid.svg"))
-robot_icon = QIcon(os.path.join(icon_cat, "robot-solid.svg"))
-square_minus_icon = QIcon(os.path.join(icon_cat, "square-minus-regular.svg"))
-rectangle_xmark_icon = QIcon(os.path.join(icon_cat, "rectangle-xmark-regular.svg"))
-ban_icon = QIcon(os.path.join(icon_cat, "ban-solid.svg"))
-minus_solid_icon = QIcon(os.path.join(icon_cat, "minus-solid.svg"))
-flag_icon = QIcon(os.path.join(icon_cat, "flag-checkered-solid.svg"))
-play_icon = QIcon(os.path.join(icon_cat, "play-solid.svg"))
-bars_icon = QIcon(os.path.join(icon_cat, "bars-solid.svg"))
-rotate_icon = QIcon(os.path.join(icon_cat, "rotate-left-solid.svg"))
-paper_plane = QIcon(os.path.join(icon_cat, "paper-plane-regular.svg"))
-weight_red = QIcon(os.path.join(icon_cat, "weight-scale-solid-red.svg"))
-weight_white = QIcon(os.path.join(icon_cat, "weight-scale-solid-white.svg"))
-gears_icon = QIcon(os.path.join(icon_cat, "gears-solid.svg"))
-magn_glass_icon = QIcon(os.path.join(icon_cat, "magnifying-glass-plus-solid.svg"))
-house_icon = QIcon(os.path.join(icon_cat, "house-solid.svg"))
+"""Load packaged Font Awesome SVGs and paint them at the requested size."""
+
+from functools import lru_cache
+from importlib.resources import files
+
+from PyQt6 import QtCore, QtGui, QtSvg
+
+from ..appearance import current_theme
 
 
-__all__ = [
-    "confirmation_icon",
-    "satellite_dish",
-    "x_mark_icon",
-    "arrow_left_icon",
-    "arrow_right_icon",
-    "trash_can_icon",
-    "eraser_icon",
-    "chart_line_icon",
-    "robot_icon",
-    "square_minus_icon",
-    "ban_icon",
-    "minus_solid_icon",
-    "flag_icon",
-    "play_icon",
-    "bars_icon",
-    "rotate_icon",
-    "paper_plane",
-    "weight_red",
-    "weight_white",
-    "gears_icon",
-    "magn_glass_icon",
-    "house_icon"
-]
+class _SvgIcon(QtGui.QIconEngine):
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+
+    def clone(self):
+        return _SvgIcon(self.source)
+
+    def paint(self, painter, rect, mode, state):
+        source = QtSvg.QSvgRenderer(QtCore.QByteArray(self.source))
+        size = source.defaultSize()
+        size.scale(rect.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+        bounds = QtCore.QRect(QtCore.QPoint(), size)
+        bounds.moveCenter(rect.center())
+        painter.save()
+        if mode == QtGui.QIcon.Mode.Disabled:
+            painter.setOpacity(0.45)
+        source.render(painter, QtCore.QRectF(bounds))
+        painter.restore()
+
+    def pixmap(self, size, mode, state):
+        return self.scaledPixmap(size, mode, state, 1.0)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        pixmap = QtGui.QPixmap(size * scale)
+        pixmap.setDevicePixelRatio(scale)
+        pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+        painter = QtGui.QPainter(pixmap)
+        self.paint(painter, QtCore.QRect(QtCore.QPoint(), size), mode, state)
+        painter.end()
+        return pixmap
+
+
+@lru_cache(maxsize=None)
+def load_icon(name, theme):
+    svg = files(__package__).joinpath(f"{name}.svg").read_bytes()
+    if theme == "light":
+        svg = svg.replace(b'fill="#ffffff"', b'fill="#382832"')
+    else:
+        svg = svg.replace(b'fill="#db0000"', b'fill="#ff9aa6"')
+    return QtGui.QIcon(_SvgIcon(svg))
+
+
+def bind_icon(target, name, *, window=False):
+    target.setProperty("ssddrWindowIcon" if window else "ssddrIcon", name)
+    refresh_icon(target, current_theme())
+
+
+def refresh_icon(target, theme):
+    if name := target.property("ssddrIcon"):
+        target.setIcon(load_icon(name, theme))
+    if name := target.property("ssddrWindowIcon"):
+        target.setWindowIcon(load_icon(name, theme))
