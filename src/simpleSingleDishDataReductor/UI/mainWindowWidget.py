@@ -935,7 +935,27 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # self.layout.removeWidget(self.polEnd)
         # plot
         I,V, LHC, RHC = self.data.getFinalPols()
-        self.finishW.plotPols(self.data.velTab[self.data.bbcs_used[0]-1], I, V, LHC, RHC)
+        lhc_bbc, rhc_bbc = self.data.bbcs_used
+        lhc_grid = self.data.velTab[lhc_bbc - 1]
+        rhc_grid = self.data.velTab[rhc_bbc - 1]
+        self.finishW.plotPols(lhc_grid, rhc_grid, I, V, LHC, RHC)
+        differences = self.data.final_grid_differences()
+        self.finishW.gridWarning.setVisible(differences is not None)
+        if differences is not None:
+            dv, df = differences
+            message = (
+                f"LHC BBC {lhc_bbc} and RHC BBC {rhc_bbc} have different spectral grids. "
+                "Stokes I and V use the LHC reference axis and are calculated channel by "
+                "channel without spectral alignment. Combined products may be affected."
+            )
+            if np.isfinite(dv):
+                message += f" Maximum velocity difference: {dv:.6g} km/s."
+                steps = np.abs(np.diff(lhc_grid))
+                if steps.size and np.isfinite(steps).all() and (steps > 0).all():
+                    message += f" This is {dv / np.median(steps):.6g} median LHC channel spacings."
+            if np.isfinite(df):
+                message += f" Maximum frequency difference: {df:.6g} MHz."
+            self.finishW.gridWarning.setText(message)
         # appear
         # self.layout.addWidget(self.finishW)
         # -- calibration handling --

@@ -42,6 +42,10 @@ class finishWidgetP(QtWidgets.QWidget):
         self.figWidget = CustomWidgetSemiTransparent()
         layoutTmp = QtWidgets.QVBoxLayout(self.figWidget)
         layoutTmp.setContentsMargins(0,0,0,0)
+        self.gridWarning = QtWidgets.QLabel()
+        self.gridWarning.setWordWrap(True)
+        self.gridWarning.hide()
+        layoutTmp.addWidget(self.gridWarning)
         layoutTmp.addWidget(self.fig)
 
 
@@ -51,11 +55,11 @@ class finishWidgetP(QtWidgets.QWidget):
         self.layout.setColumnStretch(0,1)
         self.layout.setColumnStretch(1,5)
     
-    def plotPols(self, vels, I, V, LHC, RHC):
-        self.fig.plotI.setData(vels, I)
-        self.fig.plotV.setData(vels, V)
-        self.fig.plotRHC.setData(vels, RHC)
-        self.fig.plotLHC.setData(vels, LHC)
+    def plotPols(self, lhc_vels, rhc_vels, I, V, LHC, RHC):
+        self.fig.plotI.setData(lhc_vels, I)
+        self.fig.plotV.setData(lhc_vels, V)
+        self.fig.plotRHC.setData(rhc_vels, RHC)
+        self.fig.plotLHC.setData(lhc_vels, LHC)
     
     def setYlabel(self, label):
         self.fig.setYLabel(label)

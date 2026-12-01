@@ -110,6 +110,7 @@ def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
     data.saveReducedDataToFits()
     with fits.open(next(tmp_path.glob("*.fits"))) as hdus:
         header = hdus[1].header
+        assert header["GRIDMATCH"] is True
         assert header["RESTFRQ"] == 200e6
         half_band = 4. if onoff else 2.
         assert header["FRQ_BEG"] == 200. - half_band
@@ -125,6 +126,47 @@ def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
         np.testing.assert_array_equal(hdus[1].data["Pol 1"], np.arange(7.)[::-1])
 
         np.testing.assert_array_equal(hdus[1].data["Pol 2"], (np.arange(7.) + 2)[::-1])
+
+
+def test_export_with_different_bbc_grids(tmp_path, monkeypatch):
+    from astropy.io import fits
+
+    monkeypatch.chdir(tmp_path)
+    data = reduction()
+    data.isOnOff = True
+    data.obs.scans = [SimpleNamespace(
+        rest=[100., 200.], vlsr=[0., 0.], bw=[4., 4.], NNch=7,
+        sourcename="synthetic", isotime="2020-01-01T00:00:00",
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+        tsys=[1000., 2000.],
+    )]
+    data.obs.mjd = 50000.
+    data.bbcs_used = [2, 1]
+    data.velTab = data._dataContainter__generateVelTab()
+    data.finalLHC = np.arange(7.)
+    data.finalRHC = np.arange(7.) ** 2
+    data.saveReducedDataToFits()
+    with fits.open(next(tmp_path.glob("*.fits"))) as hdus:
+        table = hdus[1]
+        assert table.header["GRIDMATCH"] is False
+        history = str(table.header["HISTORY"])
+        assert "LHC reference grid" in history
+        assert "No spectral alignment or resampling" in history
+        assert table.header["RESTFRQ"] == 200e6
+        assert table.header["FRQ_BEG"] == 198.
+        assert table.header["FRQ_END"] == 202.
+        assert table.header["VEL_BEG"] == table.header["VEL_MAX1"]
+        assert table.header["VEL_END"] == table.header["VEL_MIN1"]
+        for column, bbc, rest, spectrum in ((1, 2, 200., data.finalLHC), (2, 1, 100., data.finalRHC)):
+            assert table.header[f"BBC{column}"] == bbc
+            assert table.header[f"FREQ{column}"] == rest * 1e6
+            assert table.header[f"FRQ_MIN{column}"] == rest - 2
+            assert table.header[f"FRQ_MAX{column}"] == rest + 2
+            np.testing.assert_allclose(
+                [table.header[f"VEL_MIN{column}"], table.header[f"VEL_MAX{column}"]],
+                np.array([-1., 1.]) * 299792.458 * 2 / rest, rtol=0, atol=1e-9,
+            )
+            np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1])
 
 
 def test_identical_grids_preserve_legacy_baseline():
@@ -197,22 +239,56 @@ def test_independent_calibration_and_mixed_units():
     np.testing.assert_array_equal(v, 2 * x + 3)
 
 
-@pytest.mark.parametrize("mismatch", ["rest", "frequency", "velocity", "shape"])
-def test_reject_incompatible_grids(mismatch):
+@pytest.mark.parametrize("coordinate,delta,matches", [
+    ("velocity", 0., True),
+    ("velocity", 1e-10, True),
+    ("frequency", 1e-10, True),
+    ("velocity", 1e-8, False),
+    ("velocity", 30., False),
+    ("frequency", 0.001, False),
+    ("rest", 1., False),
+])
+def test_combine_on_distinct_grids_without_resampling(coordinate, delta, matches):
     data = compatible_pair()
     data.bbcs_used = [2, 1]
-    data.finalLHC = np.arange(7.)
-    data.finalRHC = np.arange(7.)
-    if mismatch == "shape":
-        data.finalRHC = np.arange(6.)
-    elif mismatch == "rest":
-        data.obs.scans[0].rest[0] += 1
-    elif mismatch == "frequency":
-        data.freqTab[0] += 0.001
+    lhc = np.arange(7.)
+    rhc = np.arange(7.)[::-1].copy()
+    data.finalLHC = lhc.copy()
+    data.finalRHC = rhc.copy()
+    if coordinate == "rest":
+        data.obs.scans[0].rest[0] += delta
+    elif coordinate == "frequency":
+        data.freqTab[0] += delta
     else:
-        data.velTab[0] = data.velTab[0, ::-1]
-    with pytest.raises(ValueError, match="grid"):
-        data.getFinalPols()
+        data.velTab[0] += delta
+    assert (data.final_grid_differences() is None) is matches
+    i, v, actual_lhc, actual_rhc = data.getFinalPols()
+    np.testing.assert_array_equal(i, (lhc + rhc) / 2)
+    np.testing.assert_array_equal(v, rhc - lhc)
+    np.testing.assert_array_equal(actual_lhc, lhc)
+    np.testing.assert_array_equal(actual_rhc, rhc)
+
+
+def test_incompatible_dimensions_preserve_spectra_and_block_export(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    data = compatible_pair()
+    data.actualBBC = 1
+    data.bbcs_used = [2, None]
+    data.finalLHC = np.arange(7.)
+    data.velTab = [data.velTab[0, :-1], data.velTab[1]]
+    data.freqTab = [data.freqTab[0, :-1], data.freqTab[1]]
+    data.finalFitRes = np.arange(6.)
+    with pytest.raises(ValueError, match="dimensions differ.*FITS"):
+        data.clearStack("RHC")
+    np.testing.assert_array_equal(data.finalLHC, np.arange(7.))
+    np.testing.assert_array_equal(data.finalFitRes, np.arange(6.))
+    data.finalRHC = data.finalFitRes.copy()
+    data.bbcs_used = [2, 1]
+    data.obs.scans[0].sourcename = "synthetic"
+    data.obs.mjd = 50000.
+    with pytest.raises(ValueError, match="dimensions differ"):
+        data.saveReducedDataToFits()
+    assert not list(tmp_path.glob("*.fits"))
 
 
 def test_calibration_selects_bbc_band_and_polarization(tmp_path):

@@ -191,11 +191,25 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert window.calCoeffChanger.getValue() == 1.
         window.calCoeffChanger.setText(3.)
         window.calCoeffChanger.apply.click()
+        # Simulate a different systemic velocity for the selected RHC BBC.
+        rhc_index = window.actualBBC - 1
+        window.data.obs.scans[0].vlsr[rhc_index] += 1.
+        window.data.velTab = window.data._dataContainter__generateVelTab()
         window.polEnd.goToNextPol.click()
         assert window.finishW.isVisible()
+        assert window.finishW.gridWarning.isVisible()
+        warning = window.finishW.gridWarning.text()
+        assert "LHC BBC 3 and RHC BBC 2" in warning
+        assert "Combined products may be affected" in warning
+        assert "channel spacings" in warning
+        fig = window.finishW.fig
+        for plot in (fig.plotLHC, fig.plotI, fig.plotV):
+            np.testing.assert_array_equal(plot.xData, window.data.velTab[2])
+        np.testing.assert_array_equal(fig.plotRHC.xData, window.data.velTab[1])
         assert window.data.applied_coefficients == {"LHC": 2., "RHC": 3.}
         with fits.open(next(local_observation_environment.glob("*.fits"))) as hdus:
             assert hdus[1].header["TUNIT1"] == hdus[1].header["TUNIT2"] == "Jy"
+            assert hdus[1].header["GRIDMATCH"] is False
             assert hdus[1].header["CALCOEF1"] == 2.
             assert hdus[1].header["CALCOEF2"] == 3.
         assert not messages

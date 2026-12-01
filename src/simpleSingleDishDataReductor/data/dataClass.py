@@ -450,20 +450,30 @@ class dataContainter:
         if lhc_bbc is None or rhc_bbc is None:
             raise ValueError("Both polarizations must be reduced before combining them.")
         lhc_grid, rhc_grid = self.velTab[lhc_bbc - 1], self.velTab[rhc_bbc - 1]
-        if (lhc.shape != lhc_grid.shape or rhc.shape != rhc_grid.shape or
-                lhc.shape != rhc.shape or not lhc.size or
-                not np.isfinite(lhc).all() or not np.isfinite(rhc).all()):
-            raise ValueError("Both polarizations need finite spectra matching their BBC grids.")
-        # Allow roundoff only. The legacy table has one spectral axis for both columns.
-        scan = self.obs.scans[0]
-        if (scan.rest[lhc_bbc - 1] != scan.rest[rhc_bbc - 1] or
-                not np.allclose(lhc_grid, rhc_grid, rtol=0, atol=1e-9) or
-                not np.allclose(self.freqTab[lhc_bbc - 1], self.freqTab[rhc_bbc - 1],
-                                rtol=0, atol=1e-9)):
-            raise ValueError("Selected polarization BBCs have incompatible spectral grids.")
+        if lhc.shape != rhc.shape:
+            raise ValueError(
+                f"Polarization dimensions differ (LHC {lhc.shape}, RHC {rhc.shape}). "
+                "Channel-wise Stokes and the shared FITS table require equal dimensions."
+            )
+        if (lhc.ndim != 1 or not lhc.size or lhc.shape != lhc_grid.shape
+                or rhc.shape != rhc_grid.shape
+                or lhc.shape != self.freqTab[lhc_bbc - 1].shape
+                or rhc.shape != self.freqTab[rhc_bbc - 1].shape
+                or not np.isfinite(lhc).all() or not np.isfinite(rhc).all()):
+            raise ValueError("Both polarizations need finite spectra matching their BBC grid dimensions.")
         if ((self.applied_coefficients['LHC'] is None) !=
                 (self.applied_coefficients['RHC'] is None)):
             raise ValueError("Both polarizations must have the same calibration units (K or Jy).")
+
+    def final_grid_differences(self):
+        """Return max coordinate differences for a mismatch, or None for a match."""
+        lhc, rhc = (bbc - 1 for bbc in self.bbcs_used)
+        velocity_difference = float(np.max(np.abs(self.velTab[lhc] - self.velTab[rhc])))
+        frequency_difference = float(np.max(np.abs(self.freqTab[lhc] - self.freqTab[rhc])))
+        rest = self.obs.scans[0].rest
+        if rest[lhc] == rest[rhc] and velocity_difference <= 1e-9 and frequency_difference <= 1e-9:
+            return None
+        return velocity_difference, frequency_difference
 
     def getFinalPols(self):
         lhc, rhc = np.asarray(self.finalLHC), np.asarray(self.finalRHC)
@@ -589,6 +599,11 @@ class dataContainter:
         rest = float(fscan.rest[bbc_index])
         frequencies = self.freqTab[bbc_index]
         velocities = self.velTab[bbc_index, ::-1]
+        matches = self.final_grid_differences() is None
+        hdr['HIERARCH GRIDMATCH'] = (matches, 'LHC and RHC spectral grids match')
+        if not matches:
+            hdr.add_history('Shared spectral coordinates use the LHC reference grid.')
+            hdr.add_history('No spectral alignment or resampling was performed.')
         hdr['FREQ'] = (rest * 1e6, 'Rest frequency in Hz')
         hdr['FRQ_BEG'] = (frequencies[0], 'Frequency of first FITS row [MHz]')
         hdr['FRQ_MID'] = ((frequencies[0] + frequencies[-1]) / 2, 'Center frequency [MHz]')
