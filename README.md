@@ -68,7 +68,7 @@ ssddr observation1.tar.bz2 observation2.tar.bz2
 ssddr --nocal *.tar.bz2
 ```
 
-A single archive opens directly in the reduction view. Multiple archives open in the workspace, where you can set each archive's observing mode before selecting **Start reduction**. Archive processing starts when you enter the observation. Each archive has its own reduction and BBC selections. Selecting the same archive again keeps its existing entry.
+A single archive passed on the command line opens directly in the reduction view. Archives added from the GUI wait for **Start reduction**. Multiple archives open in the workspace, where you can set each archive's observing mode before selecting **Start reduction**. Archive processing starts when you enter the observation. Each archive has its own reduction and BBC selections. Selecting the same archive again keeps its existing entry.
 
 Use **Back to workspace** or **Ctrl+Shift+W** to switch observations. **Resume reduction** returns to the previous stage with your scan decisions, spectrum edits, pending plot selections and plot ranges. Additional archives can be added at any time.
 
@@ -77,6 +77,8 @@ Select **Review reduction** to open the saved combined spectra. Choose **Edit LH
 Use **Finish LHC** or **Finish RHC** to open the corresponding summary, then **Finish revision** to publish the revised FITS. If both polarizations were changed, confirm both summaries. The other polarization's saved result is used when it has no changes. Changing the accepted stack rebuilds that polarization's final spectrum from the new mean.
 
 The combined view shows the applied calibration, warnings and exported FITS location. The workspace marks completed reductions with warnings separately and lists each warning beside the archive.
+
+Right-click an archive for actions to start, resume, review, reset or remove it. **Reset reduction** is available for started and completed archives. It discards the retained reduction and drafts after confirmation, keeps the observing mode and calibration setting, and returns the archive to **Not started**. Published FITS and JSON files remain on disk and appear as historical exports. Select **Start reduction** to load the archive again.
 
 Suspended sessions and scan review records live in memory while the application is open. Closing the workspace discards them after confirmation if reductions are unfinished. Published files remain on disk.
 
@@ -165,7 +167,9 @@ Previously downloaded tables remain available for offline reduction. Failed down
 
 After refreshing the tables, use **Use calibrations** to explicitly replace an applied calibration coefficient in the final-spectrum editor.
 
-Manual calibration and calibration undo remain available when the application is launched with `--nocal`.
+In the workspace, **Disable automatic calibration** sets the default for unstarted archives. The checkbox starts checked with `--nocal` and unchecked otherwise. Use the **Auto calibration** checkbox in a row to override the default for that archive, or **Use workspace calibration default** to restore inheritance. New archives inherit the current default. Started reductions keep their original setting, and workspace calibration choices apply for the current run.
+
+When automatic calibration is disabled, the reducer skips table loading, coverage prompts and automatic factor application. Manual calibration, calibration undo and uncalibrated FITS export remain available.
 
 ## Application preferences
 

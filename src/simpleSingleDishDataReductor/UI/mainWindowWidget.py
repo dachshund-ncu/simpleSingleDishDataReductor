@@ -69,9 +69,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.target_filename = None
         self._default_on_off = is_on_off
         self.calibrate = calibrate
-        self._default_calibrate = calibrate
         self.data = None
-        self.workspace = Workspace(Path.cwd() if output_directory is None else Path(output_directory))
+        destination = Path.cwd() if output_directory is None else Path(output_directory)
+        self.workspace = Workspace(destination, calibrate=calibrate)
         self.active_entry = None
         self._view_states: dict[UUID, ViewState] = {}
         self._loading = False
@@ -98,7 +98,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.setVisible(True)
         self.show_workspace()
         initial = [target_filename] if target_filename is not None else []
-        self.add_archives([*initial, *target_filenames])
+        self.add_archives([*initial, *target_filenames], open_single=True)
 
     def closeEvent(self, event):
         if self._loading:
@@ -142,14 +142,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def lhcReduction(self) -> bool:
         return self.data.selection.polarization == "LHC"
 
-    def add_archives(self, paths):
+    def add_archives(self, paths, *, open_single=False):
         if self._loading or self._close_after_refresh:
             return
         was_empty = not self.workspace.entries
         added, duplicates = self.workspace.add(
-            paths, on_off=self._default_on_off, calibrate=self._default_calibrate, bbcs=self._selected_bbcs,
+            paths, on_off=self._default_on_off, bbcs=self._selected_bbcs,
         )
-        if was_empty and len(added) == 1:
+        if open_single and was_empty and len(added) == 1:
             self.enter_observation(added[0])
         elif added:
             self.show_workspace()
@@ -330,7 +330,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.active_entry is not None:
             self._suspend_observation()
         self.active_entry = self.data = self.target_filename = None
-        self.calibrate = self._default_calibrate
+        self.calibrate = self.workspace.default_calibrate
         self._scan_preview = None
         self._revision_view = False
         for view in (self.scanStacker, self.polEnd, self.finishW):
@@ -340,6 +340,23 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.startup_view.table.setFocus()
         self._update_context()
         self.statusBar().clearMessage()
+
+    def _reset_entry(self, entry):
+        if entry.session is None or self._loading or self._close_after_refresh:
+            return
+        if not self._confirm(
+                "Reset reduction",
+                f"Reset {entry.filename}? All retained reduction progress and drafts will be lost. "
+                "Published FITS and JSON files will stay on disk."):
+            return
+        if entry is self.active_entry:
+            self.show_workspace()
+        if self._calibration_session is entry.session:
+            self._calibration_session = None
+        self.startup_view.remember_position()
+        self.workspace.reset(entry)
+        self._view_states.pop(entry.id, None)
+        self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
 
     def _remove_entry(self, entry):
         if entry.session is not None and not self._confirm(
@@ -588,10 +605,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         top_layout.addWidget(self.loading_notice)
         self.layout.addWidget(self.top_bar, 0, 0)
 
-        self.startup_view = WorkspaceView()
+        self.startup_view = WorkspaceView(self.workspace)
         self.startup_view.add_requested.connect(self.__load_file_from_gui)
         self.startup_view.open_requested.connect(self.enter_observation)
         self.startup_view.remove_requested.connect(self._remove_entry)
+        self.startup_view.reset_requested.connect(self._reset_entry)
         self.layout.addWidget(self.startup_view, 1, 0)
         self.scanStacker = scanStackingWidget()
         self.scanStacker.hide()
@@ -1753,7 +1771,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot(object, str)
     def __calibration_updated(self, tables, error):
-        if self._close_after_refresh:
+        if self._close_after_refresh or self._calibration_session is None:
             return
         session = self._calibration_session
         entry = next((entry for entry in self.workspace.entries.values() if entry.session is session), None)

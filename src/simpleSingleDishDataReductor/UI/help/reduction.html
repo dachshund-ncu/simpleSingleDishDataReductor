@@ -10,8 +10,9 @@ for RHC. Finishing RHC writes the FITS product and opens the combined view.</p>
 <h2><a name="open"></a>Opening observations</h2>
 <p>Use <b>Add observation archives…</b> or pass archive paths to
 <tt>ssddr</tt>, for example <tt>ssddr first.tar.bz2 second.tar.bz2</tt>.
-One archive opens directly. For multiple archives the workspace lists
-each entry before its archive is processed. Select a row, set its observing
+One archive passed on the command line opens directly. Archives added from
+the GUI and multiple archives passed on the command line appear in the
+workspace before they are processed. Select a row, set its observing
 mode and choose <b>Start reduction</b>. The same archive path keeps its
 existing entry, including when selected through a symbolic link.</p>
 <p>Choose <b>Back to workspace</b> at any stage. <b>Resume reduction</b>
@@ -34,6 +35,12 @@ the previous destination by default, after validation.</p>
 The workspace highlights completed entries with warnings and lists the reasons.
 <b>Advanced → Observation properties</b> shows read-only metadata with
 a standard Copy shortcut and a <b>Copy selection</b> button.</p>
+<p>Right-click an archive to start, resume, review, reset or remove it.
+<b>Reset reduction</b> discards the retained session, including drafts,
+after confirmation. The archive returns to <b>Not started</b> with its
+observing mode and calibration setting intact. Published FITS and JSON
+files remain on disk and are listed as historical exports. Choose
+<b>Start reduction</b> to load the archive again.</p>
 <p>Sessions are retained in memory until you close the workspace. Closing
 asks for confirmation when reductions are unfinished. Exported files
 remain available after closing.</p>
@@ -111,8 +118,16 @@ summary warning names the epoch that supplied it.</p>
 Use <b>Use calibrations</b> to apply an available table factor,
 <b>Set cal coeff manually</b> for a manual factor, or
 <b>Cancel calibrations</b> to restore antenna temperature in K.
-Use <tt>ssddr --nocal</tt> to skip automatic table access and prompts.
-Manual calibration remains available.</p>
+</p>
+<p><b>Disable automatic calibration</b> sets the workspace default for unstarted
+archives. It starts checked with <tt>ssddr --nocal</tt> and unchecked otherwise.
+In the <b>Auto calibration</b> column, a checked box enables automatic calibration
+for that archive. Use <b>Use workspace calibration default</b> to clear an override.
+New archives inherit the current default. Started reductions keep their setting.
+These choices apply for the current run.</p>
+<p>With automatic calibration disabled, the reducer skips table access, coverage
+prompts and automatic factor application. Manual calibration and uncalibrated
+FITS export remain available.</p>
 
 <h2><a name="export"></a>FITS and JSON export</h2>
 <p><b>Finish reduction</b> in the RHC summary writes the FITS file with

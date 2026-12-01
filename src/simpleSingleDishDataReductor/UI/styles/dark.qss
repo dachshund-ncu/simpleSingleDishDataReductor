@@ -106,6 +106,8 @@ QPushButton#workspaceStatus[lifecycle="IN_PROGRESS"] { color: #9dcaff; }
 QPushButton#workspaceStatus[lifecycle="COMPLETED"] { color: #95dfae; }
 QLabel#workspaceContext { font-weight: bold; padding: 3px; }
 QPushButton#workspaceStatus[lifecycle="COMPLETED_WARNING"] { color: #ff9aab; }
+QCheckBox#workspaceCalibrationDefault { spacing: 6px; padding: 3px; border: 1px solid transparent; }
+QCheckBox#workspaceCalibrationDefault:focus { border-color: @focus@; border-radius: 4px; }
 QTableWidget#workspaceTable { selection-background-color: #492638; selection-color: #f4eff1; }
 
 QProgressBar#archiveLoadingProgress { background: #121212; border: 1px solid #484848; border-radius: 4px; min-height: 8px; max-height: 8px; }

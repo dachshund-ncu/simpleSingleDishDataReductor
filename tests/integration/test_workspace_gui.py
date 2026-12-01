@@ -699,3 +699,300 @@ def test_revise_both_polarizations_before_export(workspace_gui):
         assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == "Jy"
         assert product[1].header["CALCOEF1"] == 2.
         assert product[1].header["CALCOEF2"] == 3.
+
+
+@pytest.mark.parametrize(("disabled", "single"), [(False, False), (True, False), (True, True)])
+def test_cli_seeds_workspace_calibration_default(workspace_gui, monkeypatch, disabled, single):
+    import sys
+    from importlib import import_module
+
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.__main__ import main
+
+    gui = workspace_gui
+    windows = []
+    paths = gui.archives[:1] if single else gui.archives
+
+    def open_from_cli(*, target_filenames, calibrate, **kwargs):
+        window = gui.open(target_filenames, calibrate=calibrate)
+        windows.append(window)
+        return window
+
+    module = import_module("simpleSingleDishDataReductor.UI.mainWindowWidget")
+    monkeypatch.setattr(module, "mainWindowWidget", open_from_cli)
+    monkeypatch.setattr(QApplication, "exec", lambda *_: 0)
+    monkeypatch.setattr(sys, "argv", ["ssddr", *(["--nocal"] if disabled else []), *paths])
+    main()
+
+    [window] = windows
+    assert window.startup_view.disable_calibration.isChecked() == disabled
+    assert all(entry.calibrate == (not disabled) for entry in window.workspace.entries.values())
+    if single:
+        assert window.scanStacker.isVisible()
+        assert window.data is not None and not window.data.caltabs
+        assert gui.calls == [(paths[0], False)]
+    else:
+        assert window.startup_view.isVisible()
+        assert not gui.calls
+
+
+def test_workspace_calibration_overrides_loading_and_isolation(workspace_gui, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFileDialog
+
+    gui = workspace_gui
+    window = gui.open([], calibrate=True)
+    view = window.startup_view
+    column = view.CALIBRATION_COLUMN
+    reads, prompts = [], []
+    table = caltab.from_text("Calibration fixture", (5, 8), [
+        {"text": "9998 2\n9999 3", "name": label, "url": None, "sha256": digit * 64}
+        for label, digit in (("left", "a"), ("right", "b"))
+    ], "fixture")
+
+    def read_calibration(session):
+        reads.append(session)
+        session.replace_calibration_tables((table,))
+
+    monkeypatch.setattr(
+        "simpleSingleDishDataReductor.data.dataClass.dataContainter._dataContainter__load_caltabs_wrapper",
+        read_calibration,
+    )
+    monkeypatch.setattr(window, "display_caltab_prompt", lambda text: prompts.append(text))
+    view.disable_calibration.click()
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: (gui.archives[:1], ""))
+    window.load_file_menu_a.trigger()
+    assert window.startup_view.isVisible()
+    assert not gui.calls
+    window.add_archives(gui.archives[1:])
+    first, second, third = window.workspace.entries.values()
+    assert [entry.calibrate for entry in (first, second, third)] == [False, False, False]
+
+    view.table.setCurrentCell(1, column)
+    view.table.setFocus()
+    QTest.keyClick(view.table, Qt.Key.Key_Space)
+    assert second.calibrate and second.calibration_override is True
+    assert view.reset_calibration.isVisible()
+    view.disable_calibration.click()
+    assert all(entry.calibrate for entry in (first, second, third))
+    view.disable_calibration.click()
+    assert [entry.calibrate for entry in (first, second, third)] == [False, True, False]
+
+    view.table.setCurrentCell(2, column)
+    QTest.keyClick(view.table, Qt.Key.Key_Space)
+    assert third.calibrate
+    view.reset_calibration.click()
+    assert third.calibration_override is None and not third.calibrate
+    assert not gui.calls and not reads and not prompts
+
+    select_row(window, 0)
+    assert not window.calibrate and not window.download_caltabs_a.isEnabled()
+    accept_and_summarize(window)
+    assert window.data.applied_coefficients["LHC"] is None
+    assert window.polEnd.setManualCal.isEnabled()
+    window.polEnd.setManualCal.click()
+    window.calCoeffChanger.setText(2.)
+    window.calCoeffChanger.apply.click()
+    assert window.data.applied_coefficients["LHC"] == 2.
+    window.polEnd.cancelCalibrations.click()
+    window.polEnd.goToNextPol.click()
+    accept_and_summarize(window)
+    window.polEnd.goToNextPol.click()
+    assert first.status is Lifecycle.COMPLETED
+    assert not reads and not prompts
+    with fits.open(first.fits_path) as product:
+        assert product[1].header["CALMETH1"] == product[1].header["CALMETH2"] == "NONE"
+        assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == "K"
+
+    window.workspace_back.click()
+    select_row(window, 1)
+    assert reads == [second.session] and len(prompts) == 1
+    accept_and_summarize(window)
+    assert second.session.applied_coefficients["LHC"] == 3.
+    window.workspace_back.click()
+    view.disable_calibration.click()
+    assert [entry.calibrate for entry in (first, second, third)] == [False, True, True]
+    for row in (0, 1):
+        assert not (view.table.item(row, column).flags() & Qt.ItemFlag.ItemIsUserCheckable)
+    assert view.table.item(0, column).text() == "Off"
+    assert view.table.item(1, column).text() == "On"
+    assert gui.calls == [(gui.archives[0], False), (gui.archives[1], False)]
+    assert third.session is None
+
+    # The next workspace seeds its default again, even with the same preference file.
+    view.disable_calibration.click()
+    reopened = gui.open([], calibrate=True)
+    assert not reopened.startup_view.disable_calibration.isChecked()
+
+
+def choose_entry_menu_action(window, row, name, monkeypatch):
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtWidgets import QApplication, QMenu
+
+    table = window.startup_view.table
+    position = table.visualRect(table.model().index(row, 0)).center()
+    offered = {}
+
+    def choose(menu, _position):
+        actions = {action.text().replace("&", ""): action for action in menu.actions() if not action.isSeparator()}
+        offered.update({label: action.isEnabled() for label, action in actions.items()})
+        selected = actions.get(name)
+        return selected if selected is not None and selected.isEnabled() else None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(QMenu, "exec", choose)
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, position, table.viewport().mapToGlobal(position))
+        QApplication.sendEvent(table.viewport(), event)
+    assert offered
+    return offered
+
+
+def test_context_menu_reset_in_progress_and_cancel(workspace_gui, monkeypatch):
+    from PyQt6.QtCore import Qt
+
+    gui = workspace_gui
+    window = gui.open()
+    first, second, third = window.workspace.entries.values()
+    view = window.startup_view
+    assert choose_entry_menu_action(window, 0, "Start reduction", monkeypatch) == {
+        "Start reduction": True, "Reset reduction": False, "Remove from workspace": True,
+    }
+    accept_and_summarize(window)
+    first_session = window.data
+    window.workspace_back.click()
+    view.table.setCurrentCell(1, 0)
+    view.mode.setCurrentIndex(1)
+    assert choose_entry_menu_action(window, 1, "Start reduction", monkeypatch)["Start reduction"]
+    accept_and_summarize(window)
+    session = window.data
+    saved_stack = session.stack[0].copy()
+    window.save_scans_to_json_a.trigger()
+    [json_path] = window.workspace.output_directory.glob("*.json")
+    original_json = json_path.read_bytes()
+    window.workspace_back.click()
+    view.disable_calibration.click()
+    confirmations = []
+
+    def decline(title, message):
+        confirmations.append((title, message))
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_confirm", decline)
+        assert choose_entry_menu_action(window, 1, "Reset reduction", monkeypatch) == {
+            "Resume reduction": True, "Reset reduction": True, "Remove from workspace": True,
+        }
+        assert len(confirmations) == 1
+        assert "All retained reduction progress and drafts will be lost" in confirmations[0][1]
+        assert second.session is session and second.stage is Stage.SUMMARY
+        np.testing.assert_array_equal(second.session.stack[0], saved_stack)
+
+    second.export_error = "Old error"
+    second.calibration_warnings["LHC"] = "Old calibration warning"
+    second.grid_warning = "Old grid warning"
+    preference_path = Path(window.preferences.settings.fileName())
+    preference_bytes = preference_path.read_bytes() if preference_path.exists() else None
+    assert choose_entry_menu_action(window, 1, "Reset reduction", monkeypatch)["Reset reduction"]
+    assert second.session is None and second.status is Lifecycle.NOT_STARTED
+    assert not second.calibrate and second.calibration_override is False
+    assert second.on_off
+    assert not second.export_error and not second.calibration_warnings and not second.grid_warning
+    assert second.id not in window._view_states
+    assert view.mode.isEnabled()
+    assert view.table.item(1, view.CALIBRATION_COLUMN).flags() & Qt.ItemFlag.ItemIsUserCheckable
+    assert view.table.cellWidget(1, 1).property("lifecycle") == "NOT_STARTED"
+    assert second.historical_exports == {json_path}
+    assert f"Historical export: {json_path}" in view.detail.text()
+    assert json_path.read_bytes() == original_json and window.workspace.product_owner(json_path) == second.id
+    assert first.session is first_session and first.stage is Stage.SUMMARY
+    assert len(gui.calls) == 2
+    assert (preference_path.read_bytes() if preference_path.exists() else None) == preference_bytes
+
+    assert not choose_entry_menu_action(window, 1, "Start reduction", monkeypatch)["Reset reduction"]
+    assert window.data is not session and window.data.scansInStack == []
+    assert window.data.scans_proceed == ["NOT_PROCEEDED"] * 3
+    assert window.data.fitOrder == 10 and not window.data.polarization_reviews
+    assert second.historical_exports == {json_path}
+    assert len(gui.calls) == 3 and gui.calls[-1] == (str(second.archive), True)
+    window.workspace_back.click()
+    choose_entry_menu_action(window, 2, "Remove from workspace", monkeypatch)
+    assert third.id not in window.workspace.entries
+
+
+@pytest.mark.parametrize("with_revision", [False, True])
+def test_reset_completed_reduction_preserves_fits(workspace_gui, monkeypatch, with_revision):
+    from PyQt6.QtWidgets import QMessageBox
+
+    gui = workspace_gui
+    window = gui.open()
+    first, second, _ = window.workspace.entries.values()
+    select_row(window, 0)
+    finish_observation(window, manual=True)
+    data = window.data
+    original_fits = first.fits_path
+    original_bytes = original_fits.read_bytes()
+    if with_revision:
+        window.finishW.show_lhc.click()
+        window.scanStacker.addToStack.click()
+        assert first.status is Lifecycle.IN_PROGRESS and data.revised_polarizations == {"LHC"}
+    else:
+        assert first.status is Lifecycle.COMPLETED
+    window.workspace_back.click()
+    open_label = "Resume reduction" if with_revision else "Review reduction"
+    assert choose_entry_menu_action(window, 0, "Reset reduction", monkeypatch)[open_label]
+    assert first.session is None and first.status is Lifecycle.NOT_STARTED
+    assert first.fits_path is None and first.fits_destination is None
+    assert first.historical_exports == {original_fits}
+    assert original_fits.read_bytes() == original_bytes
+    assert window.workspace.product_owner(original_fits) == first.id
+    assert second.session is None and len(gui.calls) == 1
+
+    def replace_owned(dialog):
+        assert dialog.windowTitle() == "FITS destination exists"
+        next(button for button in dialog.buttons() if button.text() == "Replace existing file").click()
+
+    monkeypatch.setattr(QMessageBox, "exec", replace_owned)
+    choose_entry_menu_action(window, 0, "Start reduction", monkeypatch)
+    assert window.data is not data and not window.data.revised_polarizations and not window.data.polarization_reviews
+    assert original_fits.read_bytes() == original_bytes
+    finish_observation(window)
+    assert first.status is Lifecycle.COMPLETED and first.fits_path == original_fits
+    assert first.historical_exports == set()
+    with fits.open(original_fits) as output:
+        assert output[1].header["TUNIT1"] == "K"
+
+
+def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
+    gui = workspace_gui
+    window = gui.open(calibrate=True)
+    first, *_ = window.workspace.entries.values()
+    select_row(window, 0)
+    discarded = window.data
+    started, release = Event(), Event()
+
+    def refresh():
+        started.set()
+        assert release.wait(5)
+        return (object(),)
+
+    discarded.calibration_cache = SimpleNamespace(refresh=refresh)
+    try:
+        window.download_caltabs()
+        assert started.wait(3)
+        window.workspace_back.click()
+        choose_entry_menu_action(window, 0, "Reset reduction", monkeypatch)
+        assert first.session is None and window._calibration_session is None
+        choose_entry_menu_action(window, 0, "Start reduction", monkeypatch)
+        replacement = first.session
+        assert replacement is not discarded
+        release.set()
+    finally:
+        release.set()
+        deadline = monotonic() + 5
+        while window._calibration_worker is not None and monotonic() < deadline:
+            gui.app.processEvents()
+        assert window._calibration_worker is None
+
+    assert first.session is replacement and not replacement.caltabs and not discarded.caltabs

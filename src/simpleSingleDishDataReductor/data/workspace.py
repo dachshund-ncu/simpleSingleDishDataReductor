@@ -30,6 +30,7 @@ class ObservationEntry:
     on_off: bool
     calibrate: bool
     default_bbcs: tuple[int, int]
+    calibration_override: bool | None = field(default=None, init=False)
     id: UUID = field(default_factory=uuid4, init=False)
     session: "dataContainter | None" = field(default=None, init=False)
     stage: Stage = Stage.SCANS
@@ -37,6 +38,7 @@ class ObservationEntry:
     export_error: str | None = None
     fits_destination: Path | None = None
     fits_path: Path | None = field(default=None, init=False)
+    historical_exports: set[Path] = field(default_factory=set, init=False)
     calibration_warnings: dict[str, str] = field(default_factory=dict, init=False)
     grid_warning: str | None = field(default=None, init=False)
 
@@ -86,12 +88,15 @@ class ObservationEntry:
         self.session = candidate
         self.on_off = mode
         self.calibrate = automatic
+        self._clear_reduction_state()
+        return True
+
+    def _clear_reduction_state(self) -> None:
         self.stage = Stage.SCANS
         self.load_error = self.export_error = None
         self.fits_path = self.fits_destination = None
         self.calibration_warnings.clear()
         self.grid_warning = None
-        return True
 
     def publish_fits(self, destination: Path, *, overwrite: bool) -> Path:
         """Finalize RHC and publish as one operation, keeping it editable on failure."""
@@ -112,16 +117,29 @@ class ObservationEntry:
 
 
 class Workspace:
-    def __init__(self, output_directory: Path):
+    def __init__(self, output_directory: Path, *, calibrate: bool = True):
         self.output_directory = output_directory.absolute()
+        self.default_calibrate = calibrate
         self.entries: dict[UUID, ObservationEntry] = {}
         self._archives: dict[Path, UUID] = {}
         self._products: dict[Path, UUID] = {}
 
+    def set_default_calibration(self, calibrate: bool) -> None:
+        self.default_calibrate = calibrate
+        for entry in self.entries.values():
+            if entry.session is None and entry.calibration_override is None:
+                entry.calibrate = calibrate
+
+    def set_archive_calibration(self, entry: ObservationEntry, override: bool | None) -> None:
+        if entry.session is None:
+            entry.calibration_override = override
+            entry.calibrate = self.default_calibrate if override is None else override
+
     def add(
-        self, paths: Iterable[str | Path], *, on_off: bool, calibrate: bool, bbcs: tuple[int, int],
+        self, paths: Iterable[str | Path], *, on_off: bool, bbcs: tuple[int, int], calibrate: bool | None = None,
     ) -> tuple[list[ObservationEntry], list[Path]]:
         added, duplicates = [], []
+        automatic = self.default_calibrate if calibrate is None else calibrate
         for filename in paths:
             original = Path(filename)
             try:
@@ -132,11 +150,26 @@ class Workspace:
             if archive in self._archives:
                 duplicates.append(original)
                 continue
-            entry = ObservationEntry(archive, original.name, on_off, calibrate, bbcs)
+            entry = ObservationEntry(archive, original.name, on_off, automatic, bbcs)
+            if calibrate is not None and calibrate != self.default_calibrate:
+                entry.calibration_override = calibrate
             self.entries[entry.id] = entry
             self._archives[archive] = entry.id
             added.append(entry)
         return added, duplicates
+
+    def reset(self, entry: ObservationEntry) -> bool:
+        """Discard the retained reduction while keeping its archive and output ownership."""
+        if self.entries.get(entry.id) is not entry or entry.session is None:
+            return False
+        entry.historical_exports.update(path for path, owner in self._products.items() if owner == entry.id)
+        if entry.fits_path is not None:
+            entry.historical_exports.add(entry.fits_path)
+        if entry.calibration_override is None and entry.calibrate != self.default_calibrate:
+            entry.calibration_override = entry.calibrate
+        entry.session = None
+        entry._clear_reduction_state()
+        return True
 
     def remove(self, entry: ObservationEntry) -> None:
         del self.entries[entry.id]
@@ -146,4 +179,7 @@ class Workspace:
         return self._products.get(destination.resolve())
 
     def record_product(self, entry: ObservationEntry, destination: Path) -> None:
-        self._products[destination.resolve()] = entry.id
+        canonical = destination.resolve()
+        self._products[canonical] = entry.id
+        entry.historical_exports.discard(canonical)
+        entry.historical_exports.discard(destination.absolute())

@@ -15,18 +15,28 @@ STATUS_ICONS = {
 STATUS_TEXT = {status.name: status.value for status in Lifecycle}
 STATUS_TEXT["COMPLETED_WARNING"] = "Completed with warning"
 
+OPEN_LABELS = {
+    Lifecycle.NOT_STARTED: "&Start reduction",
+    Lifecycle.IN_PROGRESS: "&Resume reduction",
+    Lifecycle.COMPLETED: "Re&view reduction",
+}
+
 
 def status_role(entry):
     return "COMPLETED_WARNING" if entry.completion_warnings else entry.status.name
 
 
 class WorkspaceView(QtWidgets.QWidget):
+    CALIBRATION_COLUMN = 5
+
     open_requested = QtCore.pyqtSignal(object)
     remove_requested = QtCore.pyqtSignal(object)
+    reset_requested = QtCore.pyqtSignal(object)
     add_requested = QtCore.pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, workspace):
         super().__init__()
+        self.workspace = workspace
         self.entries = []
         self._selection = None
         self._scroll_position = 0
@@ -44,11 +54,27 @@ class WorkspaceView(QtWidgets.QWidget):
         header.addWidget(add)
         layout.addLayout(header)
 
+        self.disable_calibration = QtWidgets.QCheckBox("Disable automatic calibration")
+        self.disable_calibration.setObjectName("workspaceCalibrationDefault")
+        self.disable_calibration.setChecked(not workspace.default_calibrate)
+        self.disable_calibration.setToolTip("Default for unstarted archives. Archive overrides take precedence.")
+        self.disable_calibration.toggled.connect(self._change_default_calibration)
+        calibration_controls = QtWidgets.QHBoxLayout()
+        calibration_controls.addWidget(self.disable_calibration)
+        self.reset_calibration = QtWidgets.QPushButton("Use workspace calibration default")
+        self.reset_calibration.setToolTip("Clear the selected archive's calibration override.")
+        self.reset_calibration.clicked.connect(self._reset_archive_calibration)
+        self.reset_calibration.hide()
+        calibration_controls.addWidget(self.reset_calibration)
+        calibration_controls.addStretch()
+        layout.addLayout(calibration_controls)
         self.summary = QtWidgets.QLabel()
         layout.addWidget(self.summary)
-        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table = QtWidgets.QTableWidget(0, 6)
         self.table.setObjectName("workspaceTable")
-        self.table.setHorizontalHeaderLabels(["Archive", "Status", "Mode", "Source", "Stage / FITS / Warning"])
+        self.table.setHorizontalHeaderLabels(
+            ["Archive", "Status", "Mode", "Source", "Stage / FITS / Warning", "Auto calibration"]
+        )
         self.table.verticalHeader().hide()
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(True)
@@ -57,13 +83,16 @@ class WorkspaceView(QtWidgets.QWidget):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2):
+        for column in (1, 2, self.CALIBRATION_COLUMN):
             header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.resizeSection(3, 150)
         header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.Stretch)
         header.sectionResized.connect(self.table.resizeRowsToContents)
         self.table.itemSelectionChanged.connect(self._selection_changed)
-        self.table.cellActivated.connect(lambda *_: self._open_selected())
+        self.table.cellActivated.connect(self._activate_cell)
+        self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_entry_menu)
+        self.table.itemChanged.connect(self._change_archive_calibration)
         layout.addWidget(self.table)
 
         self.detail = QtWidgets.QLabel()
@@ -126,6 +155,8 @@ class WorkspaceView(QtWidgets.QWidget):
             stage = " · ".join(warnings)
         elif entry.status is Lifecycle.COMPLETED:
             stage = f"FITS saved · {entry.fits_path.name}"
+        elif entry.status is Lifecycle.NOT_STARTED and entry.historical_exports:
+            stage = "Historical exports"
         texts = (entry.filename, "",
                  "On-off" if entry.on_off else "Frequency-switch", entry.source, stage)
         for column, value in enumerate(texts):
@@ -145,6 +176,49 @@ class WorkspaceView(QtWidgets.QWidget):
         set_style_property(status, "lifecycle", role)
         bind_icon(status, STATUS_ICONS[entry.status])
         self.table.setCellWidget(row, 1, status)
+        self._set_calibration_cell(row, entry)
+
+    def _set_calibration_cell(self, row, entry):
+        flags = QtCore.Qt.ItemFlag
+        state = "On" if entry.calibrate else "Off"
+        with QtCore.QSignalBlocker(self.table):
+            item = self.table.item(row, self.CALIBRATION_COLUMN)
+            if item is None:
+                item = QtWidgets.QTableWidgetItem()
+                self.table.setItem(row, self.CALIBRATION_COLUMN, item)
+            item.setText(state)
+            item.setFlags(flags.ItemIsEnabled | flags.ItemIsSelectable)
+            if entry.session is None:
+                item.setFlags(item.flags() | flags.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.CheckState.Checked if entry.calibrate else QtCore.Qt.CheckState.Unchecked)
+                setting = "Workspace default" if entry.calibration_override is None else "Archive override"
+            else:
+                item.setData(QtCore.Qt.ItemDataRole.CheckStateRole, None)
+                setting = "Set when the reduction started"
+            item.setToolTip(f"Automatic calibration {state.lower()} · {setting}")
+
+    def _change_default_calibration(self, disabled):
+        self.workspace.set_default_calibration(not disabled)
+        for row, entry in enumerate(self.entries):
+            self._set_calibration_cell(row, entry)
+        self._selection_changed()
+
+    def _change_archive_calibration(self, item):
+        if item.column() != self.CALIBRATION_COLUMN:
+            return
+        entry = self.entries[item.row()]
+        if entry.session is not None:
+            return
+        enabled = item.checkState() == QtCore.Qt.CheckState.Checked
+        self.workspace.set_archive_calibration(entry, enabled)
+        self._set_calibration_cell(item.row(), entry)
+        self._selection_changed()
+
+    def _reset_archive_calibration(self):
+        if entry := self._selected():
+            self.workspace.set_archive_calibration(entry, None)
+            self._set_calibration_cell(self.table.currentRow(), entry)
+            self._selection_changed()
 
     def _selected(self):
         row = self.table.currentRow()
@@ -155,24 +229,24 @@ class WorkspaceView(QtWidgets.QWidget):
         self._selection = entry.id if entry else None
         self.open.setEnabled(entry is not None)
         self.remove.setEnabled(entry is not None)
-        self.mode.setEnabled(entry is not None and entry.session is None)
+        uninitialized = entry is not None and entry.session is None
+        self.mode.setEnabled(uninitialized)
+        self.reset_calibration.setVisible(uninitialized and entry.calibration_override is not None)
         if entry is None:
             self.open.setText("Start reduction")
             self.detail.setText("Add observation archives to begin.")
             return
         with QtCore.QSignalBlocker(self.mode):
             self.mode.setCurrentIndex(int(entry.on_off))
-        action = {
-            Lifecycle.NOT_STARTED: "&Start reduction",
-            Lifecycle.IN_PROGRESS: "&Resume reduction",
-            Lifecycle.COMPLETED: "Re&view reduction",
-        }[entry.status]
-        self.open.setText("Re&try loading" if entry.load_error and entry.session is None else action)
+        label = "Re&try loading" if entry.load_error and entry.session is None else OPEN_LABELS[entry.status]
+        self.open.setText(label)
         bind_icon(self.open, STATUS_ICONS[entry.status])
         detail = str(entry.archive)
         if entry.fits_path is not None:
             label = "Last published FITS" if entry.status is Lifecycle.IN_PROGRESS else "FITS saved to"
             detail += f"\n{label} {entry.fits_path}"
+        if entry.historical_exports:
+            detail += "".join(f"\nHistorical export: {path}" for path in sorted(entry.historical_exports))
         if entry.completion_warnings:
             detail += "\n" + "\n".join(entry.completion_warnings)
         if error := entry.load_error or entry.export_error:
@@ -184,6 +258,35 @@ class WorkspaceView(QtWidgets.QWidget):
         if entry is not None and entry.session is None:
             entry.on_off = bool(index)
             self._set_row(self.table.currentRow(), entry)
+
+    def _show_entry_menu(self, position):
+        index = self.table.indexAt(position)
+        if not index.isValid():
+            return
+        entry = self.entries[index.row()]
+        self.table.setCurrentCell(index.row(), index.column())
+        menu = QtWidgets.QMenu(self.table)
+        open_action = menu.addAction(OPEN_LABELS[entry.status])
+        bind_icon(open_action, STATUS_ICONS[entry.status])
+        menu.addSeparator()
+        reset = menu.addAction("Reset reduction")
+        reset.setEnabled(entry.session is not None)
+        bind_icon(reset, "rotate-left-solid")
+        remove = menu.addAction("Remove from workspace")
+        bind_icon(remove, "trash-can-solid")
+
+        action = menu.exec(self.table.viewport().mapToGlobal(position))
+        menu.deleteLater()
+        if action is open_action:
+            self.open_requested.emit(entry)
+        elif action is reset and reset.isEnabled():
+            self.reset_requested.emit(entry)
+        elif action is remove:
+            self.remove_requested.emit(entry)
+
+    def _activate_cell(self, _row, column):
+        if column != self.CALIBRATION_COLUMN:
+            self._open_selected()
 
     def _open_selected(self):
         if entry := self._selected():
