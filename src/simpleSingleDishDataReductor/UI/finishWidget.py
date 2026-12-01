@@ -8,7 +8,9 @@ from .ui_elements.customButton import custom_button
 from .moreEfficentFigureTemplate import templateFigurePG
 from .ui_elements.customLeftBarWidget import cWidget
 from .ui_elements.custom_widget import CustomWidgetSemiTransparent
-from .icons import *
+from .icons import (
+    flag_icon,
+)
 
 class finishWidgetP(QtWidgets.QWidget):
     def __init__(self):

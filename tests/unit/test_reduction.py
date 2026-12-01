@@ -513,3 +513,103 @@ def test_calibration_keeps_last_row_for_each_duplicate_epoch(tmp_path):
     assert table.findCoeffs(50001.) == (4., 6.)
     assert table.findCoeffs(50002.) == (7., 6.5)
     assert table.findCoeffs(50003.) == (10., 7.)
+
+
+def test_session_selects_one_converter_per_polarization():
+    data = reduction()
+    data.fitChebyForScan = lambda *_: (None, None, np.ones(7))
+    data.addToStack(0)
+
+    data.select_bbc("RHC", 1)
+    assert data.actualBBC == 2
+    assert data.scansInStack == [0]
+    with pytest.raises(ValueError, match="outside the observation"):
+        data.select_bbc("LHC", 3)
+    assert data.scansInStack == [0]
+    assert data.selection.bbcs == (2, 1)
+
+    data.select_polarization("RHC")
+    assert data.actualBBC == 1
+    assert data.scansInStack == []
+    data.select_polarization("LHC")
+    assert data.actualBBC == 2
+
+
+def test_failed_fits_export_retains_editable_rhc(monkeypatch):
+    data = reduction()
+    data.freqTab = data.velTab.copy()
+    data.obs.scans = [SimpleNamespace(rest=[6668., 6668.])]
+    data.finalLHC = np.ones(7)
+    data.finalRHC = []
+    data.bbcs_used = [1, None]
+    data.scansInStack = [0]
+    data._working_pol = "RHC"
+    edited = np.arange(7.)
+    data.finalFitRes = edited
+
+    from simpleSingleDishDataReductor.data import dataClass
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(dataClass, "write_fits", fail)
+    with pytest.raises(OSError, match="disk full"):
+        data.clearStack("RHC", export=True)
+    np.testing.assert_array_equal(data.finalFitRes, edited)
+    assert data.scansInStack == [0]
+    assert data.bbcs_used == [1, None]
+    assert data.finalRHC == []
+
+
+def test_failed_json_write_preserves_existing_file(tmp_path):
+    from simpleSingleDishDataReductor.data.exports import write_json
+
+    destination = tmp_path / "existing.json"
+    destination.write_text("[1]\n")
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        write_json(str(destination), [2, object()])
+    assert destination.read_text() == "[1]\n"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_numerical_core_and_cli_help_import_without_qt():
+    import os
+    import subprocess
+    import sys
+
+    env = os.environ.copy()
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import socket
+sys.modules['PyQt6'] = None
+sys.modules['pyqtgraph'] = None
+sys.modules['ncu_salsa_rt4'] = None
+
+def offline(*args, **kwargs):
+    raise AssertionError('Network access attempted')
+socket.getaddrinfo = offline
+socket.socket.connect = offline
+
+from simpleSingleDishDataReductor.data.dataClass import dataContainter
+from simpleSingleDishDataReductor.__main__ import main
+main()
+""", "--help"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert "--nocal" in result.stdout
+    assert "--onoff" in result.stdout
+
+
+def test_observation_adapter_rejects_bad_pair_shape():
+    from simpleSingleDishDataReductor.data.observation import validate_observation
+
+    scan = SimpleNamespace(NNch=8, rest=[6668.] * 4, bw=[8.] * 4, vlsr=[0.] * 4)
+    pair = SimpleNamespace(pols=np.zeros((4, 8)))
+    observation = SimpleNamespace(scans=[scan, scan], mergedScans=[pair])
+    validate_observation(observation, 4, on_off=False)
+    pair.pols = np.zeros((4, 7))
+    with pytest.raises(ValueError, match="Merged scan 1"):
+        validate_observation(observation, 4, on_off=False)

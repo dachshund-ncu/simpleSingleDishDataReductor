@@ -11,7 +11,20 @@ import pyqtgraph as pg
 from .ui_elements.customLeftBarWidget import cWidget
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_widget import CustomWidgetSemiTransparent
-from .icons import *
+from .icons import (
+    ban_icon,
+    chart_line_icon,
+    confirmation_icon,
+    eraser_icon,
+    gears_icon,
+    house_icon,
+    magn_glass_icon,
+    minus_solid_icon,
+    paper_plane,
+    rotate_icon,
+    weight_red,
+    weight_white,
+)
 
 class polEndWidget(custom_widget):
     def __init__(self):
@@ -168,7 +181,6 @@ class polEndWidget(custom_widget):
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(True)
         self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
-        print("-----> Polynomial fit mode is ACTIVE!")
     @QtCore.pyqtSlot()
     def setRemoveChansMode(self):
         self.polyFitMode = False
@@ -181,7 +193,6 @@ class polEndWidget(custom_widget):
         self.performRemoval.setVisible(True)
         self.performFit.setVisible(False)
         self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
-        print("-----> Channel removal mode is ACTIVE!")
     @QtCore.pyqtSlot()
     def setZoomMode(self):
         self.polyFitMode = False
@@ -194,7 +205,6 @@ class polEndWidget(custom_widget):
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(False)
         self.newPolEndFig.pSpec.setMouseEnabled(x=True, y=True)
-        print("-----> Zoom mode is ACTIVE!")
     @QtCore.pyqtSlot()
     def setDefaultRange(self):
         """
@@ -206,13 +216,7 @@ class polEndWidget(custom_widget):
     def __onClick(self, event):
         green = (0,150,0)
         red = (255, 127, 80)
-        try:
-            mp = self.newPolEndFig.pSpec.vb.mapSceneToView(event.scenePos())
-            x = mp.x()
-        except:
-            return
-        if x is None:
-            return
+        x = self.newPolEndFig.pSpec.vb.mapSceneToView(event.scenePos()).x()
         if self.polyFitMode:
             if self.fitDone:
                 self.fitBoundChannels = []

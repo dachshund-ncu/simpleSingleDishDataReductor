@@ -3,8 +3,6 @@ import pyqtgraph as pg
 from PyQt6 import QtGui
 from PyQt6 import QtCore
 import numpy as np
-import warnings
-warnings.filterwarnings("ignore", category=RuntimeWarning, message="All-NaN slice encountered")
 
 pg.setConfigOptions(antialias=True)
 
@@ -21,7 +19,6 @@ class newScanStackingFigure(templateFigurePG):
 
     def mouseClicked(self, event):
         mp = self.pTop.vb.mapSceneToView(event.scenePos())
-        print(f"Clicked: {mp.x()}")
 
     def __setUpNewFigure(self):
         # self.newScanFigure()
@@ -95,8 +92,8 @@ class newScanStackingFigure(templateFigurePG):
     def clearVlines(self):
         [self.pTop.removeItem(i) for i in self.vlineTabTop]
         [self.pZoom.removeItem(i) for i in self.vlineTabZoom]
-        vlineTabTop = []
-        vlineTabZoom = []
+        self.vlineTabTop.clear()
+        self.vlineTabZoom.clear()
 
     def __autoscaleZoomedPlotY(self):
         '''
@@ -104,6 +101,8 @@ class newScanStackingFigure(templateFigurePG):
         the zoomedYScanPlot, because we want it zoomed ;)
         '''
         x, y = self.fitChebyPlot.getData()
+        if y is None or not y.size:
+            return
         max = y.max()
         min = y.min()
         diff = max - min
@@ -122,17 +121,20 @@ class newScanStackingFigure(templateFigurePG):
         y = []
         for key in self.fullYScanPlots.keys():
             tmp_x, tmp_y = self.fullYScanPlots[key].getData()
-            x.extend(tmp_x)
-            y.extend(tmp_y)
+            if tmp_x is not None and tmp_y is not None:
+                x.extend(tmp_x)
+                y.extend(tmp_y)
         x = np.asarray(x)
         y = np.asarray(y)
-        # replace nans with 9
+        # Use zero for gaps when estimating the legacy plot range.
         x[np.isnan(x)] = 0.0
         y[np.isnan(y)] = 0.0
         return x, y
 
     def autoscale(self):
-        x, y = self.gather_data_from_plot_d()
+        _, y = self.gather_data_from_plot_d()
+        if not y.size:
+            return
         diff = abs(y.max() - y.min())
         maxRange = y.max() + 0.05 * diff
         minRange = y.min() - 0.05 * diff

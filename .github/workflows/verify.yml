@@ -1,0 +1,44 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv python install "${{ matrix.python }}"
+      - run: uv lock --check
+      - run: uv sync --locked --python "${{ matrix.python }}"
+      - run: uv run --locked --no-sync --python "${{ matrix.python }}" pytest -q tests/unit
+      - run: uvx ruff@0.15.10 check src tests
+      - run: uv build --python "${{ matrix.python }}"
+      - name: Check installed wheel
+        shell: bash
+        run: |
+          smoke="$(mktemp -d)"
+          uv venv --python "${{ matrix.python }}" "$smoke/venv"
+          uv pip install --offline --no-deps --python "$smoke/venv/bin/python" dist/*.whl
+          cd "$smoke"
+          env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/ssddr --help
+          env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/python -m simpleSingleDishDataReductor --help
+          venv/bin/python - <<'PY'
+          from importlib.metadata import distribution
+          from importlib.resources import files
+
+          package = files("simpleSingleDishDataReductor")
+          assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
+          assert len(list(package.joinpath("UI", "icons").glob("*.svg"))) == 23
+          assert any(
+              entry.name == "ssddr" and entry.group == "gui_scripts"
+              for entry in distribution("simpleSingleDishDataReductor").entry_points
+          )
+          PY

@@ -1,62 +1,61 @@
-'''
-Class, that holds the whole data
-'''
+"""Qt-independent observation reduction session and compatibility API."""
 
-import tarfile
-from .caltabClass import caltab
-from .numerics import channel_mask, interpolate_channels, polynomial_baseline
-import os
-import numpy as np
 import configparser
-from astropy.io import fits
+from dataclasses import replace
+import logging
+import os
+from pathlib import Path
+
+import numpy as np
 import platformdirs
+
+from .caltabClass import caltab
+from .exports import observation_stem, pad_coordinate, write_fits, write_json
+from .numerics import channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels, polynomial_baseline
+from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
+from .session import Polarization, ReductionSelection
+
+logger = logging.getLogger(__name__)
+
 
 class dataContainter:
     def __init__(self,
-                 software_path: str,
+                 software_path: str | None,
                  target_filename: str | None = None,
                  onOff: bool = False,
                  load_calibration: bool = True):
         self.isOnOff = onOff
-        '''
-        CHECK CONFIGURATION FILES
-        '''
         self.caltabs = []
-        self.DE_CAT = software_path
+        self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
         self.configDir = platformdirs.user_config_dir('ssddr')
-        self.caltabsLoaded = False
         if load_calibration:
             self.__load_caltabs_wrapper()
 
-        '''
-        Initializes dataContainer class
-        '''
         self.bbcs_used = [None, None]
         self.applied_coefficients = dict(LHC=None, RHC=None)
         self._working_pol = None
         self.noOfBBC = 4
-        self.actualBBC = 1
+        self._selection = ReductionSelection()
         self.fitOrder = 10
-        self.tmpDirName = '.tmpSimpleDataReductor'
         self.fitBoundsChannels = [ 
             [10, 824],
             [1224, 2872],
             [3272, 4086]
         ]
         if target_filename is not None:
-            from ncu_salsa_rt4 import ScanSet
-
-            self.obs = ScanSet(target_filename, self.isOnOff, debug=True)
-            self.zTab = self.__getZData()
-            self.tsysTab = self.__getTsysData()
-            self.totalFluxTab = self.__getTotalFluxData()
-            self.timeTab = self.__getTimeData()
-            self.mergedTimeTab = self.__getMergedTimeData()
+            self.obs = load_observation(target_filename, self.isOnOff)
+            validate_observation(self.obs, self.noOfBBC, self.isOnOff)
+            diagnostic = diagnostics(self.obs, self.noOfBBC)
+            self.zTab = diagnostic.zenith_deg
+            self.tsysTab = diagnostic.system_temperature_k
+            self.totalFluxTab = diagnostic.total_amplitude
+            self.startEpoch = diagnostic.start_mjd
+            self.timeTab = diagnostic.scan_hours
+            self.mergedTimeTab = diagnostic.pair_hours
             self.velTab = self.__generateVelTab()
             self.scans_proceed = self.__makeScansProceedTable()
 
         
-        # -- FINAL SPECTRUM --
         self.finalFitBoundChannels = [
             [10,900],
             [1100, 2038]
@@ -68,53 +67,37 @@ class dataContainter:
         self._final_unscaled = np.empty(0)
         self.finalRHC = []
         self.finalLHC = []
-        # --------------------
-        # --- calibration ---
         self.calCoeffLHC = None
         self.calCoeffRHC = None
 
-    def download_caltabs(self):
-        '''
-        Downloads caltabs from the server
-        '''
-        self.caltabs_backup = self.caltabs
-        self.caltabs = []
-        if self.__tryToLoadCaltabs():
+    @property
+    def caltabsLoaded(self) -> bool:
+        return bool(self.caltabs)
+
+    def download_caltabs(self) -> bool:
+        previous = self.caltabs
+        try:
+            self.caltabs = self.__download_tables()
             directory = os.path.join(self.configDir, 'caltabs')
             os.makedirs(directory, exist_ok=True)
             self.__copy_caltabs_to_config(directory)
-            return True
-        else:
-            self.caltabs = self.caltabs_backup
-            self.caltabsLoaded = bool(self.caltabs)
+        except (OSError, ValueError, KeyError, configparser.Error):
+            self.caltabs = previous
+            logger.exception("Could not update calibration tables")
             return False
-        
+        return True
+
     def __load_caltabs_wrapper(self):
-        '''
-        Loads the caltab files upon startup
-        '''
-        self.caltabs = []
-        caldir = os.path.join(self.configDir, 'caltabs')
-        if not os.path.exists(caldir):
-            os.makedirs(caldir, exist_ok=True)
-        print(f"-----> Searching for caltabs in {os.path.join(self.configDir, 'caltabs')}...")
-        self.__read_caltabs_from_config(os.path.join(self.configDir, 'caltabs'))
-        if len(self.caltabs) == 0:
-            self.caltabsLoaded = False
-            print(f"-----> No caltabs found. I suggest to try download them.")
-            print(f"--------> Just go to advanced -> download caltabs")
-        else:
-            self.caltabsLoaded = True
-        print("-----------------------------------------")
+        directory = os.path.join(self.configDir, 'caltabs')
+        self.__read_caltabs_from_config(directory)
 
     def __read_caltabs_from_config(self, directory: str):
         '''
         Simply reads the caltab from config files
         '''
         dirs = []
-        for root, dir, file in os.walk(directory):
-            for dir_single in dir:
-                dirs.append(os.path.join(directory, dir_single))
+        for root, subdirectories, _ in os.walk(directory):
+            dirs.extend(os.path.join(root, name) for name in subdirectories)
         
         for directory_single in dirs:
             try:
@@ -124,7 +107,7 @@ class dataContainter:
                     np.loadtxt(os.path.join(directory_single, 'freq_ranges')),
                 )
             except (OSError, ValueError) as exc:
-                print(f"Calibration cache entry {directory_single}: {exc}")
+                logger.warning("Calibration cache entry %s: %s", directory_single, exc)
             else:
                 self.caltabs.append(table)
 
@@ -141,126 +124,42 @@ class dataContainter:
                 freq_file.write(f"{c.freqRange[0]}\n")
                 freq_file.write(f"{c.freqRange[1]}")
 
+    def export_scans(self) -> str:
+        payload = [
+            {f"BBC_{bbc}": spectrum.tolist() for bbc, spectrum in enumerate(scan.pols, start=1)}
+            for scan in self.obs.mergedScans
+        ]
+        return write_json(observation_stem(self.obs) + "_scans.json", payload)
+
+    def export_final_spectrum(self) -> str:
+        label = f"BBC_{self.actualBBC}"
+        return write_json(f"{observation_stem(self.obs)}_{label}.json", {label: self.finalFitRes.tolist()})
+
     def save_scans_to_json(self) -> str | None:
-        """
-        Simply save opened and processed scans to the .json file
-        Returns saved filename (if succesful) or None (if failed)
-        """
         try:
-            import json
-            data_to_save: list[dict] = []
-            for scan_index, scan_pair in enumerate(self.obs.mergedScans):
-                dict_to_save = {}
-                for bbc_index, singular_scan in enumerate(scan_pair.pols):
-                    dict_to_save[f"BBC_{bbc_index+1}"] = singular_scan.tolist()
-                data_to_save.append(dict_to_save)
-            fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + "_scans.json"
-            with open(fname, 'w') as json_file:
-                json.dump(data_to_save, json_file, indent=4)
-            return fname
-        except:
+            return self.export_scans()
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not export scans")
             return None
 
     def save_final_spectrum_to_json(self) -> str | None:
         try:
-            import json
-            save_dict = {
-                f"BBC_{self.actualBBC}": self.finalFitRes.tolist(),
-            }
-            fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + f"_BBC_{self.actualBBC}.json"
-            with open(fname, "w") as json_file:
-                json.dump(save_dict, json_file, indent=4)
-            return fname
-        except Exception as e:
-            print(e)
+            return self.export_final_spectrum()
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not export final spectrum")
             return None
 
-    def fitChebyForScan(self, bbc, order, scannr, ranges=None):
+    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None):
         spectrum = self.obs.mergedScans[scannr].pols[bbc - 1]
-        channels = np.arange(1, len(spectrum) + 1, dtype=float)
         if ranges is None:
             ranges = self.fitBoundsChannels
-        mask = channel_mask(len(spectrum), ranges, offset=1)
-        baseline = polynomial_baseline(channels, spectrum, mask, order)
-        residuals = spectrum - baseline
-        if not self.isOnOff:
-            first, second = np.split(residuals, 2)
-            residuals = (first - second) / 2.0
-        return channels, baseline, residuals
-
-    def __openTheArchive(self, tarName):
-        '''
-        Opens the archive and lists the insides of it
-        '''
-        print("-----> Loading archive \"" + tarName + "\"...")
-        archive = tarfile.open(tarName, 'r')
-        # ---- securing from odd number of scans ---
-        self.scansList = archive.getnames()
-        self.fullScansList = self.scansList
-        if len(self.scansList) % 2 != 0:
-            self.scansList = self.scansList[:-1]
-        # ------------------------------------------
-        # --- securing from an event, where temporary dir was not removed ---
-        try:
-            os.mkdir(self.tmpDirName)
-        except FileExistsError:
-            for i in os.listdir(self.tmpDirName):
-                os.remove(os.path.join(self.tmpDirName, i))
-        # ------------------------------------------
-        archive.extractall(path='./' + self.tmpDirName)
+        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff)
 
     def calculateFitRMS(self, data):
-        sum = 0.0
-        no = 0
-        '''
-        for i in self.fitBoundsChannels:
-            sum += np.sum( data[i[0]:i[1]] * data[i[0]:i[1]])
-            no += (i[1] - i[0])
-        '''
-        for i in data:
-            sum += i*i
-        no = len(data)      
-        return np.sqrt( (1.0 / no) * sum)
+        return fit_rms(data)
 
     def alternateRMSCalc(self, data):
-        if len(data) < 1024:
-            return -1
-        sum = 0.0
-        no = 0.0
-        bounds = [ [20, 400], [len(data) - 400, len(data) - 20]]
-        for i in bounds:
-            sum += np.sum( data[i[0]:i[1]] * data[i[0]:i[1]])
-            no += (i[1] - i[0])
-        return np.sqrt( (1.0 / no) * sum)
-
-
-    def __getZData(self):
-        ztb = [90.0 - scan.EL for scan in self.obs.scans]
-        #print(ztb)
-        return np.asarray(ztb)
-    
-    def __getTsysData(self):
-        tsystb = []
-        for i in range(self.noOfBBC):
-            tsystb.append([scan.tsys[i] / 1000.0 for scan in self.obs.scans])
-        return np.asarray(tsystb)
-
-    def __getTotalFluxData(self):
-        totalFlux = []
-        for i in range(self.noOfBBC):
-            totalFlux.append( [np.sum(np.sqrt(scan.pols[i] * scan.pols[i])) for scan in self.obs.mergedScans])
-        return np.asarray(totalFlux)
-
-    def __getTimeData(self):
-        time = np.asarray([i.mjd for i in self.obs.scans])
-        self.startEpoch = time.min()
-        return (time - self.startEpoch) * 24.0
-
-    def __getMergedTimeData(self):
-        time = np.asarray([i.mjd for i in self.obs.mergedScans])
-        time -= self.startEpoch
-        time *= 24
-        return time
+        return edge_rms(data)
 
     def _scan_contribution(self, scan_index):
         if not 0 <= scan_index < len(self.scans_proceed):
@@ -305,7 +204,6 @@ class dataContainter:
     def calculateSpectrumFromStack(self, pol=None):
         mean = self.stack_mean()
         if not mean.size or not np.isfinite(mean).all():
-            self._reset_working_spectrum()
             raise ValueError("A finite, nonempty stack is required to finish a polarization.")
         self._reset_working_spectrum()
         self._working_pol = pol
@@ -342,14 +240,8 @@ class dataContainter:
         # FITS rows run in increasing frequency. The working spectrum is reversed.
         return -299792.458 * (self.freqTab[:, ::-1] / np.asarray(scan.rest)[:, None] - 1.0)
 
-    def _frequency_grid(self, bbc):
-        scan = self.obs.scans[0]
-        i = bbc - 1
-        divisor = 1 if self.isOnOff else 2
-        bandwidth = scan.bw[i] / divisor
-        beta = scan.vlsr[i] / 299792.458
-        center = scan.rest[i] * ((1.0 / np.sqrt(1.0 - beta**2)) * (1.0 - beta))
-        return np.linspace(center - bandwidth / 2, center + bandwidth / 2, scan.NNch // divisor)
+    def _frequency_grid(self, bbc: int) -> np.ndarray:
+        return frequency_grid_mhz(self.obs.scans[0], bbc, self.isOnOff)
 
     def remove_channels(self, bbc_index, scan_index, remove_tab):
         scan = self.obs.mergedScans[scan_index]
@@ -420,16 +312,18 @@ class dataContainter:
         self.meanStack = np.empty(0)
         self._final_unscaled = np.empty(0)
 
-    def clearStack(self, pol='LHC'):
+    def clearStack(self, pol='LHC', *, export=False):
         spectrum = self.finalFitRes
         if spectrum.shape != self.velTab[self.actualBBC - 1].shape or not np.isfinite(spectrum).all():
             raise ValueError(f"A finite {pol} spectrum on the selected grid is required.")
         if self._working_pol not in (None, pol):
             raise ValueError("The editable spectrum belongs to the other polarization.")
         if pol == 'RHC':
-            self._validate_polarizations(
-                self.finalLHC, spectrum, self.bbcs_used[0], self.actualBBC,
-            )
+            args = (np.asarray(self.finalLHC), spectrum, self.bbcs_used[0], self.actualBBC)
+            if export:
+                self._export_fits(*args)
+            else:
+                self._validate_polarizations(*args)
         setattr(self, f"final{pol}", spectrum)
         self.bbcs_used[0 if pol == 'LHC' else 1] = self.actualBBC
         self._working_pol = None   # Keep the applied coefficient with the saved polarization.
@@ -440,6 +334,36 @@ class dataContainter:
         self.stack = []
         self.scansInStack = []
         self.scans_proceed = self.__makeScansProceedTable()
+
+    @property
+    def selection(self) -> ReductionSelection:
+        return self._selection
+
+    @property
+    def actualBBC(self) -> int:
+        return self.selection.bbcs[self.selection.index]
+
+    @actualBBC.setter
+    def actualBBC(self, bbc: int) -> None:
+        if not hasattr(self, "_selection"):
+            self._selection = ReductionSelection()
+        self._selection = self.selection.with_bbc(self.selection.polarization, bbc)
+
+    def select_bbc(self, polarization: Polarization, bbc: int) -> None:
+        if polarization not in ("LHC", "RHC"):
+            raise ValueError(f"Unknown polarization: {polarization}")
+        if not isinstance(bbc, (int, np.integer)) or not 1 <= bbc <= len(self.velTab):
+            raise ValueError(f"BBC {bbc} is outside the observation.")
+        if polarization == self.selection.polarization:
+            self.clearStackedData()
+        self._selection = self.selection.with_bbc(polarization, bbc)
+
+    def select_polarization(self, polarization: Polarization) -> None:
+        if polarization not in ("LHC", "RHC"):
+            raise ValueError(f"Unknown polarization: {polarization}")
+        if polarization != self.selection.polarization:
+            self.clearStackedData()
+            self._selection = replace(self.selection, polarization=polarization)
 
     def setActualBBC(self, BBC):
         if BBC != self.actualBBC:
@@ -467,7 +391,10 @@ class dataContainter:
 
     def final_grid_differences(self):
         """Return max coordinate differences for a mismatch, or None for a match."""
-        lhc, rhc = (bbc - 1 for bbc in self.bbcs_used)
+        return self._grid_differences(*self.bbcs_used)
+
+    def _grid_differences(self, lhc_bbc, rhc_bbc):
+        lhc, rhc = lhc_bbc - 1, rhc_bbc - 1
         velocity_difference = float(np.max(np.abs(self.velTab[lhc] - self.velTab[rhc])))
         frequency_difference = float(np.max(np.abs(self.freqTab[lhc] - self.freqTab[rhc])))
         rest = self.obs.scans[0].rest
@@ -480,24 +407,21 @@ class dataContainter:
         self._validate_polarizations(lhc, rhc, *self.bbcs_used)
         return lhc / 2.0 + rhc / 2.0, rhc - lhc, lhc, rhc
 
-    def __tryToLoadCaltabs(self):
-        '''
-        Tries to load caltab from a server
-        adresses are loaded from the config file
-        '''
-        try:
-            confile = configparser.ConfigParser()
-            confile.read(os.path.join(self.DE_CAT,'caltabPaths.ini'))
-            for i in confile.sections():
-                tab_paths = [confile[i]['lhcCaltab'], confile[i]['rhcCaltab']]
-                freq_ranges = [ float(confile[i]['minFreq']), float(confile[i]['maxFreq'])]
-                self.caltabs.append(caltab(i, tab_paths, freq_ranges))
-            self.caltabsLoaded = True
-            return True
-        except:
-            self.caltabsLoaded = False
-            return False
-    
+    def __download_tables(self) -> list[caltab]:
+        config = configparser.ConfigParser()
+        with open(os.path.join(self.DE_CAT, 'caltabPaths.ini'), encoding='utf-8') as stream:
+            config.read_file(stream)
+        if not config.sections():
+            raise ValueError("The calibration table configuration is empty.")
+        return [
+            caltab(
+                label,
+                [config[label]['lhcCaltab'], config[label]['rhcCaltab']],
+                [config[label].getfloat('minFreq'), config[label].getfloat('maxFreq')],
+            )
+            for label in config.sections()
+        ]
+
     def findProperCaltabIndex(self, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
         frequency = self.obs.scans[0].rest[bbc - 1] / 1000.0
@@ -536,11 +460,8 @@ class dataContainter:
             self.applied_coefficients[pol] = None
         return self.finalFitRes
 
-    def __makeScansProceedTable(self):
-        returned_tab = []
-        for i in range(len(self.obs.mergedScans)):
-            returned_tab.append('NOT_PROCEEDED')
-        return returned_tab
+    def __makeScansProceedTable(self) -> list[str]:
+        return ["NOT_PROCEEDED"] * len(self.obs.mergedScans)
     
     def checkIfAllScansProceeded(self):
         if 'NOT_PROCEEDED' in self.scans_proceed:
@@ -550,129 +471,23 @@ class dataContainter:
     
     def setFitOrder(self, fitOrder):
         self.fitOrder = fitOrder
-        print("-----> Fit order changed to", fitOrder)
     
+    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc):
+        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc)
+        matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
+        return write_fits(
+            self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
+            self.freqTab, self.velTab, self.applied_coefficients, matches,
+        )
+
     def saveReducedDataToFits(self):
-        # -- filename --
-        fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + ".fits"
-        print(f"-----> Saving results to file {fname}...")
-        # -- data tables --
-        _, _, polLHC, polRHC = self.getFinalPols()
-        unit = 'K' if self.applied_coefficients['LHC'] is None else 'Jy'
-        columnPol1 = fits.Column(name='Pol 1', format='E', unit=unit, array=polLHC[::-1])
-        columnPol2 = fits.Column(name='Pol 2', format='E', unit=unit, array=polRHC[::-1])
-        # -- headers --
-        primaryHeader = self.__constructPrimaryHeader()
-        dataHeader = fits.BinTableHDU.from_columns([columnPol1, columnPol2])
-        self.__addToSecondaryHeader(dataHeader.header)
-        # -- filesave --
-        hdul = fits.HDUList([primaryHeader, dataHeader])
-        hdul.writeto(fname, overwrite=True)
+        self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used)
 
-    '''
-    Methods to help generate FITS file
-    '''
-    def __constructPrimaryHeader(self):
-        hdr = fits.Header()
-        hdr['ORIGIN']   = ('TCfA    '             , "Torun Centre for Astronomy" )                                                                 
-        hdr['SOFTWARE'] = ('MYLOVE  '             , "16k channel Autocorrelator Spectrometer")              
-        hdr['VERSION']  = ('1.0  '             , "Software release version.")                
-        hdr['AUTHOR']   = ('Michal Durjasz (TCfA)', "Software author.")                         
-        hdr['CONTACT']  = ('md@astro.umk.pl'    , "Contact to software author.")
-        primaryHDU = fits.PrimaryHDU(header=hdr)
-        return primaryHDU
-    
-    def __addToSecondaryHeader(self, hdr):
-        fscan = self.obs.scans[0]
-        hdr['AUTHOR'] = ('Michal Durjasz')
-        hdr['INSTRUME'] = ('MYLOVE')
-        hdr['TELESCOP'] = ('RT4     ')
-        hdr['ORIGIN'] = ('TRAO    ')
-        hdr['OBSERVER'] = ('Michal Durjasz')
-        hdr['OBJECT'] = (fscan.sourcename, 'Name of the observed object')
-        hdr['EQUINOX'] = (2000.0, 'Equinox of celestial coordinate system')
-        strRA, strDEC = self.__makeRAandDECstring(fscan)
-        hdr['SRC_RA'] = (strRA, 'RA of source')
-        hdr['SRC_DEC'] = (strDEC, 'DEC of source')
-        hdr['DATE-OBS'] = (fscan.isotime, 'Format: \'yyyy-mm-ddTHH:MM:SS[.sss]\'')
-        bbc_index = self.bbcs_used[0] - 1
-        rest = float(fscan.rest[bbc_index])
-        frequencies = self.freqTab[bbc_index]
-        velocities = self.velTab[bbc_index, ::-1]
-        matches = self.final_grid_differences() is None
-        hdr['HIERARCH GRIDMATCH'] = (matches, 'LHC and RHC spectral grids match')
-        if not matches:
-            hdr.add_history('Shared spectral coordinates use the LHC reference grid.')
-            hdr.add_history('No spectral alignment or resampling was performed.')
-        hdr['FREQ'] = (rest * 1e6, 'Rest frequency in Hz')
-        hdr['FRQ_BEG'] = (frequencies[0], 'Frequency of first FITS row [MHz]')
-        hdr['FRQ_MID'] = ((frequencies[0] + frequencies[-1]) / 2, 'Center frequency [MHz]')
-        hdr['FRQ_END'] = (frequencies[-1], 'Frequency of last FITS row [MHz]')
-        hdr['FRQ_RANG'] = (frequencies[-1] - frequencies[0], 'Bandwidth [MHz]')
-        hdr['VEL_BEG'] = (velocities[0], 'Radio LSR velocity of first FITS row [km/s]')
-        hdr['VEL_END'] = (velocities[-1], 'Radio LSR velocity of last FITS row [km/s]')
-        hdr['VSYS'] = (float(fscan.vlsr[bbc_index]), 'System velocity in km/s.')
-        hdr['DOPP_VSU'] = (0.0, 'Suns velocity')
-        hdr['DOPP_VOB'] = (0.0, 'Observers velocity.')
-        hdr['DOPP_VTO'] = (0.0, 'Finall Doppler velocity for source')
-        hdr['RESTFRQ'] = rest * 1e6
-        # --------------- UWAGI MOLEKUŁY ---------
-        if rest < 6034.0:
-            hdr['MOLECULE'] = 'exOH 6031'
-        elif rest > 6034.0 and rest < 6100.0:
-            hdr['MOLECULE'] = 'exOH 6035'
-        elif rest > 6100.0 and rest < 7000.0:
-            hdr['MOLECULE'] = 'CH3OH 6668'
-        elif rest > 7000.0 and rest < 13000.0:
-            hdr['MOLECULE'] = 'CH3OH 12178'
-        else:
-            hdr['MOLECULE'] = 'H20 22235'   
-        # -------------------------------------------------
-        hdr['TIME'] = fscan.isotime,
-        hdr['AZ'] = round(fscan.AZ,4)
-        hdr['Z'] = round(90.0 - fscan.EL,4)
-        hdr['SCAN_TYP'] = 'FINAL   '
-        for column, (pol, bbc) in enumerate(zip(('LHC', 'RHC'), self.bbcs_used), start=1):
-            index = bbc - 1
-            frequency = self.freqTab[index]
-            velocity = self.velTab[index]
-            hdr[f'BBC{column}'] = (bbc, f'{pol} converter number (one-based)')
-            hdr[f'FREQ{column}'] = (float(fscan.rest[index]) * 1e6, f'{pol} rest frequency [Hz]')
-            hdr[f'FRQ_MIN{column}'] = (float(frequency.min()), f'{pol} minimum frequency [MHz]')
-            hdr[f'FRQ_MAX{column}'] = (float(frequency.max()), f'{pol} maximum frequency [MHz]')
-            hdr[f'VEL_MIN{column}'] = (float(velocity.min()), f'{pol} minimum radio LSR velocity [km/s]')
-            hdr[f'VEL_MAX{column}'] = (float(velocity.max()), f'{pol} maximum radio LSR velocity [km/s]')
-            hdr[f'CALCOEF{column}'] = (self.applied_coefficients[pol], f'{pol} calibration factor [Jy/K]')
-        hdr['TSYS1'] = (float(fscan.tsys[self.bbcs_used[0]-1]) / 1000.0, 'Measured Tsys pol 1')
-        hdr['TSYS2'] = (float(fscan.tsys[self.bbcs_used[1]-1]) / 1000.0, 'Measured Tsys pol 2')
-    
-
-    def __makeRAandDECstring(self, fscan):
-        str_rah = self.append0(str(fscan.rah))
-        str_ram = self.append0(str(fscan.ram))
-        str_ras = self.append0(str(fscan.ras))
-
-        str_decd = self.append0(str(fscan.decd))
-        str_decm = self.append0(str(fscan.decm))
-        str_decs = self.append0(str(fscan.decs))
-        # '06h08m53s'
-        # '21d38m29s'
-        strRA = str_rah + 'h' + str_ram + 'm' + str_ras + 's'
-        strDEC = str_decd + 'd' + str_decm + 'm' + str_decs + 's'
-        return strRA, strDEC
-    
     def append0(self, napis):
-        if napis[0] != '-':
-            if len(napis) == 1:
-                napis = '0' + napis
-            return napis
-        else:
-            if len(napis) == 2:
-                napis = napis[0] + '0' + napis[1]
-            return napis
-    
-    def calculateSNR(self):
-        spectr = self.stack_mean()
+        return pad_coordinate(napis)
+
+    def calculateSNR(self, spectrum=None):
+        spectr = self.stack_mean() if spectrum is None else spectrum
         if not spectr.size:
             return 0
         noise = self.alternateRMSCalc(spectr)

@@ -586,7 +586,7 @@ wheels = [
 [[package]]
 name = "ncu-salsa-rt4"
 version = "0.1.4"
-source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git?lfs=true&branch=main#401ff26360ce2358d5ebc1b7147a6e92bcafdb09" }
+source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git?lfs=true&rev=401ff26360ce2358d5ebc1b7147a6e92bcafdb09#401ff26360ce2358d5ebc1b7147a6e92bcafdb09" }
 dependencies = [
     { name = "astropy" },
     { name = "barycorrpy" },
@@ -1100,13 +1100,12 @@ wheels = [
 
 [[package]]
 name = "simplesingledishdatareductor"
-version = "1.14"
+version = "1.15"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
-    { name = "barycorrpy" },
-    { name = "mpmath" },
     { name = "ncu-salsa-rt4" },
+    { name = "numpy" },
     { name = "platformdirs" },
     { name = "pyqt6" },
     { name = "pyqtgraph" },
@@ -1122,9 +1121,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "astropy" },
-    { name = "barycorrpy" },
-    { name = "mpmath" },
-    { name = "ncu-salsa-rt4", git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git?lfs=true&branch=main" },
+    { name = "ncu-salsa-rt4", git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git?lfs=true&rev=401ff26360ce2358d5ebc1b7147a6e92bcafdb09" },
+    { name = "numpy" },
     { name = "platformdirs" },
     { name = "pyqt6" },
     { name = "pyqtgraph" },

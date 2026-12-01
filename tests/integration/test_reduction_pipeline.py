@@ -130,6 +130,31 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert "Will use the nearest coefficient (2) from MJD 60000." in warnings[0]
         assert "Will use the nearest coefficient (3) from MJD 60000." in warnings[0]
 
+        # A failed reload or mode change leaves the active reduction and menu intact.
+        active = window.data
+        with monkeypatch.context() as patch:
+            def failed_reader(*args, **kwargs):
+                raise OSError("the observation is unreadable")
+
+            patch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", failed_reader)
+            window.reload_file_menu_a.trigger()
+            assert window.data is active
+            assert window.target_filename == str(archive)
+            assert "the observation is unreadable" in messages.pop()
+            window.is_on_off_action.trigger()
+            assert window.data is active
+            assert not window.is_on_off_action.isChecked()
+            assert not window.is_on_off
+            assert "the observation is unreadable" in messages.pop()
+
+        with monkeypatch.context() as patch:
+            def failed_json():
+                raise OSError("read-only destination")
+
+            patch.setattr(active, "export_scans", failed_json)
+            window.save_scans_to_json_a.trigger()
+            assert messages.pop() == "Could not export JSON: read-only destination"
+
         # The order shortcut applies the pending range immediately, clipped to the data.
         window.scanStacker.fitBoundsChannels = [[-20., 200.], [5000., 6000.]]
         window.firstOrderFit.activated.emit()
@@ -191,6 +216,18 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert window.calCoeffChanger.getValue() == 1.
         window.calCoeffChanger.setText(3.)
         window.calCoeffChanger.apply.click()
+        with monkeypatch.context() as patch:
+            def failed_fits(*args):
+                raise OSError("disk full")
+
+            patch.setattr(window.data, "_export_fits", failed_fits)
+            edited = window.data.finalFitRes.copy()
+            window.polEnd.goToNextPol.click()
+            assert window.polEnd.isVisible()
+            assert window.data.bbcs_used == [3, None]
+            np.testing.assert_array_equal(window.data.finalFitRes, edited)
+            assert messages.pop() == "Could not export FITS: disk full"
+
         # Simulate a different systemic velocity for the selected RHC BBC.
         rhc_index = window.actualBBC - 1
         window.data.obs.scans[0].vlsr[rhc_index] += 1.

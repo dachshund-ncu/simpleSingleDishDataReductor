@@ -49,3 +49,37 @@ def polynomial_baseline(axis, spectrum, mask, order):
     if not np.isfinite(baseline).all():
         raise ValueError("The fitted baseline is nonfinite.")
     return baseline
+
+
+def fit_scan_residual(
+    spectrum: np.ndarray, ranges, order: int, *, on_off: bool
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fit one-based channel centers and fold frequency-switch residuals."""
+    channels = np.arange(1, len(spectrum) + 1, dtype=float)
+    mask = channel_mask(len(spectrum), ranges, offset=1)
+    baseline = polynomial_baseline(channels, spectrum, mask, order)
+    residual = spectrum - baseline
+    if not on_off:
+        first, second = np.split(residual, 2)
+        residual = (first - second) / 2.0
+    return channels, baseline, residual
+
+
+def fit_rms(residual: np.ndarray) -> float:
+    squared_sum = 0.0
+    for sample in residual:
+        squared_sum += sample * sample
+    return np.sqrt((1.0 / len(residual)) * squared_sum)
+
+
+def edge_rms(spectrum: np.ndarray) -> float:
+    """Estimate noise from the established edge windows on full-size spectra."""
+    if len(spectrum) < 1024:
+        return -1
+    squared_sum = 0.0
+    count = 0.0
+    for start, stop in ((20, 400), (len(spectrum) - 400, len(spectrum) - 20)):
+        window = spectrum[start:stop]
+        squared_sum += np.sum(window * window)
+        count += stop - start
+    return np.sqrt((1.0 / count) * squared_sum)

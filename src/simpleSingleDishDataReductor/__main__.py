@@ -1,59 +1,38 @@
-"""
-This is MAIN fo simpleSingleDishDataRecuctor
-Author: Michał Durjasz
-E-mail: md@astro.umk.pl
+"""Entry point for the interactive spectral reduction application."""
 
-attributions:
-Radar icon used in this app is created by Freepik:
-https://www.flaticon.com/free-icons/radar
-"""
-# -- IMPORT BLOCK --
-import sys
-from PyQt6 import QtWidgets, QtGui
-import os
-from .UI.mainWindowWidget import mainWindowWidget
 import argparse
-import json
-# --------------------
-
-DE_CAT: str = os.path.dirname(__file__)
-CONFIG = json.load(
-    open(
-        os.path.join(DE_CAT, "config.json"),
-        "r+"))
-
-def construct_greeting(args: argparse.Namespace):
-    print("-----> Welcome to the SSDDR!")
-    if args.nocal:
-        print("-----> --nocal option used. Calibration tables will not be applied")
-    if args.onoff:
-        print("-----> --onoff option used. The data will be processed in on-off method")
+import logging
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 
-def main():
-    """
-    This is main of the SSDDR
-    """
-    # -- parse arguments --
-    parser = argparse.ArgumentParser(description=f"Data reduction tool for 32-m NCU RT spectral data. Version {CONFIG['version']}.")
+def main() -> None:
+    try:
+        release = version("simpleSingleDishDataReductor")
+    except PackageNotFoundError:
+        release = "unknown"
+    parser = argparse.ArgumentParser(
+        description=f"Data reduction tool for 32-m NCU RT spectral data. Version {release}."
+    )
     parser.add_argument("-n", "--nocal", action="store_true", help="do not use calibration tables")
     parser.add_argument("-f", "--onoff", action="store_true", help="do an on-off reduction instead of a frequency-switch")
-    parser.add_argument("filename", nargs='?', default=None, help=".tar.bz2 archive filename")
+    parser.add_argument("filename", nargs="?", help=".tar.bz2 archive filename")
     args = parser.parse_args()
 
-    # -- construct greeting --
-    construct_greeting(args)
+    from PyQt6.QtWidgets import QApplication
+    from .UI.mainWindowWidget import mainWindowWidget
 
-    # -- start app --
-    app = QtWidgets.QApplication(sys.argv)
-    widget = mainWindowWidget(
-        software_path = DE_CAT,
-        target_filename = args.filename,
+    logging.basicConfig(level=logging.INFO)
+    app = QApplication(sys.argv)
+    _window = mainWindowWidget(
+        software_path=str(Path(__file__).parent),
+        target_filename=args.filename,
         is_on_off=args.onoff,
-        calibrate = not args.nocal)
-
-    # -- go --
+        calibrate=not args.nocal,
+    )
     app.exec()
+
 
 if __name__ == "__main__":
     main()

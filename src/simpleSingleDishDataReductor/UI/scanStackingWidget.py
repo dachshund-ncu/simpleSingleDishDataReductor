@@ -18,7 +18,19 @@ from .ui_elements.custom_label import custom_label
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_toolbar import CustomToolbar
 from .scanStackerElements import newScanStackingFigure, stackedSpectrumFigure, otherPropsFigure
-from .icons import *
+from .icons import (
+    arrow_left_icon,
+    arrow_right_icon,
+    ban_icon,
+    chart_line_icon,
+    confirmation_icon,
+    eraser_icon,
+    flag_icon,
+    minus_solid_icon,
+    robot_icon,
+    trash_can_icon,
+    x_mark_icon,
+)
 from typing import Literal
 
 
@@ -348,7 +360,7 @@ class scanStackingWidget(custom_widget):
         self.removeDone = True
     
     def setBoundChannels(self, bChns):
-        self.fitBoundsChannels = bChns
+        self.fitBoundsChannels = [list(bounds) for bounds in bChns]
     
     def resetRemoveChans(self):
         self.removeChannelsTab = []

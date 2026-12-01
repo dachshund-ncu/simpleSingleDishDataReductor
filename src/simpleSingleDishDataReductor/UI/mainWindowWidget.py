@@ -18,6 +18,10 @@ from .ui_elements import style_sheet
 from .extended_inormation_widget import extended_information_widget
 import numpy as np
 import sys
+import logging
+from tarfile import TarError
+
+from astropy.io.fits import VerifyError
 import functools as fctls
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.numerics import channel_mask
@@ -25,7 +29,8 @@ from simpleSingleDishDataReductor.UI.icons import satellite_dish
 from simpleSingleDishDataReductor.UI import about_text_for_widget, shortcuts_text_for_widget
 
 
-# -- class definition starts here --
+logger = logging.getLogger(__name__)
+
 class mainWindowWidget(QtWidgets.QMainWindow):
     # -- init --
     def __init__(
@@ -46,13 +51,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
         # -- parameters --
         self.software_path = software_path
-        self.target_filename = target_filename
-        self.is_on_off = is_on_off
+        self.target_filename = None
+        self._default_on_off = is_on_off
         self.calibrate = calibrate
-        self.data = self.__load_data_from_filename(
-            software_path=self.software_path,
-            target_filename=self.target_filename,
-            is_on_off=self.is_on_off)
+        self.data = None
 
         # -- initialize ui elements
         self.__declareAndPlaceButtons()
@@ -64,52 +66,60 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.setWindowIcon(satellite_dish)
         self.resize(1366, 720)
         self.setVisible(True)
-        self.__display_initial_informations()
+        if target_filename is not None:
+            self.__open_observation(target_filename, is_on_off)
 
     def closeEvent(self, event):
         QtWidgets.QApplication.instance().quit()
         event.accept()
 
-    def __load_data_from_filename(
-            self,
-            software_path: str | None = None,
-            target_filename: str | None = None,
-            is_on_off: bool = False) -> dataContainter | None:
-        if software_path is None:
-            return None
-        if target_filename is None:
-            return None
-        data = dataContainter(
-            software_path=software_path,
-            target_filename=target_filename,
-            onOff=is_on_off,
-            load_calibration=self.calibrate)
-        self.__initialize_data_reduction_parameters()
-        data.setActualBBC(self.actualBBC)
-        # -- set window parameters --
-        self.setWindowTitle(f"{data.obs.scans[0].sourcename} {data.obs.scans[0].isotime}")
-        return data
+    @property
+    def is_on_off(self) -> bool:
+        return self._default_on_off if self.data is None else self.data.isOnOff
 
-    def __set_window_title(self):
-        if self.data is not None:
-            self.setWindowTitle("Data reduction: " \
-                                + self.data.obs.scans[0].sourcename \
-                                + " " \
-                                + self.data.obs.scans[0].isotime)
+    @property
+    def actualBBC(self) -> int:
+        return self.data.actualBBC
+
+    @property
+    def BBCs(self) -> list[int]:
+        return list(self.data.selection.bbcs)
+
+    @property
+    def lhcReduction(self) -> bool:
+        return self.data.selection.polarization == "LHC"
+
+    def __open_observation(self, filename: str, on_off: bool) -> bool:
+        try:
+            data = dataContainter(
+                software_path=self.software_path,
+                target_filename=filename,
+                onOff=on_off,
+                load_calibration=self.calibrate,
+            )
+            data.select_bbc("LHC", 3)
+            data.select_bbc("RHC", 2)
+        except (OSError, EOFError, TarError, ValueError, LookupError, ImportError, AttributeError, TypeError) as exc:
+            logger.exception("Could not load observation %s", filename)
+            self.display_message(f"Could not load {filename}: {exc}")
+            return False
+
+        self.data = data
+        self.target_filename = filename
+        self.__initialize_data_reduction_parameters()
+        scan = data.obs.scans[0]
+        self.setWindowTitle(f"{scan.sourcename} {scan.isotime}")
+        self.__display_initial_informations()
+        return True
 
     def __initialize_data_reduction_parameters(self):
-        self.BBCs = [3,2]
-        self.bbcindex = 0
-        self.lhcReduction = True
         self.actualScanNumber = 0
-        self.actualBBC = self.BBCs[0]
         self.timeInfoAlreadyPlotted = False
         self.mode: str | None = None
 
     def __display_initial_informations(self):
         if self.data is not None:
             self.__reset_ui()
-            self.maximumScanNumber = len(self.data.obs.mergedScans)
             self.__plotTimeInfo()
             self.__plotScanNo(self.actualScanNumber)
             self.__setPolyFitMode()
@@ -161,25 +171,15 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         )
 
         if not absolute_path: return
-        self.target_filename = absolute_path
-        self.data = self.__load_data_from_filename(
-            software_path=self.software_path,
-            target_filename=self.target_filename,
-            is_on_off=self.is_on_off)
-        self.__display_initial_informations()
+        self.__open_observation(absolute_path, self.is_on_off)
 
     @QtCore.pyqtSlot()
     def __reload_data(self) -> None:
-        self.data = self.__load_data_from_filename(
-            software_path=self.software_path,
-            target_filename=self.target_filename,
-            is_on_off=self.is_on_off)
-        self.__display_initial_informations()
-
+        if self.target_filename is not None:
+            self.__open_observation(self.target_filename, self.is_on_off)
 
     def __reset_ui(self) -> None:
         self.__delete_bbc_menus()
-        self.lhcReduction = True
         self.scanStacker.finishPol.setText("  Finish LHC")
         self.polEnd.goToNextPol.setText("  Finish polarization")
         self.changeBbcLhc.setEnabled(True)
@@ -208,16 +208,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.setCentralWidget(self.window)
         self.layout = QtWidgets.QGridLayout(self.window)
         # shortcuts
-        self.firstOrderFit = QtGui.QShortcut(QtGui.QKeySequence('1'), self)
-        self.secondOrderFit = QtGui.QShortcut(QtGui.QKeySequence('2'), self)
-        self.thirdOrderFit = QtGui.QShortcut(QtGui.QKeySequence('3'), self)
-        self.fourthOrderFit = QtGui.QShortcut(QtGui.QKeySequence('4'), self)
-        self.fifthtOrderFit = QtGui.QShortcut(QtGui.QKeySequence('5'), self)
-        self.sixthOrderFit = QtGui.QShortcut(QtGui.QKeySequence('6'), self)
-        self.seventhOrderFit = QtGui.QShortcut(QtGui.QKeySequence('7'), self)
-        self.eighthOrderFit = QtGui.QShortcut(QtGui.QKeySequence('8'), self)
-        self.ninthOrderFit = QtGui.QShortcut(QtGui.QKeySequence('9'), self)
-        self.tenthOrderFit = QtGui.QShortcut(QtGui.QKeySequence('t'), self)
+        self.fit_order_shortcuts = [
+            QtGui.QShortcut(QtGui.QKeySequence(key), self) for key in "123456789t"
+        ]
+        self.firstOrderFit = self.fit_order_shortcuts[0]
         self.shrtAddToStack = QtGui.QShortcut(QtGui.QKeySequence('k'), self)
         self.shrtDiscardToStack = QtGui.QShortcut(QtGui.QKeySequence('d'), self)
         self.shrtNextScan = QtGui.QShortcut(QtGui.QKeySequence('right'), self)
@@ -401,16 +395,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # -- finish widget --
         self.finishW.endDataReduction.clicked.connect(self.__closeApp)
         # -- fit shortcuts --
-        self.firstOrderFit.activated.connect(self.__setFirstOrderPoly)
-        self.secondOrderFit.activated.connect(self.__setsecondOrderPoly)
-        self.thirdOrderFit.activated.connect(self.__setThirdOrderPoly)
-        self.fourthOrderFit.activated.connect(self.__setFourthOrderPoly)
-        self.fifthtOrderFit.activated.connect(self.__setFifthOrderPoly)
-        self.sixthOrderFit.activated.connect(self.__setSixthOrderPoly)
-        self.seventhOrderFit.activated.connect(self.__setSeventhOrderPoly)
-        self.eighthOrderFit.activated.connect(self.__setEightOrderPoly)
-        self.ninthOrderFit.activated.connect(self.__setNinthOrderPoly)
-        self.tenthOrderFit.activated.connect(self.__setTenthOrderPoly)
+        for order, shortcut in enumerate(self.fit_order_shortcuts, start=1):
+            shortcut.activated.connect(fctls.partial(self.__set_fit_order, order))
         # -- automated shortducts --
         self.perform_auto_reduction_shortcut.activated.connect(self.__perform_auto_reduction)
         # -- THIS (or in more phythonic language: self) --
@@ -447,24 +433,21 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             categories: np.ndarray,
             x_data: np.ndarray,
             y_data: np.ndarray):
-        category_d = {
-            "continuum": 0,
-            "rfi": 1,
-            "emission": 2,
-            "edge": 3
+        series = self.__scan_plot_series(plot_dictionary, categories, y_data)
+        self.__draw_scan_series(plot_dictionary, x_data, series)
+
+    @staticmethod
+    def __scan_plot_series(keys, categories, spectrum):
+        category_index = {"continuum": 0, "rfi": 1, "emission": 2, "edge": 3}
+        return {
+            key: np.where(categories == category_index[key], spectrum, np.nan)
+            for key in keys
         }
-        # set data for keys
-        y_data_dict = {}
-        for key in plot_dictionary.keys():
-            tmp_y = y_data.copy()
-            tmp_y[categories != category_d[key]] = np.nan
-            y_data_dict[key] = tmp_y
-        # plot data
-        for key in plot_dictionary.keys():
-            plot_dictionary[key].setData(
-                x_data,
-                y_data_dict[key]
-            )
+
+    @staticmethod
+    def __draw_scan_series(plots, channels, series):
+        for key, plot in plots.items():
+            plot.setData(channels, series[key])
 
     def __getCategoriesFromBounds(
             self,
@@ -472,44 +455,25 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             x_data: np.ndarray):
         return np.where(channel_mask(len(x_data), bounds, offset=1), 0, 1)
 
-    def __plotScanNo(self, scanNumber):
-        """
-        It plots scan of the number, given in the argument
-        WHAT IT DOES:
-        -> fits the polynomial (right before plottng)
-        -> puts on the graphs:
-        --> merged scan
-        --> zoomed merged scan + poly fit
-        --> resulting spectrum
-        -> also marks, which Z, Tsys and Total Flux we are at
-        """
-        if self.data is None: return
-        if not 0 <= scanNumber < len(self.data.obs.mergedScans):
+    def __plotScanNo(self, scanNumber, fit=None):
+        """Refresh the current scan, fit preview and stack diagnostics."""
+        if self.data is None or not 0 <= scanNumber < len(self.data.obs.mergedScans):
             return
 
-        noOfChannels = len(self.data.obs.mergedScans[scanNumber].pols[0])
-        channelTab = np.linspace(1, noOfChannels, noOfChannels)
-        # self.scanStacker.newScanFigure.fullYScanPlot.setData(channelTab, self.data.obs.mergedScans[scanNumber].pols[self.actualBBC-1])
-        # self.scanStacker.newScanFigure.zoomedYScanPlots["continuum"].setData(channelTab, self.data.obs.mergedScans[scanNumber].pols[self.actualBBC-1])
-        self.plot_spectral_data(
-            plot_dictionary = self.scanStacker.newScanFigure.fullYScanPlots,
-            categories = self.__getCategoriesFromBounds(self.data.fitBoundsChannels, channelTab),
-            x_data = channelTab,
-            y_data = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC-1]
-        )
-        self.plot_spectral_data(
-            plot_dictionary = self.scanStacker.newScanFigure.zoomedYScanPlots,
-            categories = self.__getCategoriesFromBounds(self.data.fitBoundsChannels, channelTab),
-            x_data = channelTab,
-            y_data = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC-1]
-        )
-        # ------------
+        raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
+        channels = np.arange(1, raw.size + 1, dtype=float)
+        categories = self.__getCategoriesFromBounds(self.data.fitBoundsChannels, channels)
+        figure = self.scanStacker.newScanFigure
+        plot_groups = (figure.fullYScanPlots, figure.zoomedYScanPlots)
+        keys = figure.fullYScanPlots.keys() | figure.zoomedYScanPlots.keys()
+        series = self.__scan_plot_series(keys, categories, raw)
+        for plots in plot_groups:
+            self.__draw_scan_series(plots, channels, series)
 
-        #print(self.data.fitBoundsChannels)
         try:
-            polyTabX, polyTabY, residuals = self.data.fitChebyForScan(
-                self.actualBBC, self.data.fitOrder, scanNumber
-            )
+            if fit is None:
+                fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
+            polyTabX, polyTabY, residuals = fit
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.statusBar().showMessage(str(exc))
             self.scanStacker.newScanFigure.fitChebyPlot.setData([])
@@ -521,10 +485,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.scanStacker.newScanFigure.fitChebyPlot.setData(polyTabX, polyTabY)
             self.scanStacker.newScanFigure.fitChebyPlotShadow.setData(polyTabX, polyTabY)
             self.scanStacker.newStackedFigure.spectrumToStackPlot.setData(np.arange(len(residuals)), residuals)
-            raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
             rms = self.data.calculateFitRMS(raw - polyTabY)
 
-        self.scanStacker.setVline(self.data.mergedTimeTab[self.actualScanNumber])
+        self.scanStacker.setVline(self.data.mergedTimeTab[scanNumber])
         # --
         stackPlot = self.data.stack_mean()
         if not stackPlot.size:
@@ -534,16 +497,17 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.scanStacker.finishPol.setEnabled(True)
             self.scanStacker.newStackedFigure.stackPlot.setData(range(len(stackPlot)), stackPlot)
         # --
-        timesDot = [self.data.timeTab[2* self.actualScanNumber], self.data.timeTab[2 * self.actualScanNumber+1]]
-        tsysDot = [self.data.tsysTab[self.actualBBC-1][2 * self.actualScanNumber], self.data.tsysTab[self.actualBBC-1][2 * self.actualScanNumber + 1] ]
-        totalFluxDot = self.data.totalFluxTab[self.actualBBC-1][self.actualScanNumber]
-        zDot = [self.data.zTab[2 * self.actualScanNumber], self.data.zTab[2 * self.actualScanNumber+1] ]
-        self.scanStacker.setDots(timesDot, tsysDot, zDot, totalFluxDot )
+        pair = slice(2 * scanNumber, 2 * scanNumber + 2)
+        bbc_index = self.actualBBC - 1
+        self.scanStacker.setDots(
+            self.data.timeTab[pair],
+            self.data.tsysTab[bbc_index, pair],
+            self.data.zTab[pair],
+            self.data.totalFluxTab[bbc_index, scanNumber],
+        )
         self.scanStacker.updateDataPlots()
         self.fit_rms = rms
-        self.__updateLabel()
-
-
+        self.__updateLabel(self.data.calculateSNR(stackPlot))
 
     def __plotTimeInfo(self):
         '''
@@ -609,21 +573,16 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __nextScanSlot(self):
         if self.data is None: return
-        if self.actualScanNumber+1 < self.maximumScanNumber:
-            self.actualScanNumber += 1
-        else:
-            self.actualScanNumber = 0
-
-        self.__plotScanNo(self.actualScanNumber)
+        self.__navigate_scan(1)
 
     @QtCore.pyqtSlot()
     def __prevScanSlot(self):
-        if self.data is None: return
-        if self.actualScanNumber-1 >= 0:
-            self.actualScanNumber -= 1
-        else:
-            self.actualScanNumber = self.maximumScanNumber-1
+        self.__navigate_scan(-1)
 
+    def __navigate_scan(self, step: int) -> None:
+        if self.data is None:
+            return
+        self.actualScanNumber = (self.actualScanNumber + step) % len(self.data.obs.mergedScans)
         self.__plotScanNo(self.actualScanNumber)
 
     @QtCore.pyqtSlot()
@@ -673,7 +632,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None:
             return
         try:
-            self.data.calculateSpectrumFromStack('LHC' if self.lhcReduction else 'RHC')
+            self.data.calculateSpectrumFromStack(self.data.selection.polarization)
         except ValueError as exc:
             self.display_message(str(exc))
             return
@@ -720,18 +679,22 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __save_scans_to_json(self):
-        """
-        Simply save loaded scans to txt file
-        """
-        if self.data is None: return
-        saved_filename = self.data.save_scans_to_json()
-        self.display_message(text=f"Saved scans to file:{saved_filename}")
+        if self.data is not None:
+            self.__export_json(self.data.export_scans)
 
     @QtCore.pyqtSlot()
     def __save_final_spectrum_to_json(self):
-        if self.data is None: return
-        saved_filename  = self.data.save_final_spectrum_to_json()
-        self.display_message(text=f"Saved final spectrum to file:{saved_filename}")
+        if self.data is not None:
+            self.__export_json(self.data.export_final_spectrum)
+
+    def __export_json(self, export):
+        try:
+            filename = export()
+        except (OSError, ValueError, TypeError) as exc:
+            logger.exception("Could not export JSON")
+            self.display_message(f"Could not export JSON: {exc}")
+        else:
+            self.display_message(f"Saved to {filename}")
 
     @QtCore.pyqtSlot()
     def __discardScan(self):
@@ -752,7 +715,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.set_mode("polyfit")
         self.mode = 'Polynomial fit'
         self.__updateLabel()
-        print("-----> Polynomial fit mode is ACTIVE!")
 
     @QtCore.pyqtSlot()
     def __setRemoveChansMode(self):
@@ -761,7 +723,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
         self.mode = 'Remove channels'
         self.__updateLabel()
-        print("-----> Channel removal mode is ACTIVE!")
 
     @QtCore.pyqtSlot()
     def __setAutoReductionMode(self):
@@ -770,7 +731,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
         self.mode = 'AUTO'
         self.__updateLabel()
-        print("-----> Auto reduction mode is ACTIVE!")
 
     @QtCore.pyqtSlot()
     def __shrtPolyWrapper(self):
@@ -807,14 +767,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.scanStacker.setFitDone()
             return
         try:
-            self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, self.actualScanNumber, bounds)
+            fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, self.actualScanNumber, bounds)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
         self.data.fitBoundsChannels = bounds
         self.scanStacker.setBoundChannels(bounds)
         self.scanStacker.setFitDone()
-        self.__plotScanNo(self.actualScanNumber)
+        self.__plotScanNo(self.actualScanNumber, fit)
 
     def __scan_channel_ranges(self, selection):
         scan = self.data.obs.mergedScans[self.actualScanNumber]
@@ -891,14 +851,18 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if not self.polEnd.isVisible():
             return
         try:
-            self.data.clearStack(pol='LHC' if self.lhcReduction else 'RHC')
+            self.data.clearStack(pol=self.data.selection.polarization, export=not self.lhcReduction)
+        except (OSError, VerifyError, TypeError) as exc:
+            logger.exception("Could not export FITS")
+            self.display_message(f"Could not export FITS: {exc}")
+            return
         except ValueError as exc:
             self.display_message(str(exc))
             return
         if self.lhcReduction:
             self.scanStacker.finishPol.setText("  Finish RHC")
             self.polEnd.goToNextPol.setText("  Finish reduction")
-            self.lhcReduction = False
+            self.data.select_polarization("RHC")
             self.scanStacker.autoThreshold = None
         else:
             self.__finishDataReduction()
@@ -906,9 +870,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
 
         self.scanStacker.perform_automated_reduction.setEnabled(False)
-        self.bbcindex += 1
-        self.actualBBC = self.BBCs[self.bbcindex]
-        self.data.setActualBBC(self.actualBBC)
         self.actualScanNumber = 0
         # --- UI ---
         self.polEnd.setVisible(False)
@@ -925,12 +886,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __finishDataReduction(self):
         if self.data is None: return
-        # save fits file
-        print("-----------------------------------------")
-        self.data.saveReducedDataToFits()
-        print("-----> Done!")
-        print("-----------------------------------------")
-        # disappear
         self.polEnd.setVisible(False)
         # self.layout.removeWidget(self.polEnd)
         # plot
@@ -968,8 +923,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __closeApp(self):
         if self.finishW.isVisible():
-            print("-----> This is the end. Bye!")
-            print("-----------------------------------------")
             sys.exit()
 
     @QtCore.pyqtSlot()
@@ -1001,47 +954,25 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.orderChanger.setText(self.data.fitOrder)
         self.orderChanger.setVisible(True)
 
-    @QtCore.pyqtSlot()
     def __bbcLhcHandler(self, index):
-        if self.data is None: return
-        for i in range(len(self.changeBBCLHCActions)):
-            if i != index:
-                self.changeBBCLHCActions[i].setChecked(False)
-        self.changeBBCLHCActions[index].setChecked(True)
-        self.BBCs[0] = index+1
+        self.__select_bbc("LHC", index, self.changeBBCLHCActions)
 
-        if self.lhcReduction:
-            self.actualBBC = self.BBCs[0]
-            self.data.setActualBBC(self.actualBBC)
-            self.scanStacker.autoThreshold = None
-            self.scanStacker.newOtherPropsFigure.setTotalFluxDefaultBrush()
-            self.scanStacker.perform_automated_reduction.setEnabled(False)
-            self.data.clearStackedData()
-            self.actualScanNumber = 0
-            self.__plotScanNo(self.actualScanNumber)
-            self.__plotTimeInfo()
-        print(f'-----> BBC for LHC set to {index+1}')
-
-    @QtCore.pyqtSlot()
     def __bbcRhcHandler(self, index):
-        if self.data is None: return
-        for i in range(len(self.changeBBCRHCActions)):
-            if i != index:
-                self.changeBBCRHCActions[i].setChecked(False)
-        self.changeBBCRHCActions[index].setChecked(True)
-        self.BBCs[1] = index+1
+        self.__select_bbc("RHC", index, self.changeBBCRHCActions)
 
-        if not self.lhcReduction:
-            self.actualBBC = self.BBCs[1]
-            self.data.setActualBBC(self.actualBBC)
+    def __select_bbc(self, polarization, index, actions):
+        if self.data is None:
+            return
+        self.data.select_bbc(polarization, index + 1)
+        for position, action in enumerate(actions):
+            action.setChecked(position == index)
+        if polarization == self.data.selection.polarization:
             self.scanStacker.autoThreshold = None
             self.scanStacker.newOtherPropsFigure.setTotalFluxDefaultBrush()
             self.scanStacker.perform_automated_reduction.setEnabled(False)
-            self.data.clearStackedData()
             self.actualScanNumber = 0
             self.__plotScanNo(self.actualScanNumber)
             self.__plotTimeInfo()
-        print(f'-----> BBC for RHC set to {index+1}')
 
     @QtCore.pyqtSlot()
     def __uncalibrateData(self):
@@ -1100,57 +1031,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         '''
         if self.polEnd.isVisible():
             self.polEnd.setDefaultRange()
-    @QtCore.pyqtSlot()
-    def __setFirstOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(1)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setsecondOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(2)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setThirdOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(3)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setFourthOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(4)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setFifthOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(5)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setSixthOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(6)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setSeventhOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(7)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setEightOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(8)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setNinthOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(9)
-        self.__updatePlotAfterFitOrderChange()
-    @QtCore.pyqtSlot()
-    def __setTenthOrderPoly(self):
-        if self.data is None: return
-        self.data.setFitOrder(10)
-        self.__updatePlotAfterFitOrderChange()
-
+    def __set_fit_order(self, order: int) -> None:
+        if self.data is not None:
+            self.data.setFitOrder(order)
+            self.__updatePlotAfterFitOrderChange()
 
     @QtCore.pyqtSlot()
     def doAutoReduction(self):
@@ -1188,10 +1072,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if success and self.calibrate and self.polEnd.isVisible():
             self.__apply_table_calibration()
 
-    def __updateLabel(self):
+    def __updateLabel(self, snr=None):
         if self.data is not None:
             rms = self.fit_rms
-            snr = self.data.calculateSNR()
+            snr = self.data.calculateSNR() if snr is None else snr
             tsys1 = self.data.obs.scans[2*self.actualScanNumber].tsys
             tsys2 = self.data.obs.scans[2*self.actualScanNumber + 1].tsys
             tsys = ((tsys1 + tsys2) / 2.0) / 1000.0
@@ -1202,8 +1086,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def toggle_on_off(self):
-        self.is_on_off = self.is_on_off_action.isChecked()
-        self.__reload_data()
+        on_off = self.is_on_off_action.isChecked()
+        if self.target_filename is None:
+            self._default_on_off = on_off
+        elif not self.__open_observation(self.target_filename, on_off):
+            self.is_on_off_action.setChecked(self.is_on_off)
 
     @QtCore.pyqtSlot()
     def __show_advanced_information_widget(self):

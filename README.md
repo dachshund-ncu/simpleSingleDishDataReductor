@@ -4,53 +4,34 @@
 Single dish radio telescope data reductor. 
 Designed to work with data, obtained from 32m NCU radio telescope autocorrelator (in both frequency-switch and on-off mode). It makes use of the QT interface and pyqtgraph plotting library to interactively visualize the data.
 
-### Requirements
-This package requires AT LEAST python 3.10
+### Installation and use
 
-### Installation
-Can be installed via pip
+Use Python 3.11 or newer. The development environment selects Python 3.12.
+From a checkout, install the locked dependencies with uv and run the GUI.
 
 ```bash
-# in repository main directory
-python3 -m pip install .
+uv sync --locked
+uv run --locked --no-sync ssddr
+uv run --locked --no-sync python -m simpleSingleDishDataReductor --help
 ```
-or via [UV](https://docs.astral.sh/uv)
+
+Open an observation in the GUI or pass a `.tar.bz2` archive. Frequency-switch
+is the default. Use `--onoff` for on-off observations or `--nocal` to skip
+automatic flux calibration and table access.
+
 ```bash
-# in repository main directory
-uv sync
-uv tool install .
-```
-### Running
-When installed via pip
-```bash
-# anywhere
-python3 -m pip simpleSingleDishDataReductor
+uv run --locked --no-sync ssddr --onoff observation.tar.bz2
 ```
 
-when installed via UV
-```bash
-# anywhere
-sdred
-```
+You can also install the package with `python -m pip install .` and start it
+with `ssddr` or `python -m simpleSingleDishDataReductor`. Pip resolves
+dependencies from the package metadata. Use uv with the checked-in lock for a
+reproducible environment. Both help commands work without a display or
+astronomy reference data.
 
-
-### Help
-```
-usage: sdred [-h] [-n] [-f] [filename]
-
-Data reduction tool for 32-m NCU RT spectral data. Version 1.14.
-
-positional arguments:
-  filename     .tar.bz2 archive filename
-
-options:
-  -h, --help   show this help message and exit
-  -n, --nocal  do not use calibration tables
-  -f, --onoff  do an on-off reduction instead of a frequency-switch
-```
-
-### Output ###
-Files that go outside are in .fits format. Filename: sourcename_MJD.fits
+Reduced FITS and optional JSON outputs are written to the current directory.
+The FITS filename uses the source name and observation MJD. A successful export
+replaces an existing file of the same name.
 
 ### Tests
 
@@ -75,3 +56,16 @@ network access. An existing reference cache can be selected with
 `astropy/download/url`. The Qt case needs the Qt offscreen platform plugin. See
 [the Phase 1 report](PHASE_1_REPORT.md) for tolerances, regression evidence and
 cache details.
+
+### Build and CI
+
+```bash
+uv lock --check
+uvx ruff@0.15.10 check src tests
+uv build
+```
+
+GitHub Actions runs fast tests, static checks, builds and installed-wheel
+checks on Linux with Python 3.11 and 3.12. Run the observational tests locally
+with the cached references and the Git history containing `2185bc6`.
+See [the Phase 2 report](PHASE_2_REPORT.md) for reproduction commands.

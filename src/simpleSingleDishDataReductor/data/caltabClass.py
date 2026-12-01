@@ -1,11 +1,15 @@
 """Amplitude calibration tables with independent coverage per polarization."""
 
+import logging
 import os
 from io import StringIO
 
 import numpy as np
 import requests
 import validators
+
+
+logger = logging.getLogger(__name__)
 
 
 class caltab:
@@ -19,7 +23,7 @@ class caltab:
             self.label = label
             self.lhcMJDTab, self.lhcCoeffsTab = self._load_polarization(filename[0])
             self.rhcMJDTab, self.rhcCoeffsTab = self._load_polarization(filename[1])
-            print(f"-----> Caltab loaded: {self.label} ({self.freqRange[0]} - {self.freqRange[1]} GHz)")
+            logger.debug("Loaded calibration table %s (%s–%s GHz)", self.label, *self.freqRange)
 
     @staticmethod
     def _load_polarization(filename):
