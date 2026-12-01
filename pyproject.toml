@@ -10,7 +10,7 @@ authors = [
     { name = "Michał Durjasz", email = "md@astro.umk.pl" }
 ]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "PyQt6",
     "pyqtgraph",
@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.gui-scripts]
-sdred = "simpleSingleDishDataReductor.__main__:main"
+ssddr = "simpleSingleDishDataReductor.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/simpleSingleDishDataReductor"]
