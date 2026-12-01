@@ -51,3 +51,27 @@ options:
 
 ### Output ###
 Files that go outside are in .fits format. Filename: sourcename_MJD.fits
+
+### Tests
+
+Run the offline unit suite with the locked development dependencies.
+
+```bash
+uv sync --locked
+uv run --locked --no-sync pytest -q tests/unit
+```
+
+Run the bundled observational reductions and the offscreen Qt workflow separately.
+
+```bash
+QT_QPA_PLATFORM=offscreen uv run --locked --no-sync pytest -q -rs tests/integration
+```
+
+The observational tests require Astropy's cached IERS B table and the JPL DE430
+ephemeris used by the locked reader. If either is missing, pytest reports which
+cache entry is required and skips the observational cases. All tests block
+network access. An existing reference cache can be selected with
+`SSDDR_ASTROPY_CACHE` set to an absolute directory containing
+`astropy/download/url`. The Qt case needs the Qt offscreen platform plugin. See
+[the Phase 1 report](PHASE_1_REPORT.md) for tolerances, regression evidence and
+cache details.

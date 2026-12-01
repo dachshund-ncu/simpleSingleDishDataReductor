@@ -1,6 +1,8 @@
 """
 VERY smol widget, that holds simple UI for changing cal coefficient
 """
+from sys import float_info
+
 from PyQt6 import QtWidgets
 from .ui_elements.customButton import custom_button
 
@@ -48,6 +50,8 @@ class changeCalCoeffWindow(QtWidgets.QWidget):
         self.cancel = custom_button("Cancel")
         self.apply = custom_button("Set")
         self.textEdit = QtWidgets.QDoubleSpinBox(self)
+        self.textEdit.setDecimals(12)
+        self.textEdit.setMaximum(float_info.max)
         self.layout.addWidget(self.textEdit, 0,0,1,2)
         self.layout.addWidget(self.cancel, 1,0)
         self.layout.addWidget(self.apply, 1,1)
@@ -57,8 +61,7 @@ class changeCalCoeffWindow(QtWidgets.QWidget):
         self.textEdit.setValue(value)
     
     def getValue(self):
-        text = self.textEdit.cleanText() 
-        return self.textEdit.valueFromText(text)     
+        return self.textEdit.value()
 
     def __disappearThis(self):
         self.setVisible(False)

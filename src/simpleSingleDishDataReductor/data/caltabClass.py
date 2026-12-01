@@ -1,104 +1,82 @@
-'''
-Class that holds caltab
-There can be numerous caltab instances, so this should be taken into account
-'''
+"""Amplitude calibration tables with independent coverage per polarization."""
+
+import os
+from io import StringIO
 
 import numpy as np
-import validators as valid
 import requests
-import os
+import validators
 
-class caltab():
-    def __init__(self, label = None, filename=None, freqRange = None):
-        '''
-        Initializes caltab instance. 
-        << filename >> should be a list with two filenames:
-        --> filename[0] - table with LHC
-        --> filename[1] - table with RHC
-        If filename is provided, it gets loaded at the start
-        If not - only empty Caltab instance is initialized
-        '''
-        if not (filename is None):
-            self.freqRange = freqRange
+
+class caltab:
+    def __init__(self, label=None, filename=None, freqRange=None):
+        if filename is not None:
+            self.freqRange = np.asarray(freqRange, dtype=float)
+            if (self.freqRange.shape != (2,) or not np.isfinite(self.freqRange).all()
+                    or not 0 < self.freqRange[0] < self.freqRange[1]):
+                raise ValueError("Calibration frequency bounds must be finite, positive and increasing.")
             self.filenames = filename
-            self.label=label
-            self.__loadCaltab(self.filenames)
-            
-    def __loadCaltab(self, filename):
-        '''
-        C'mon, it's pretty straightforward what it does, really xD
-        If filename[0] is an URL: download file and load, then remove temporary file
-        If it is NOT an URL: just load
-        Simple
-        '''
-        # validating if these are URL
-        # LHC
-        if valid.url(filename[0]):
-            r = requests.get(filename[0], allow_redirects=True)
-            open('tmpCalTab', 'wb').write(r.content)
-            self.lhcMJDTab, self.lhcCoeffsTab = np.loadtxt('tmpCalTab', usecols=(0,1), unpack=True)
-            os.remove('tmpCalTab')
-        else:
-            self.lhcMJDTab, self.lhcCoeffsTab = np.loadtxt(filename[0], usecols=(0,1), unpack=True)
-        
-        
-        # RHC
-        if valid.url(filename[1]):
-            r = requests.get(filename[1], allow_redirects=True)
-            open('tmpCalTab', 'wb').write(r.content)
-            self.rhcMJDTab, self.rhcCoeffsTab = np.loadtxt('tmpCalTab', usecols=(0,1), unpack=True)
-            os.remove('tmpCalTab')
-        else:
-            self.rhcMJDTab, self.rhcCoeffsTab = np.loadtxt(filename[1], usecols=(0,1), unpack=True)
-        self.lhcMJDTab += 50000.0
-        self.rhcMJDTab += 50000.0
+            self.label = label
+            self.lhcMJDTab, self.lhcCoeffsTab = self._load_polarization(filename[0])
+            self.rhcMJDTab, self.rhcCoeffsTab = self._load_polarization(filename[1])
+            print(f"-----> Caltab loaded: {self.label} ({self.freqRange[0]} - {self.freqRange[1]} GHz)")
 
-        self.__print_message_upon_loading()
-    
-    def __print_message_upon_loading(self):
-        '''
-        Simply prints message upon loading
-        '''
-        print(f"-----> Caltab loaded: {self.label} ({self.freqRange[0]} - {self.freqRange[1]} Ghz)")
-        print(f"-----> LHC: {self.filenames[0]}")
-        print(f"-----> RHC: {self.filenames[1]}")
+    @staticmethod
+    def _load_polarization(filename):
+        if validators.url(str(filename)):
+            response = requests.get(filename, allow_redirects=True)
+            response.raise_for_status()
+            source = StringIO(response.text)
+        else:
+            source = open(filename)
+        with source:
+            rows = [line for line in source if line.split('#', 1)[0].strip()]
+        if not rows:
+            raise ValueError(f"Empty calibration table: {filename}")
+        epochs, coefficients = np.loadtxt(rows, usecols=(0, 1), unpack=True, ndmin=2)
+        epochs += 50000.
+        if not np.isfinite(epochs).all():
+            raise ValueError(f"Calibration epochs must be finite: {filename}")
+        if not np.isfinite(coefficients).all() or not (coefficients > 0).all():
+            raise ValueError(f"Calibration coefficients must be finite and positive: {filename}")
+        order = np.argsort(epochs, kind="stable")
+        epochs = epochs[order]
+        coefficients = coefficients[order]
+        # Stable sorting keeps the original row order within each epoch.
+        keep = np.r_[epochs[:-1] != epochs[1:], True]
+        return epochs[keep], coefficients[keep]
 
     def save_caltab(self, directory: str):
-        '''
-        Saves the caltabs to the target directory
-        '''
-        np.savetxt(os.path.join(directory, 'CALTAB_L1'), np.column_stack((self.lhcMJDTab-50000.0, self.lhcCoeffsTab)))
-        np.savetxt(os.path.join(directory, 'CALTAB_R1'), np.column_stack((self.rhcMJDTab-50000.0, self.rhcCoeffsTab)))
+        np.savetxt(os.path.join(directory, 'CALTAB_L1'), np.column_stack((self.lhcMJDTab - 50000., self.lhcCoeffsTab)))
+        np.savetxt(os.path.join(directory, 'CALTAB_R1'), np.column_stack((self.rhcMJDTab - 50000., self.rhcCoeffsTab)))
+
+    def samples(self, lhc):
+        if lhc:
+            return self.lhcMJDTab, self.lhcCoeffsTab
+        return self.rhcMJDTab, self.rhcCoeffsTab
+
+    def coefficient(self, date, lhc, *, use_nearest=False):
+        epochs, coefficients = self.samples(lhc)
+        if not np.isfinite(date):
+            raise ValueError(f"{self.label}: observation MJD must be finite.")
+        if not epochs[0] <= date <= epochs[-1]:
+            if use_nearest:
+                return float(coefficients[0 if date < epochs[0] else -1])
+            pol = 'LHC' if lhc else 'RHC'
+            raise ValueError(
+                f"{self.label} {pol}: observation MJD {date} is outside calibration "
+                f"coverage [{epochs[0]}, {epochs[-1]}]."
+            )
+        return float(np.interp(date, epochs, coefficients))
 
     def findCoeffs(self, date):
-        '''
-        It aims to find cal coefficients, based on MJD date, provided as an argument
-        '''
-        coeffLHC = np.interp(date, self.lhcMJDTab, self.lhcCoeffsTab)
-        coeffRHC = np.interp(date, self.rhcMJDTab, self.rhcCoeffsTab)
-        return coeffLHC, coeffRHC
-
-    def __findPrevAndNextEpoch(self, date):
-        '''
-        It iterates through the calibration table in order to find previous and next cal coeffs to interpolate
-        '''
-        pass
+        return self.coefficient(date, True), self.coefficient(date, False)
 
     def inRange(self, frequency):
-        if frequency > self.freqRange[0] and frequency < self.freqRange[1]:
-            return True
-        else:
-            return False
-    
-    def getMinEpoch(self) -> int:
-        '''
-        Returns min epoch
-        '''
-        min_epochs = [self.lhcMJDTab.min(), self.rhcMJDTab.min()]
-        return int(min(min_epochs))
-    def getMaxEpoch(self) -> int:
-        '''
-        Returns min epoch
-        '''
-        max_epochs = [self.lhcMJDTab.max(), self.rhcMJDTab.max()]
-        return int(max(max_epochs))
+        return self.freqRange[0] < frequency < self.freqRange[1]
+
+    def getMinEpoch(self) -> float:
+        return float(min(self.lhcMJDTab[0], self.rhcMJDTab[0]))
+
+    def getMaxEpoch(self) -> float:
+        return float(max(self.lhcMJDTab[-1], self.rhcMJDTab[-1]))

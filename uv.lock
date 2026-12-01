@@ -1114,6 +1114,11 @@ dependencies = [
     { name = "validators" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "astropy" },
@@ -1126,6 +1131,9 @@ requires-dist = [
     { name = "requests" },
     { name = "validators" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest" }]
 
 [[package]]
 name = "six"

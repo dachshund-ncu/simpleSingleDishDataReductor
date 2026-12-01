@@ -20,6 +20,7 @@ import numpy as np
 import sys
 import functools as fctls
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
+from simpleSingleDishDataReductor.data.numerics import channel_mask
 from simpleSingleDishDataReductor.UI.icons import satellite_dish
 from simpleSingleDishDataReductor.UI import about_text_for_widget, shortcuts_text_for_widget
 
@@ -60,15 +61,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__connectButtonsToSlots()
 
 
-        self.__display_initial_informations()
-
         self.setWindowIcon(satellite_dish)
         self.resize(1366, 720)
         self.setVisible(True)
-
-
-        if self.data is not None and len(self.data.caltabs) < 1:
-            self.display_caltab_prompt("Seems there are no downloaded caltabs. Would you like to download them?")
+        self.__display_initial_informations()
 
     def closeEvent(self, event):
         QtWidgets.QApplication.instance().quit()
@@ -86,8 +82,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         data = dataContainter(
             software_path=software_path,
             target_filename=target_filename,
-            onOff=is_on_off)
+            onOff=is_on_off,
+            load_calibration=self.calibrate)
         self.__initialize_data_reduction_parameters()
+        data.setActualBBC(self.actualBBC)
         # -- set window parameters --
         self.setWindowTitle(f"{data.obs.scans[0].sourcename} {data.obs.scans[0].isotime}")
         return data
@@ -100,7 +98,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                                 + self.data.obs.scans[0].isotime)
 
     def __initialize_data_reduction_parameters(self):
-        self.calibrated = False
         self.BBCs = [3,2]
         self.bbcindex = 0
         self.lhcReduction = True
@@ -120,7 +117,34 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.__connect_bbc_menus()
             self.__setCheckedBBCActions()
             self.__set_advanced_label()
+            self.__check_calibration_coverage()
 
+    def __check_calibration_coverage(self):
+        if not self.calibrate or self.data is None:
+            return
+        if not self.data.caltabs:
+            self.display_caltab_prompt("Seems there are no downloaded caltabs. Would you like to download them?")
+            return
+
+        warnings = []
+        date = self.data.obs.mjd
+        for pol, bbc in zip(('LHC', 'RHC'), self.BBCs):
+            lhc = pol == 'LHC'
+            try:
+                table, coefficient = self.data.findCalCoefficients(lhc, use_nearest=True, bbc=bbc)
+            except ValueError as exc:
+                warnings.append(f"{pol}: {exc}")
+                continue
+            epochs, _ = table.samples(lhc)
+            if not epochs[0] <= date <= epochs[-1]:
+                used_epoch = epochs[0] if date < epochs[0] else epochs[-1]
+                warnings.append(
+                    f"{table.label} ({pol}, BBC {bbc}) does not cover observation MJD {date:.6f}. "
+                    f"Coverage is MJD {epochs[0]:g} to {epochs[-1]:g}.\n"
+                    f"Will use the nearest coefficient ({coefficient:g}) from MJD {used_epoch:g}."
+                )
+        if warnings:
+            self.display_caltab_prompt("\n\n".join(warnings + ["Would you like to update the calibration tables?"]))
 
     @QtCore.pyqtSlot()
     def __load_file_from_gui(self) -> None:
@@ -161,6 +185,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.changeBbcLhc.setEnabled(True)
         self.changeBbcRhc.setEnabled(True)
         self.scanStacker.reset_plots()
+        self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
         self.scanStacker.perform_automated_reduction.setEnabled(False)
         self.scanStacker.autoThreshold = None
         self.__show_scan_stacker()
@@ -445,19 +470,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self,
             bounds: list[list[int]],
             x_data: np.ndarray):
-        category_d = {
-            "continuum": 0,
-            "rfi": 1,
-            "emission": 2,
-            "edge": 3
-        }
-        # get list of categories
-        categories = np.full(len(x_data), category_d["rfi"])
-        for channel_pair in bounds:
-            if channel_pair[0] < 0: channel_pair[0] = 0
-            if channel_pair[1] > x_data[-1]: channel_pair[1] = int(x_data[-1])
-            categories[channel_pair[0]:channel_pair[1]] = category_d["continuum"]
-        return categories
+        return np.where(channel_mask(len(x_data), bounds, offset=1), 0, 1)
 
     def __plotScanNo(self, scanNumber):
         """
@@ -471,20 +484,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         -> also marks, which Z, Tsys and Total Flux we are at
         """
         if self.data is None: return
-        if self.lhcReduction:
-            self.actualBBC = self.BBCs[0]
-            self.data.setActualBBC(self.actualBBC)
-        else:
-            self.actualBBC = self.BBCs[1]
-            self.data.setActualBBC(self.actualBBC)
-        # ------------
-        if scanNumber > len(self.data.obs.mergedScans):
+        if not 0 <= scanNumber < len(self.data.obs.mergedScans):
             return
-        # ------------
-        # ------------
-        if len(self.scanStacker.fitBoundsChannels) != 0:
-            self.data.fitBoundsChannels = self.scanStacker.fitBoundsChannels
-        # ------------
 
         noOfChannels = len(self.data.obs.mergedScans[scanNumber].pols[0])
         channelTab = np.linspace(1, noOfChannels, noOfChannels)
@@ -505,16 +506,28 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # ------------
 
         #print(self.data.fitBoundsChannels)
-        polyTabX, polyTabY, polyTabResiduals = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
-        self.scanStacker.newScanFigure.fitChebyPlot.setData(polyTabX, polyTabY)
-        self.scanStacker.newScanFigure.fitChebyPlotShadow.setData(polyTabX, polyTabY)
-        self.scanStacker.setFitDone()
-        self.scanStacker.newStackedFigure.spectrumToStackPlot.setData(range(len(polyTabResiduals)), polyTabResiduals)
+        try:
+            polyTabX, polyTabY, residuals = self.data.fitChebyForScan(
+                self.actualBBC, self.data.fitOrder, scanNumber
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.statusBar().showMessage(str(exc))
+            self.scanStacker.newScanFigure.fitChebyPlot.setData([])
+            self.scanStacker.newScanFigure.fitChebyPlotShadow.setData([])
+            self.scanStacker.newStackedFigure.spectrumToStackPlot.setData([])
+            rms = np.nan
+        else:
+            self.statusBar().clearMessage()
+            self.scanStacker.newScanFigure.fitChebyPlot.setData(polyTabX, polyTabY)
+            self.scanStacker.newScanFigure.fitChebyPlotShadow.setData(polyTabX, polyTabY)
+            self.scanStacker.newStackedFigure.spectrumToStackPlot.setData(np.arange(len(residuals)), residuals)
+            raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
+            rms = self.data.calculateFitRMS(raw - polyTabY)
 
         self.scanStacker.setVline(self.data.mergedTimeTab[self.actualScanNumber])
         # --
-        stackPlot = self.data.calculateSpectrumFromStack()
-        if len(stackPlot) == 1:
+        stackPlot = self.data.stack_mean()
+        if not stackPlot.size:
             self.scanStacker.finishPol.setEnabled(False)
             self.scanStacker.newStackedFigure.stackPlot.setData([])
         else:
@@ -527,6 +540,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         zDot = [self.data.zTab[2 * self.actualScanNumber], self.data.zTab[2 * self.actualScanNumber+1] ]
         self.scanStacker.setDots(timesDot, tsysDot, zDot, totalFluxDot )
         self.scanStacker.updateDataPlots()
+        self.fit_rms = rms
         self.__updateLabel()
 
 
@@ -556,9 +570,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         '''
         Displays caltab propt if there is no caltab loaded
         '''
+        if not self.calibrate:
+            return
         msgBox = QtWidgets.QMessageBox()
-        downloadBtn = msgBox.addButton("Download caltabs", QtWidgets.QMessageBox.ActionRole)
-        cancelBtn = msgBox.addButton(QtWidgets.QMessageBox.Abort)
+        downloadBtn = msgBox.addButton("Download caltabs", QtWidgets.QMessageBox.ButtonRole.ActionRole)
+        cancelBtn = msgBox.addButton(QtWidgets.QMessageBox.StandardButton.Abort)
         msgBox.setText(text)
         msgBox.exec()
         if msgBox.clickedButton() == downloadBtn:
@@ -631,7 +647,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None: return
         if not self.scanStacker.isVisible():
             return
-        self.data.addToStack(self.actualScanNumber)
+        try:
+            self.data.addToStack(self.actualScanNumber)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.display_message(str(exc))
+            return
         if self.data.checkIfAllScansProceeded():
             self.scanStacker.newOtherPropsFigure.setTotalFluxStacked(self.actualScanNumber)
             self.__plotScanNo(self.actualScanNumber)
@@ -650,60 +670,53 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __finishPol(self):
-        if self.data is None: return
-        # UI
-        self.scanStacker.setVisible(False)
-        # self.layout.removeWidget(self.scanStacker)
-        # self.layout.addWidget(self.polEnd, 0, 1)
-        self.polEnd.setVisible(True)
-
-        if self.lhcReduction:
-            self.changeBbcLhc.setEnabled(False)
-        else:
-            self.changeBbcRhc.setEnabled(False)
-
-        # polyfitmode
-        self.polEnd.setPolyFitMode()
-        # data handling
-        calCoeff = 1
-        flag_cal = False
-        if self.calibrate and self.data.properCaltabIndex < len(self.data.caltabs):
-            date = self.data.obs.mjd
-            flag_cal = self.data.findCalCoefficients()
-            if self.lhcReduction:
-                ctabx = self.data.caltabs[self.data.properCaltabIndex].lhcMJDTab
-                ctaby = self.data.caltabs[self.data.properCaltabIndex].lhcCoeffsTab
-                calCoeff = self.data.calCoeffLHC
-            else:
-                ctabx = self.data.caltabs[self.data.properCaltabIndex].rhcMJDTab
-                ctaby = self.data.caltabs[self.data.properCaltabIndex].rhcCoeffsTab
-                calCoeff = self.data.calCoeffRHC
-
-            self.polEnd.plotCalCoeffsTable(ctabx, ctaby)
-            self.polEnd.plotUsedCalCoeff(date, calCoeff)
-            #self.data.printCalibrationMessage(calCoeff, date, self.lhcReduction)
-            self.calibrated = True
-            self.polEnd.cancelCalibrations.setEnabled(True)
-            self.polEnd.useCalibrations.setEnabled(False)
-
-        else:
-            self.polEnd.cancelCalibrations.setEnabled(False)
-            self.polEnd.useCalibrations.setEnabled(False)
-
-
-        self.data.calculateSpectrumFromStack()
-        spectr = self.data.calibrate(lhc=self.lhcReduction)
-        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], spectr)
-        self.polEnd.setFluxLabel(calCoeff)
-        if self.data.properCaltabIndex >= len(self.data.caltabs) and self.calibrate:
-            self.display_message(f"Did not find caltab, that match rest frequency of {round(self.data.obs.scans[0].rest[0] / 1000.0, 5)} GHz")
+        if self.data is None:
             return
-        if not flag_cal and self.calibrate:
-            self.display_caltab_prompt(
-                f"Seems that the calibration tables are too short."
-                + f"\nLast epoch in {self.data.caltabs[self.data.properCaltabIndex].label} "
-                + f"is {self.data.caltabs[self.data.properCaltabIndex].getMaxEpoch()}, "
-                + f"while epoch of this obs. is {round(self.data.obs.mjd,3)}.\nWould you like to download them?")
+        try:
+            self.data.calculateSpectrumFromStack('LHC' if self.lhcReduction else 'RHC')
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
+
+        self.scanStacker.setVisible(False)
+        self.polEnd.setVisible(True)
+        (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
+        self.polEnd.setPolyFitMode()
+        self.polEnd.fitBoundChannels = []
+        self.polEnd.removeChannelsTab = []
+        self.polEnd.plotCalCoeffsTable([], [])
+        self.__set_available_coefficient(None)
+        self.__show_final_spectrum()
+        if self.calibrate:
+            self.__apply_table_calibration()
+
+    def __set_available_coefficient(self, coefficient):
+        if self.lhcReduction:
+            self.data.calCoeffLHC = coefficient
+        else:
+            self.data.calCoeffRHC = coefficient
+
+    def __apply_table_calibration(self):
+        try:
+            table, coefficient = self.data.findCalCoefficients(self.lhcReduction, use_nearest=True)
+            self.data.calibrate(self.lhcReduction, coefficient)
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc))
+            return
+        self.__set_available_coefficient(coefficient)
+        self.polEnd.plotCalCoeffsTable(*table.samples(self.lhcReduction))
+        self.__show_final_spectrum()
+
+    def __show_final_spectrum(self):
+        pol = 'LHC' if self.lhcReduction else 'RHC'
+        coefficient = self.data.applied_coefficients[pol]
+        available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
+        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        self.polEnd.setFluxLabel(coefficient)
+        self.polEnd.plotUsedCalCoeff(self.data.obs.mjd, coefficient)
+        self.polEnd.cancelCalibrations.setEnabled(coefficient is not None)
+        self.polEnd.useCalibrations.setEnabled(coefficient is None and available is not None)
+
 
     @QtCore.pyqtSlot()
     def __save_scans_to_json(self):
@@ -722,7 +735,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __discardScan(self):
-        if self.data is None: return
+        if self.data is None or not self.scanStacker.isVisible():
+            return
         self.data.discardFromStack(self.actualScanNumber)
         self.scanStacker.newOtherPropsFigure.setTotalFluxDiscarded(self.actualScanNumber)
         if self.data.checkIfAllScansProceeded():
@@ -784,15 +798,41 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __fitAndPlot(self):
-        if self.data is None: return
+        if self.data is None:
+            return
+        selection = self.scanStacker.fitBoundsChannels
+        bounds = self.__scan_channel_ranges(selection) if selection else self.data.fitBoundsChannels
+        if not bounds:
+            self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
+            self.scanStacker.setFitDone()
+            return
+        try:
+            self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, self.actualScanNumber, bounds)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.display_message(str(exc))
+            return
+        self.data.fitBoundsChannels = bounds
+        self.scanStacker.setBoundChannels(bounds)
         self.scanStacker.setFitDone()
         self.__plotScanNo(self.actualScanNumber)
 
+    def __scan_channel_ranges(self, selection):
+        scan = self.data.obs.mergedScans[self.actualScanNumber]
+        size = len(scan.pols[self.actualBBC - 1])
+        return self.scanStacker.selectedChannelRanges(selection, size)
+
     @QtCore.pyqtSlot()
     def __removeAndPlot(self):
-        if self.data is None: return
-        self.data.remove_channels(self.actualBBC, self.actualScanNumber, self.scanStacker.removeChannelsTab)
+        if self.data is None:
+            return
+        try:
+            bounds = self.__scan_channel_ranges(self.scanStacker.removeChannelsTab)
+            self.data.remove_channels(self.actualBBC, self.actualScanNumber, bounds)
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
         self.scanStacker.setRemoveDone()
+        self.__show_scan_decisions()
         self.__plotScanNo(self.actualScanNumber)
 
     @QtCore.pyqtSlot()
@@ -800,25 +840,41 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None: return
         self.data.cancel_removal(self.actualBBC, self.actualScanNumber)
         self.scanStacker.setRemoveDone()
+        self.__show_scan_decisions()
         self.__plotScanNo(self.actualScanNumber)
 
     @QtCore.pyqtSlot()
     def __fitToFinalSpectum(self):
-        if self.data is None: return
-        if len(self.polEnd.fitBoundChannels) != 0:
-            ftBds = self.data.convertVelsToChannels(self.actualBBC-1, self.polEnd.fitBoundChannels)
-            self.data.finalFitBoundChannels = ftBds
-        self.data.fitChebyToFinalSpec(self.actualBBC)
-        # --
+        if self.data is None:
+            return
+        try:
+            ranges = None
+            if self.polEnd.fitBoundChannels:
+                bounds = self.data.convertVelsToChannels(self.actualBBC - 1, self.polEnd.fitBoundChannels)
+                if not bounds:
+                    self.polEnd.fitBoundChannels = []
+                    self.polEnd.setFitDone()
+                    return
+                ranges = [(first, last + 1) for first, last in bounds]
+            self.data.fitChebyToFinalSpec(self.actualBBC, ranges)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.display_message(str(exc))
+            return
+        if ranges is not None:
+            self.data.finalFitBoundChannels = ranges
         self.polEnd.setFitDone()
         self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
 
     @QtCore.pyqtSlot()
     def __removeOnFinalSpectrum(self):
-        if self.data is None: return
-        if (len(self.polEnd.removeChannelsTab)) != 0:
-            rmBds = self.data.convertVelsToChannels(self.actualBBC-1, self.polEnd.removeChannelsTab)
-            self.data.removeChansOnFinalSpectrum(rmBds)
+        if self.data is None:
+            return
+        try:
+            bounds = self.data.convertVelsToChannels(self.actualBBC - 1, self.polEnd.removeChannelsTab)
+            self.data.removeChansOnFinalSpectrum(bounds)
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
         self.polEnd.setRemoveDone()
         self.polEnd.plotSpectrumWOAutoRange(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
 
@@ -834,19 +890,21 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None: return
         if not self.polEnd.isVisible():
             return
+        try:
+            self.data.clearStack(pol='LHC' if self.lhcReduction else 'RHC')
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
         if self.lhcReduction:
-            self.data.clearStack(pol='LHC')
             self.scanStacker.finishPol.setText("  Finish RHC")
             self.polEnd.goToNextPol.setText("  Finish reduction")
             self.lhcReduction = False
             self.scanStacker.autoThreshold = None
         else:
-            self.data.clearStack(pol='RHC')
             self.__finishDataReduction()
             self.scanStacker.autoThreshold = None
             return
 
-        self.scanStacker.autoThrshold = None
         self.scanStacker.perform_automated_reduction.setEnabled(False)
         self.bbcindex += 1
         self.actualBBC = self.BBCs[self.bbcindex]
@@ -867,7 +925,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __finishDataReduction(self):
         if self.data is None: return
-        self.data.bbcs_used = self.BBCs
         # save fits file
         print("-----------------------------------------")
         self.data.saveReducedDataToFits()
@@ -878,14 +935,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # self.layout.removeWidget(self.polEnd)
         # plot
         I,V, LHC, RHC = self.data.getFinalPols()
-        self.finishW.plotPols(self.data.velTab[self.actualBBC-1], I, V, LHC, RHC)
+        self.finishW.plotPols(self.data.velTab[self.data.bbcs_used[0]-1], I, V, LHC, RHC)
         # appear
         # self.layout.addWidget(self.finishW)
         # -- calibration handling --
-        if self.calibrated:
+        if self.data.applied_coefficients['LHC'] is not None:
             self.finishW.setYlabel("Flux density (Jy)")
         else:
-            self.finishW.setYlabel("Antenna temperature")
+            self.finishW.setYlabel("Antenna temperature (K)")
         self.finishW.setVisible(True)
 
     @QtCore.pyqtSlot()
@@ -904,8 +961,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is None: return
         #UI
         self.polEnd.setVisible(False)
-        # self.layout.removeWidget(self.polEnd)
-        # self.layout.addWidget(self.scanStacker, 0, 1)
+        (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(True)
         self.scanStacker.setVisible(True)
 
     @QtCore.pyqtSlot()
@@ -935,6 +991,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.BBCs[0] = index+1
 
         if self.lhcReduction:
+            self.actualBBC = self.BBCs[0]
+            self.data.setActualBBC(self.actualBBC)
             self.scanStacker.autoThreshold = None
             self.scanStacker.newOtherPropsFigure.setTotalFluxDefaultBrush()
             self.scanStacker.perform_automated_reduction.setEnabled(False)
@@ -954,6 +1012,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.BBCs[1] = index+1
 
         if not self.lhcReduction:
+            self.actualBBC = self.BBCs[1]
+            self.data.setActualBBC(self.actualBBC)
             self.scanStacker.autoThreshold = None
             self.scanStacker.newOtherPropsFigure.setTotalFluxDefaultBrush()
             self.scanStacker.perform_automated_reduction.setEnabled(False)
@@ -965,78 +1025,51 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __uncalibrateData(self):
-        if self.data is None: return
-        if self.calibrated:
-            spectr = self.data.uncalibrate(self.lhcReduction)
-            self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], spectr)
-            self.polEnd.setFluxLabel(1)
-            self.calibrated = False
-            self.polEnd.cancelCalibrations.setEnabled(False)
-            self.polEnd.useCalibrations.setEnabled(True)
-        else:
+        if self.data is None or not self.polEnd.isVisible():
             return
+        self.data.uncalibrate(self.lhcReduction)
+        self.__show_final_spectrum()
 
     @QtCore.pyqtSlot()
     def __calibrateData(self):
-        if self.data is None: return
-        if not self.calibrated:
-            spectr = self.data.calibrate(self.lhcReduction)
-            self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], spectr)
-            if self.lhcReduction:
-                self.polEnd.setFluxLabel(self.data.calCoeffLHC)
-            else:
-                self.polEnd.setFluxLabel(self.data.calCoeffRHC)
-            self.calibrated = True
-            self.polEnd.cancelCalibrations.setEnabled(True)
-            self.polEnd.useCalibrations.setEnabled(False)
-        else:
+        if self.data is None or not self.polEnd.isVisible():
             return
+        try:
+            self.data.calibrate(self.lhcReduction)
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
+        self.__show_final_spectrum()
 
     @QtCore.pyqtSlot()
     def __showManualCalCoeffWidget(self):
-        if self.data is None: return
-        if self.lhcReduction:
-            self.calCoeffChanger.setText(self.data.calCoeffLHC)
-        else:
-            self.calCoeffChanger.setText(self.data.calCoeffLHC)
-        # --
+        if self.data is None or not self.polEnd.isVisible():
+            return
+        coefficient = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
+        self.calCoeffChanger.setText(coefficient if coefficient is not None else 1.)
         self.calCoeffChanger.setVisible(True)
 
     @QtCore.pyqtSlot()
     def __setCalCoeffManually(self):
-        if self.data is None: return
-        # --
-        date = self.data.obs.mjd
-        calCoeff = self.calCoeffChanger.getValue()
-        # --
-        # -- prepare: --
-        if self.calibrated:
-            self.data.uncalibrate(self.lhcReduction)
-        # -------------
-        if self.lhcReduction:
-            self.data.calCoeffLHC = calCoeff
-        else:
-            self.data.calCoeffRHC = calCoeff
-        # --
-        spectr = self.data.calibrate(self.lhcReduction)
-        # -- plotting --
-        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], spectr)
-        self.polEnd.plotUsedCalCoeff(date, calCoeff)
-        if self.lhcReduction:
-            self.polEnd.setFluxLabel(self.data.calCoeffLHC)
-        else:
-            self.polEnd.setFluxLabel(self.data.calCoeffRHC)
-        # -- disappear window --
+        if self.data is None or not self.polEnd.isVisible():
+            return
+        coefficient = self.calCoeffChanger.getValue()
+        try:
+            self.data.calibrate(self.lhcReduction, coefficient)
+        except ValueError as exc:
+            self.display_message(str(exc))
+            return
+        self.__set_available_coefficient(coefficient)
+        self.__show_final_spectrum()
         self.calCoeffChanger.setVisible(False)
 
-    '''
-    FOR SHORTCUTS
-    '''
+    # Keyboard shortcuts
+
     @QtCore.pyqtSlot()
     def __updatePlotAfterFitOrderChange(self):
         if self.data is None: return
         if self.scanStacker.isVisible():
-            self.__plotScanNo(self.actualScanNumber)
+            self.__fitAndPlot()
         elif self.polEnd.isVisible():
             self.__fitToFinalSpectum()
 
@@ -1101,31 +1134,28 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def doAutoReduction(self):
-        """
-        This method is to do automated data reduction
-        """
-        if self.data is None: return
-        if self.scanStacker.autoThreshold is None:
+        if self.data is None or self.scanStacker.autoThreshold is None:
             return False
+        try:
+            accepted = self.data.auto_select(self.scanStacker.autoThreshold)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.display_message(str(exc))
+            return False
+        self.__show_scan_decisions()
+        self.__plotScanNo(self.actualScanNumber)
+        if not accepted:
+            self.display_message("No scan passed the automatic selection threshold.")
+        return accepted
 
-        validation_table = []
-        for i in self.data.totalFluxTab[self.actualBBC-1]:
-            if i < self.scanStacker.autoThreshold:
-                validation_table.append(True)
-            else:
-                validation_table.append(False)
+    def __show_scan_decisions(self):
+        figure = self.scanStacker.newOtherPropsFigure
+        figure.setTotalFluxDefaultBrush()
+        for index, status in enumerate(self.data.scans_proceed):
+            if status == 'ADDED':
+                figure.setTotalFluxStacked(index)
+            elif status == 'DISCARDED':
+                figure.setTotalFluxDiscarded(index)
 
-        print("-----------------------------------------")
-        print("-----> AUTO REDUCTION:")
-        for i in range(len(validation_table)):
-            if validation_table[i]:
-                self.data.addToStack(i)
-                print(f"-----> Scan no. {i+1} added")
-            else:
-                print(f"-----> Scan no. {i+1} discarded")
-        print("Automated pol. reduction ended succesfully")
-        print("-----------------------------------------")
-        return True
 
     @QtCore.pyqtSlot()
     def download_caltabs(self):
@@ -1133,14 +1163,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         Downloads caltabs
         """
         if self.data is None: return
-        self.data.download_caltabs()
-        self.__display_download_caltabs_propmpt(self.data.caltabsLoaded)
-        if self.polEnd.isVisible():
-            self.__finishPol()
+        success = self.data.download_caltabs()
+        self.__display_download_caltabs_propmpt(success)
+        if success and self.calibrate and self.polEnd.isVisible():
+            self.__apply_table_calibration()
 
     def __updateLabel(self):
         if self.data is not None:
-            rms = self.data.calculateFitRMS(self.data.polyTabResiduals)
+            rms = self.fit_rms
             snr = self.data.calculateSNR()
             tsys1 = self.data.obs.scans[2*self.actualScanNumber].tsys
             tsys2 = self.data.obs.scans[2*self.actualScanNumber + 1].tsys

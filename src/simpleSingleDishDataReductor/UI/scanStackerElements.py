@@ -211,7 +211,7 @@ class otherPropsFigure(templateFigurePG):
         self.dotTF.setZValue(50)
 
         self.pTSys.setLabel(axis='left', text="Tsys (K)")
-        self.pTotal.setLabel(axis='left', text="Total flux")
+        self.pTotal.setLabel(axis='left', text="Original scan amplitude sum")
         self.pTotal.setLabel(axis='bottom', text="Hours since start")
         # --
         self.pTotal.scene().setMoveDistance(100)

@@ -1,0 +1,439 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from simpleSingleDishDataReductor.data.dataClass import dataContainter
+from simpleSingleDishDataReductor.data.caltabClass import caltab
+
+
+def reduction():
+    data = dataContainter.__new__(dataContainter)
+    data.velTab = np.array([np.arange(7.), np.arange(10., 17.)])
+    data.fitOrder = 1
+    data.actualBBC = 2
+    data.finalFitBoundChannels = [[0, 3], [4, 7]]
+    data.calCoeffLHC, data.calCoeffRHC = 2., 3.
+    data.applied_coefficients = dict(LHC=None, RHC=None)
+    data._working_pol = None
+    data.obs = SimpleNamespace(mergedScans=[None, None])
+    data.clearStackedData()
+    data.meanStack = np.zeros(7)
+    data.finalFitRes = np.zeros(7)
+    return data
+
+
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_baseline_selected_grid_and_protected_line(descending, order):
+    data = reduction()
+    if descending:
+        data.velTab[1] = data.velTab[1, ::-1]
+    x = data.velTab[1]
+    line = np.zeros(7)
+    line[3] = 4.
+    data.finalFitRes = 3 + (x - 10) ** order + line
+    data.fitOrder = order
+    data.fitChebyToFinalSpec(2)
+    np.testing.assert_allclose(data.finalFitRes, line, atol=1e-10, rtol=1e-12)
+
+
+def test_insufficient_baseline_samples_preserves_spectrum():
+    data = reduction()
+    data.finalFitBoundChannels = [[0, 1], [0, 1]]
+    data.finalFitRes = np.arange(7.)
+    with pytest.raises(ValueError, match="distinct"):
+        data.fitChebyToFinalSpec(2)
+    np.testing.assert_array_equal(data.finalFitRes, np.arange(7.))
+
+
+def test_repeated_calibration_and_undo():
+    data = reduction()
+    base = np.linspace(0.1, 0.7, 7)
+    data.finalFitRes = base.copy()
+    for _ in range(3):
+        data.calCoeffLHC = 2.
+        data.calibrate()
+        np.testing.assert_allclose(data.calibrate(), 2 * base, atol=1e-14, rtol=1e-12)
+        data.calCoeffLHC = 4.
+        np.testing.assert_allclose(data.calibrate(), 4 * base, atol=1e-14, rtol=1e-12)
+        np.testing.assert_array_equal(data.uncalibrate(), base)
+
+
+def test_calibration_bounds(tmp_path):
+    lhc, rhc = tmp_path / "L", tmp_path / "R"
+    lhc.write_text("0.25 2\n1.25 4\n")
+    rhc.write_text("0.75 5\n2.25 8\n")
+    table = caltab("local", [str(lhc), str(rhc)], [5., 8.])
+    with pytest.raises(ValueError, match="coverage"):
+        table.findCoeffs(50000.25)
+    np.testing.assert_allclose(table.findCoeffs(50000.75), (3, 5), atol=1e-14, rtol=1e-12)
+
+
+def test_stack_discards_actual_contribution():
+    data = reduction()
+    data.fitChebyForScan = lambda bbc, order, scan: (None, None, np.full(7, 2. + scan))
+    data.addToStack(0)
+    data.addToStack(1)
+    data.discardFromStack(0)
+    assert data.scansInStack == [1]
+    np.testing.assert_array_equal(data.calculateSpectrumFromStack(), np.full(7, 3.))
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_velocity_interval_exact_bounds(descending):
+    data = reduction()
+    if descending:
+        data.velTab[1] = data.velTab[1, ::-1]
+    assert data.convertVelsToChannels(1, [[16., 10.]]) == [[0, 6]]
+
+
+@pytest.mark.parametrize("onoff", [True, False])
+def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
+    from astropy.io import fits
+
+    monkeypatch.chdir(tmp_path)
+    data = reduction()
+    data.isOnOff = onoff
+    scan = SimpleNamespace(
+        rest=np.array([100., 200.]), vlsr=np.zeros(2), bw=np.array([4., 8.]),
+        sourcename="synthetic", isotime="2020-01-01T00:00:00", NNch=7 if onoff else 14,
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+        tsys=[1000., 2000.],
+    )
+    data.obs.scans = [scan]
+    data.obs.mjd = 50000.
+    data.bbcs_used = [2, 2]
+    data.velTab = data._dataContainter__generateVelTab()
+    data.finalLHC = np.arange(7.)
+    data.finalRHC = np.arange(7.) + 2
+    data.saveReducedDataToFits()
+    with fits.open(next(tmp_path.glob("*.fits"))) as hdus:
+        header = hdus[1].header
+        assert header["RESTFRQ"] == 200e6
+        half_band = 4. if onoff else 2.
+        assert header["FRQ_BEG"] == 200. - half_band
+        assert header["FRQ_END"] == 200. + half_band
+        assert header["FRQ_RANG"] == 2 * half_band
+        assert header["TUNIT1"] == header["TUNIT2"] == "K"
+        speed = 299792.458
+        np.testing.assert_allclose(
+            [header["VEL_BEG"], header["VEL_END"]],
+            [speed * half_band / 200., -speed * half_band / 200.],
+            atol=1e-9, rtol=0,
+        )
+        np.testing.assert_array_equal(hdus[1].data["Pol 1"], np.arange(7.)[::-1])
+
+        np.testing.assert_array_equal(hdus[1].data["Pol 2"], (np.arange(7.) + 2)[::-1])
+
+
+def test_identical_grids_preserve_legacy_baseline():
+    data = reduction()
+    x = data.velTab[1]
+    data.velTab[0] = x
+    line = np.zeros(7)
+    line[3] = 4.
+    data.finalFitRes = 3 + 2 * x + line
+    fit_indices = [0, 1, 2, 4, 5, 6]
+    legacy = data.finalFitRes - np.polyval(
+        np.polyfit(x[fit_indices], data.finalFitRes[fit_indices], 1),
+        np.linspace(data.velTab.min(), data.velTab.max(), 7),
+    )
+    data.fitChebyToFinalSpec(2)
+    np.testing.assert_allclose(data.finalFitRes, legacy, atol=1e-10, rtol=1e-12)
+
+
+def test_fit_ignores_nonfinite_samples_and_unions_overlaps():
+    data = reduction()
+    data.finalFitBoundChannels = [[0, 3], [3, 1], [4, 7]]
+    spectrum = 1 + 2 * data.velTab[1]
+    spectrum[0] = np.nan
+    spectrum[3] += 5
+    data.finalFitRes = spectrum
+    data.fitChebyToFinalSpec(2)
+    np.testing.assert_allclose(data.finalFitRes, [np.nan, 0, 0, 5, 0, 0, 0],
+                               atol=1e-10, rtol=1e-12, equal_nan=True)
+
+
+@pytest.mark.parametrize("coefficient", [0., -1., np.nan, np.inf, -np.inf])
+def test_invalid_calibration_preserves_previous_application(coefficient):
+    data = reduction()
+    data.finalFitRes = np.arange(7.)
+    data.calibrate(coefficient=2.)
+    with pytest.raises(ValueError, match="finite and positive"):
+        data.calibrate(coefficient=coefficient)
+    assert data.applied_coefficients == {"LHC": 2., "RHC": None}
+    np.testing.assert_array_equal(data.finalFitRes, 2 * np.arange(7.))
+
+
+def compatible_pair():
+    data = reduction()
+    data.velTab[0] = data.velTab[1]
+    data.freqTab = np.tile(np.linspace(200, 201, 7), (2, 1))
+    data.obs.scans = [SimpleNamespace(rest=[200., 200.])]
+    data.bbcs_used = [None, None]
+    return data
+
+
+def test_independent_calibration_and_mixed_units():
+    data = compatible_pair()
+    x = np.arange(7.)
+    data.finalFitRes = x
+    data.calibrate(coefficient=1.)
+    data.clearStack("LHC")
+    data.setActualBBC(1)
+    data.finalFitRes = x + 1
+    with pytest.raises(ValueError, match="same calibration units"):
+        data.clearStack("RHC")
+    np.testing.assert_array_equal(data.finalFitRes, x + 1)
+    assert data.bbcs_used == [2, None]
+    data.calibrate(lhc=False)
+    data.clearStack("RHC")
+    assert data.applied_coefficients == {"LHC": 1., "RHC": 3.}
+    i, v, lhc, rhc = data.getFinalPols()
+    np.testing.assert_array_equal(lhc, x)
+    np.testing.assert_array_equal(rhc, 3 * x + 3)
+    np.testing.assert_array_equal(i, 2 * x + 1.5)
+    np.testing.assert_array_equal(v, 2 * x + 3)
+
+
+@pytest.mark.parametrize("mismatch", ["rest", "frequency", "velocity", "shape"])
+def test_reject_incompatible_grids(mismatch):
+    data = compatible_pair()
+    data.bbcs_used = [2, 1]
+    data.finalLHC = np.arange(7.)
+    data.finalRHC = np.arange(7.)
+    if mismatch == "shape":
+        data.finalRHC = np.arange(6.)
+    elif mismatch == "rest":
+        data.obs.scans[0].rest[0] += 1
+    elif mismatch == "frequency":
+        data.freqTab[0] += 0.001
+    else:
+        data.velTab[0] = data.velTab[0, ::-1]
+    with pytest.raises(ValueError, match="grid"):
+        data.getFinalPols()
+
+
+def test_calibration_selects_bbc_band_and_polarization(tmp_path):
+    lhc, rhc = tmp_path / "L", tmp_path / "R"
+    lhc.write_text("0.25 2\n1.25 4\n")
+    rhc.write_text("0.75 5\n2.25 8\n")
+    data = reduction()
+    data.obs.scans = [SimpleNamespace(rest=[6000., 22000.])]
+    data.obs.mjd = 50000.5
+    low = caltab("low", [lhc, rhc], [5., 8.])
+    high = caltab("high", [rhc, lhc], [20., 25.])
+    data.caltabs = [low, high]
+    assert data.findCalCoefficients(lhc=False) == (high, 2.5)
+    with pytest.raises(ValueError, match="LHC.*coverage"):
+        data.findCalCoefficients(lhc=True)
+    data.setActualBBC(1)
+    assert data.findCalCoefficients(lhc=True) == (low, 2.5)
+    assert low.coefficient(50000.25, True) == 2.
+    assert low.coefficient(50001.25, True) == 4.
+    for date in (50000.249, 50001.251, np.nan, np.inf):
+        with pytest.raises(ValueError, match="coverage|finite"):
+            low.coefficient(date, True)
+    assert low.coefficient(50000.1, True, use_nearest=True) == 2.
+    assert low.coefficient(50003., False, use_nearest=True) == 8.
+    assert low.coefficient(50000.75, True, use_nearest=True) == 3.
+    with pytest.raises(ValueError, match="finite"):
+        low.coefficient(np.nan, True, use_nearest=True)
+    data.caltabs.append(caltab("overlap", [lhc, rhc], [5.5, 7.]))
+    with pytest.raises(ValueError, match="Multiple calibration tables"):
+        data.findCalCoefficients()
+
+
+@pytest.mark.parametrize("rows, error", [
+    ("# empty", "Empty"),
+    ("nan 1", "finite"),
+    ("inf 1", "finite"),
+    ("1 nan", "finite and positive"),
+    ("1 inf", "finite and positive"),
+    ("1 0", "finite and positive"),
+    ("1 -1", "finite and positive"),
+])
+def test_invalid_calibration_tables(tmp_path, rows, error):
+    path = tmp_path / "table"
+    path.write_text(rows)
+    with pytest.raises(ValueError, match=error):
+        caltab("bad", [path, path], [5., 8.])
+
+
+def test_one_epoch_table_only_covers_its_exact_date(tmp_path):
+    path = tmp_path / "table"
+    path.write_text("2.125 1")
+    table = caltab("single", [path, path], [5., 8.])
+    assert table.getMinEpoch() == table.getMaxEpoch() == 50002.125
+    assert table.findCoeffs(50002.125) == (1., 1.)
+    with pytest.raises(ValueError, match="coverage"):
+        table.findCoeffs(50002.126)
+
+
+def test_stack_mean_duplicates_and_rollback():
+    data = reduction()
+    data.fitChebyForScan = lambda bbc, order, scan: (None, None, np.full(7, 2. + 2 * scan))
+    data.addToStack(0)
+    data.addToStack(1)
+    data.addToStack(0)
+    assert data.scansInStack == [0, 1]
+    np.testing.assert_array_equal(data.calculateSpectrumFromStack(), np.full(7, 3.))
+    data.finalFitRes = np.arange(7.)
+    data.calculateSNR()
+    np.testing.assert_array_equal(data.finalFitRes, np.arange(7.))
+
+    def fail(*args):
+        raise ValueError("failed fit")
+
+    data.fitChebyForScan = fail
+    with pytest.raises(ValueError, match="failed fit"):
+        data.addToStack(0)
+    assert data.scans_proceed == ["ADDED", "ADDED"]
+    np.testing.assert_array_equal(data.stack_mean(), np.full(7, 3.))
+    data.deleteFromStack(1)
+    with pytest.raises(ValueError, match="failed fit"):
+        data.addToStack(1)
+    assert data.scans_proceed == ["ADDED", "DISCARDED"]
+    assert data.scansInStack == [0]
+    data.clearStackedData()
+    assert data.scans_proceed == ["NOT_PROCEEDED"] * 2
+    with pytest.raises(ValueError, match="nonempty"):
+        data.calculateSpectrumFromStack()
+    assert not data.finalFitRes.size
+
+
+def test_repeated_auto_selection_replaces_all_decisions():
+    data = reduction()
+    data.totalFluxTab = np.array([[0., 0.], [1., 3.]])
+    data.fitChebyForScan = lambda bbc, order, scan: (None, None, np.full(7, 2. + 2 * scan))
+    assert data.auto_select(4.)
+    assert data.scansInStack == [0, 1]
+    assert data.auto_select(3.)
+    assert data.scansInStack == [0]
+    assert data.scans_proceed == ["ADDED", "DISCARDED"]
+    np.testing.assert_array_equal(data.calculateSpectrumFromStack(), np.full(7, 2.))
+    assert not data.auto_select(1.)
+    assert data.scansInStack == []
+    assert data.scans_proceed == ["DISCARDED", "DISCARDED"]
+    with pytest.raises(ValueError, match="nonempty"):
+        data.calculateSpectrumFromStack()
+    assert not data.finalFitRes.size
+
+
+def test_scan_edit_requires_reacceptance_and_undo_invalidates():
+    data = reduction()
+    data.isOnOff = True
+    data.fitOrder = 0
+    data.fitBoundsChannels = [[7, 1]]
+    scan = SimpleNamespace(pols=np.array([[0.] * 7, [0., 0., 7., 0., 0., 0., 0.]]))
+    scan.backupPols = scan.pols.copy()
+    scan.cancel_remove = lambda bbc: np.copyto(scan.pols[bbc - 1], scan.backupPols[bbc - 1])
+    data.obs.mergedScans[0] = scan
+    data.addToStack(0)
+    legacy_residual = [-1., -1., 6., -1., -1., -1., -1.]
+    np.testing.assert_allclose(data.stack_mean(), legacy_residual, atol=1e-14, rtol=1e-12)
+    with pytest.raises(ValueError, match="outside"):
+        data.remove_channels(2, 0, [[3, 3], [0, 1]])
+    assert data.scansInStack == [0]
+    np.testing.assert_array_equal(scan.pols, scan.backupPols)
+    data.remove_channels(2, 0, [[3, 3]])
+    assert data.scansInStack == []
+    assert data.scans_proceed[0] == "NOT_PROCEEDED"
+    data.addToStack(0)
+    np.testing.assert_array_equal(data.stack_mean(), np.zeros(7))
+    data.cancel_removal(2, 0)
+    assert data.scansInStack == []
+    data.addToStack(0)
+    np.testing.assert_allclose(data.stack_mean(), legacy_residual, atol=1e-14, rtol=1e-12)
+
+
+@pytest.mark.parametrize("bounds", [[np.nan, 12.], [12., np.inf]])
+def test_invalid_velocity_bounds(bounds):
+    data = reduction()
+    with pytest.raises(ValueError, match="finite pairs"):
+        data.convertVelsToChannels(1, [bounds])
+
+
+def test_interpolation_overlaps_and_edge_channels():
+    data = reduction()
+    data.finalFitRes = [90., 2., -10., -11., -12., 10., 99.]
+    data.removeChansOnFinalSpectrum([[3, 2], [3, 4], [6, 6], [0, 0]])
+    np.testing.assert_array_equal(data.finalFitRes, [2., 2., 4., 6., 8., 10., 10.])
+    with pytest.raises(ValueError, match="outside"):
+        data.removeChansOnFinalSpectrum([[2, 3], [-1, 1]])
+    np.testing.assert_array_equal(data.finalFitRes, [2., 2., 4., 6., 8., 10., 10.])
+    with pytest.raises(ValueError, match="outside the selection"):
+        data.removeChansOnFinalSpectrum([[0, 6]])
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_velocity_intervals_include_only_in_range_channel_centers(descending):
+    data = reduction()
+    if descending:
+        data.velTab[1] = data.velTab[1, ::-1]
+    expected = [[3, 5], [6, 6]] if descending else [[1, 3], [0, 0]]
+    assert data.convertVelsToChannels(1, [[13.4, 10.1], [10., 10.]]) == expected
+    assert data.convertVelsToChannels(1, [[10.1, 10.9], [0., 9.]]) == []
+    expected = [[5, 6], [0, 1]] if descending else [[0, 1], [5, 6]]
+    assert data.convertVelsToChannels(1, [[11., 0.], [15., 20.]]) == expected
+
+
+def test_frequency_switch_keeps_legacy_fold_sign_and_scale():
+    data = reduction()
+    data.isOnOff = False
+    data.fitBoundsChannels = [[1, 2], [13, 14]]
+    channels = np.arange(1., 15.)
+    baseline = 3. + .5 * channels
+    spectrum = baseline.copy()
+    spectrum[3] += 8.
+    spectrum[10] += 2.
+    data.obs.mergedScans[0] = SimpleNamespace(pols=np.array([baseline, spectrum]))
+    x, fitted, folded = data.fitChebyForScan(2, 1, 0)
+    expected = np.zeros(7)
+    expected[3] = 3.
+    np.testing.assert_array_equal(x, channels)
+    np.testing.assert_allclose(fitted, baseline, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(folded, expected, atol=1e-12, rtol=1e-12)
+
+
+def test_failed_auto_selection_leaves_previous_membership():
+    data = reduction()
+    data.totalFluxTab = np.array([[0., 0.], [1., 3.]])
+
+    def fit(bbc, order, scan):
+        if scan == 1:
+            raise ValueError("failed fit")
+        return None, None, np.ones(7)
+
+    data.fitChebyForScan = fit
+    assert data.auto_select(2.)
+    with pytest.raises(ValueError, match="failed fit"):
+        data.auto_select(4.)
+    assert data.scansInStack == [0]
+    assert data.scans_proceed == ["ADDED", "DISCARDED"]
+    np.testing.assert_array_equal(data.stack_mean(), np.ones(7))
+
+
+def test_calibration_sorts_epoch_coefficient_pairs(tmp_path):
+    lhc, rhc = tmp_path / "L", tmp_path / "R"
+    lhc.write_text("3.25 9\n1.25 3\n2.25 7\n")
+    rhc.write_text("4.5 8\n2.5 2\n")
+    table = caltab("unordered", [lhc, rhc], [5., 8.])
+    np.testing.assert_array_equal(table.lhcMJDTab, [50001.25, 50002.25, 50003.25])
+    np.testing.assert_array_equal(table.lhcCoeffsTab, [3., 7., 9.])
+    assert table.coefficient(50001.75, True) == 5.
+    assert table.coefficient(50003.5, False) == 5.
+    assert table.coefficient(50000., False, use_nearest=True) == 2.
+
+
+def test_calibration_keeps_last_row_for_each_duplicate_epoch(tmp_path):
+    lhc, rhc = tmp_path / "L", tmp_path / "R"
+    lhc.write_text("3 8\n1 2\n3 10\n1 4\n")
+    rhc.write_text("1 5\n3 7\n1 6\n")
+    table = caltab("duplicates", [lhc, rhc], [5., 8.])
+    np.testing.assert_array_equal(table.lhcMJDTab, [50001., 50003.])
+    np.testing.assert_array_equal(table.rhcMJDTab, [50001., 50003.])
+    assert table.findCoeffs(50001.) == (4., 6.)
+    assert table.findCoeffs(50002.) == (7., 6.5)
+    assert table.findCoeffs(50003.) == (10., 7.)

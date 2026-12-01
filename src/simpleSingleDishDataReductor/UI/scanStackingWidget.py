@@ -6,7 +6,8 @@ Class, that holds the scan stacking widget:
 -> labels: scans, tsys, rms, snr, peak
 """
 
-#from tkinter import Y
+from math import ceil, floor, isfinite
+
 from PyQt6 import QtWidgets, QtGui
 from PyQt6.QtGui import QAction
 
@@ -266,15 +267,25 @@ class scanStackingWidget(custom_widget):
 
     # ---- clicking and fitting ----
     def __onClick(self, event):
-        try:
-            mp = self.newScanFigure.pTop.vb.mapSceneToView(event.scenePos())
-            x = int(mp.x())
-        except:
+        axis = self.newScanFigure.fullYScanPlots["continuum"].xData
+        if axis is None or not len(axis):
             return
-        if x is None:
-            return
-        self.__makeAfterClickActionOnSpectrumPlot(x)
-        
+        point = self.newScanFigure.pTop.vb.mapSceneToView(event.scenePos())
+        x = point.x()
+        if isfinite(x):
+            self.__makeAfterClickActionOnSpectrumPlot(x)
+
+    def selectedChannelRanges(self, ranges, channel_count):
+        """Intersect clicked intervals with the one-based channel grid."""
+        selected = []
+        for first, last in ranges:
+            lower, upper = sorted((first, last))
+            start = max(1, ceil(lower))
+            end = min(channel_count, floor(upper))
+            if start <= end:
+                selected.append([start, end])
+        return selected
+
     def __onClickAuto(self, event):
         if self.autoRedMode:
             mp = self.newOtherPropsFigure.pTotal.vb.mapSceneToView(event.scenePos())

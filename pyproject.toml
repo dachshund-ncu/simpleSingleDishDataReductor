@@ -23,6 +23,9 @@ dependencies = [
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git@main"
 ]
 
+[dependency-groups]
+dev = ["pytest"]
+
 [project.gui-scripts]
 ssddr = "simpleSingleDishDataReductor.__main__:main"
 

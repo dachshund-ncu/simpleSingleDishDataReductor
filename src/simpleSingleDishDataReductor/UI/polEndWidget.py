@@ -261,10 +261,10 @@ class polEndWidget(custom_widget):
         self.newPolEndFig.clearVlines()
 
     def setFluxLabel(self, calCoeff):
-        if calCoeff == 1:
+        if calCoeff is None:
             self.newPolEndFig.setLabelY("Antenna Temperature (K)")
         else:
-            self.newPolEndFig.setLabelY("F = " + str(round(calCoeff,2)) + ' * Ta')
+            self.newPolEndFig.setLabelY(f"Flux density (Jy), F = {calCoeff:g} × Ta")
 
 class polEndFigurePG(templateFigurePG):
     def __init__(self, parent=None):
@@ -343,4 +343,7 @@ class calTabFigure(templateFigurePG):
         self.caltabPlot.setData(x,y)
     
     def plotUsedCalCoeff(self, x,y):
-        self.usedCalCoeffPlot.setData([x], [y])
+        if y is None:
+            self.usedCalCoeffPlot.setData([], [])
+        else:
+            self.usedCalCoeffPlot.setData([x], [y])
