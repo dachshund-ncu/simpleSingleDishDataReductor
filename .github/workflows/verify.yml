@@ -7,13 +7,24 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      UV_GIT_LFS: 'true'
     strategy:
       matrix:
         python: ['3.11', '3.12']
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Git LFS
+        run: |
+          if ! git lfs version; then
+            sudo apt-get update
+            sudo apt-get install -y git-lfs
+            git lfs version
+          fi
+          git lfs install
       - uses: astral-sh/setup-uv@v6
         with:
+          version: '0.11.7'
           enable-cache: true
       - run: uv python install "${{ matrix.python }}"
       - run: uv lock --check

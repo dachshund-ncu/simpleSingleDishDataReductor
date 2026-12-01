@@ -25,6 +25,8 @@
 
 ## Build and verification
 
+- Use uv 0.11.7 locally to match CI. Install Git LFS, initialize it with `git lfs install`, and export `UV_GIT_LFS=true` before running uv. Git LFS support is intentional for Git dependencies. Keep explicit `lfs = true` source settings even when a pinned revision has no LFS objects. uv records the effective LFS setting in the lockfile's Git source URLs, so changing that setting can invalidate the lockfile.
+
 - `pyproject.toml` declares Python 3.11 or newer and the Hatchling build backend. `.python-version` selects 3.12. Declare direct runtime, development and build dependencies in `pyproject.toml`. Use `uv sync --locked` and keep `uv.lock` current. Update the upstream pin only when the task calls for it.
 - Use `uv lock --check` when validating dependency metadata and `uvx ruff@0.15.10 check src tests` for the configured static checks. Use `uv build` for the wheel and source distribution. Linux CI checks Python 3.11 and 3.12, the unit suite, static checks and help and resources from an installed wheel. When the necessary packages are available, build from a temporary source copy and check the wheel entry point and packaged resources. Report missing dependencies, Qt plugins or astronomy reference data when they block a check.
 - `tests/sample_data/` and `tests/sample_data_k/` hold observational archives. For smoke tests, the audit exercised `sample_data/g30p398_20160517.tar.bz2` in frequency-switch mode and `sample_data_k/g111p25_20170318.tar.bz2` in on-off mode. These runs verified execution and FITS readability. Expected scientific outputs still need independent validation.
