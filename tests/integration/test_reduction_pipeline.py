@@ -1,6 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import os
 from pathlib import Path
+from tarfile import ReadError
+from threading import Barrier, Event, Lock, local
 
 import numpy as np
 import pytest
@@ -9,6 +12,7 @@ from astropy.io import fits
 from astropy.utils import data, iers
 
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
+from simpleSingleDishDataReductor.data.exports import observation_stem
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -489,3 +493,153 @@ def test_async_calibration_refresh_and_preferences(local_observation_environment
         await_finished()
         window.close()
         sip.delete(window)
+
+
+def _concurrent_observation_result(case, checkpoint=lambda: None, *, loaded=lambda: None, export=True):
+    archive, onoff, pairs, channels = case
+    reducer = dataContainter(None, str(ROOT / "tests" / archive), onoff,
+                             load_calibration=False, bbcs=(3, 2))
+    loaded()
+    assert len(reducer.obs.mergedScans) == pairs
+    assert reducer.velTab.shape == (4, channels)
+    result = []
+    for pol, bbc in zip(("LHC", "RHC"), (3, 2)):
+        checkpoint()
+        reducer.select_polarization(pol)
+        for scan in range(pairs - 1):
+            reducer.addToStack(scan)
+        reducer.discardFromStack(pairs - 1)
+        assert reducer.scansInStack == list(range(pairs - 1))
+        assert reducer.scans_proceed == ["ADDED"] * (pairs - 1) + ["DISCARDED"]
+        reducer.calculateSpectrumFromStack(pol)
+        reducer.fitChebyToFinalSpec(bbc)
+        result.append((np.array(reducer.stack), reducer.meanStack.copy(), reducer.finalFitRes))
+        reducer.clearStack(pol)
+    checkpoint()
+    filename = None
+    if export:
+        reducer.saveReducedDataToFits()
+        filename = observation_stem(reducer.obs) + ".fits"
+    return reducer, result, filename
+
+
+@pytest.mark.parametrize("same_archive", [False, True])
+def test_concurrent_observations(same_archive, local_observation_environment, monkeypatch):
+    from ncu_salsa_rt4 import ScanSet
+
+    root = local_observation_environment
+    cases = (CASES[0], CASES[0] if same_archive else CASES[1])
+    oracle = root / "sequential"
+    oracle.mkdir()
+    with monkeypatch.context() as patch:
+        patch.chdir(oracle)
+        sequential = [_concurrent_observation_result(case) for case in cases]
+
+    rendezvous = Barrier(2, timeout=30)
+    lock = Lock()
+    paths = {}
+    worker = local()
+    first_loaded = Event()
+    unpack = ScanSet._ScanSet__unpack_archive
+
+    def observe_extraction(reader, archive, directory):
+        files = unpack(reader, archive, directory)
+        assert Path.cwd() == root
+        with lock:
+            paths[worker.index] = Path(directory)
+        rendezvous.wait()
+        assert len(set(paths.values())) == 2
+        assert all(path.is_dir() for path in paths.values())
+        assert all(Path(file).is_file() for file in files)
+        rendezvous.wait()
+        return files
+
+    process = ScanSet._process_single_scan
+
+    def observe_processing(reader, scan, *args):
+        index = args[-1]
+        if index == 0:
+            rendezvous.wait()
+        if scan is reader.scans[-1] and worker.index == 1:
+            assert first_loaded.wait(30)
+            assert not paths[0].exists()
+            assert paths[1].is_dir()
+            assert Path(scan.fname).is_file()
+        return process(reader, scan, *args)
+
+    def reduce_worker(index, case):
+        worker.index = index
+
+        def loaded():
+            if index == 0:
+                assert not paths[0].exists()
+                first_loaded.set()
+
+        return _concurrent_observation_result(case, rendezvous.wait, loaded=loaded,
+                                              export=not same_archive or index == 0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ScanSet, "_ScanSet__unpack_archive", observe_extraction)
+        patch.setattr(ScanSet, "_process_single_scan", observe_processing)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(reduce_worker, index, case) for index, case in enumerate(cases)]
+            concurrent = [future.result(timeout=90) for future in futures]
+
+    assert Path.cwd() == root
+    assert all(not path.exists() for path in paths.values())
+    for (expected, stages, reference), (actual, results, filename) in zip(sequential, concurrent):
+        product_directory = root
+        if filename is None:
+            # Give the second same-archive product its own directory after workers join.
+            product_directory = root / "second-product"
+            product_directory.mkdir()
+            with monkeypatch.context() as patch:
+                patch.chdir(product_directory)
+                actual.saveReducedDataToFits()
+            filename = observation_stem(actual.obs) + ".fits"
+        assert actual.bbcs_used == expected.bbcs_used == [3, 2]
+        assert actual.saved_calibration == expected.saved_calibration
+        assert actual.obs.mjd == expected.obs.mjd
+        for attribute in ("velTab", "freqTab"):
+            np.testing.assert_allclose(getattr(actual, attribute), getattr(expected, attribute),
+                                       atol=1e-9, rtol=0)
+        for expected_stage, actual_stage in zip(stages, results):
+            for expected_array, actual_array in zip(expected_stage, actual_stage):
+                np.testing.assert_allclose(actual_array, expected_array, atol=1e-12, rtol=1e-10)
+        np.testing.assert_allclose(actual.getFinalPols(), expected.getFinalPols(), atol=1e-12, rtol=1e-10)
+        assert filename == reference
+        with fits.open(product_directory / filename) as hdus, fits.open(oracle / reference) as baseline:
+            hdus.verify("exception")
+            assert hdus[1].header == baseline[1].header
+            for name in hdus[1].columns.names:
+                np.testing.assert_allclose(hdus[1].data[name], baseline[1].data[name],
+                                           atol=1e-12, rtol=6e-8)
+
+    first, second = (item[0] for item in concurrent)
+    left, right = first.obs.mergedScans[0], second.obs.mergedScans[0]
+    for attr in ("pols", "backupPols"):
+        assert not np.shares_memory(getattr(left, attr), getattr(right, attr))
+    preserved = right.pols.copy()
+    first.remove_channels(3, 0, [(80, 90)])
+    assert not np.array_equal(left.pols, left.backupPols)
+    np.testing.assert_array_equal(right.pols, preserved)
+    first.cancel_removal(3, 0)
+    np.testing.assert_array_equal(left.pols, left.backupPols)
+
+    invalid = root / "invalid.tar.bz2"
+    invalid.write_bytes(b"invalid archive")
+    failed_paths = []
+
+    def observe_failed_extraction(reader, archive, directory):
+        failed_paths.append(Path(directory))
+        return unpack(reader, archive, directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ScanSet, "_ScanSet__unpack_archive", observe_failed_extraction)
+        with pytest.raises(ReadError):
+            dataContainter(None, str(invalid), load_calibration=False)
+    assert len(failed_paths) == 1
+    assert not failed_paths[0].exists()
+    assert Path.cwd() == root
+    np.testing.assert_array_equal(right.pols, preserved)
+    assert np.isfinite(second.fitChebyForScan(2, second.fitOrder, 0)[2]).all()

@@ -10,6 +10,13 @@
 - The upstream reader owns archive parsing, raw-scan processing and pairing. Consult the revision recorded in `uv.lock` when checking upstream behavior.
 - See [AUDIT.md](AUDIT.md) for the architecture, known defects, measured performance and modernization priorities. Check each finding against the current code before acting on it.
 
+## Reduction session isolation
+
+- Multiple independent reduction sessions may coexist in one Python process. Keep the reduction core independent of Qt and give each session ownership of its mutable observation state, BBC and polarization selections, scan membership, fit settings, edits, calibration state and completed spectra.
+- Keep mutable NumPy arrays independent across sessions, including merged spectra, undo buffers, residuals and working spectra. Shared calibration resources must provide complete, consistent snapshots. Safely shared read-only inputs are allowed.
+- Verify that concurrent operations on different sessions preserve numerical equivalence with sequential execution. Concurrent mutation of one session is unsupported unless implemented and tested explicitly. Document any upstream thread-safety limits and keep process-wide astronomy configuration and the working directory stable during reduction.
+- Legacy exports resolve filenames relative to the process working directory and replace an existing product with the same name. Future batch interfaces must provide explicit destinations and account for collisions without changing directories from worker threads.
+
 ## Calibration and application preferences
 
 - `data/calibration_cache.py` provides Qt-independent `CalibrationCache.load()` and `refresh()`. Inject a Requests-compatible GET callable for tests. The packaged `caltabPaths.ini` defines the source URLs and GHz ranges. `data/caltabClass.py` is the shared parser and evaluates coefficients for each polarization.

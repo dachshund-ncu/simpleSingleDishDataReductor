@@ -87,7 +87,8 @@ class dataContainter:
         return self.calibration_cache
 
     def replace_calibration_tables(self, tables):
-        self.caltabs = tables
+        """Adopt a stable collection of table objects treated as read-only."""
+        self.caltabs = tuple(tables)
         for pol in self.available_calibration:
             setattr(self, f"calCoeff{pol}", None)
         self.available_calibration.clear()
@@ -101,7 +102,7 @@ class dataContainter:
         return True
 
     def __load_caltabs_wrapper(self):
-        self.caltabs = self._calibration_service().load()
+        self.replace_calibration_tables(self._calibration_service().load())
 
     def export_scans(self) -> str:
         payload = [
