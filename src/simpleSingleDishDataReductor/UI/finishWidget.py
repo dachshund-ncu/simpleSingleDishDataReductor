@@ -29,7 +29,7 @@ class finishWidgetP(QtWidgets.QWidget):
         super().__init__()
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
-        self.layout.setSpacing(5)
+        self.layout.setSpacing(8)
         self.layout.setContentsMargins(0,0,0,0)
         #self.fig = finishFigure()
         self.fig = newFinishFigure(self)
@@ -62,9 +62,9 @@ class finishWidgetP(QtWidgets.QWidget):
         bind_icon(self.properties, "gears-solid")
 
     def __wrapFiguresInWidgets(self):
-        self.figWidget = Panel()
+        self.figWidget = Panel(surface="view")
         layoutTmp = QtWidgets.QVBoxLayout(self.figWidget)
-        layoutTmp.setContentsMargins(3, 3, 3, 3)
+        layoutTmp.setContentsMargins(6, 6, 6, 6)
         self.gridWarning = QtWidgets.QLabel()
         self.gridWarning.setObjectName("gridWarning")
         self.gridWarning.setWordWrap(True)

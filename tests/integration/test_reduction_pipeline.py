@@ -171,7 +171,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         for array, expected in zip(spectra(), snapshots, strict=True):
             np.testing.assert_array_equal(array, expected)
         assert plot.viewRange() == ranges
-        assert plot.getAxis("left").textPen().color() == QColor(plot_color(next_theme, "text"))
+        assert plot.getAxis("left").textPen().color() == QColor(plot_color(next_theme, "axis"))
 
     try:
         # Exercise the real prompt with a local table newer than the observation.

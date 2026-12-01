@@ -10,7 +10,7 @@ def test_packaged_appearance(tmp_path, monkeypatch, theme):
     from PyQt6.QtGui import QColor, QPalette
     from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
 
-    from simpleSingleDishDataReductor.UI.appearance import stylesheet
+    from simpleSingleDishDataReductor.UI.appearance import COLORS, stylesheet
     from simpleSingleDishDataReductor.UI.icons import load_icon
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.plot_style import plot_color
@@ -37,14 +37,24 @@ def test_packaged_appearance(tmp_path, monkeypatch, theme):
         pixels = {svg.pixelColor(x, y).name()
                   for x in range(svg.width()) for y in range(svg.height())
                   if svg.pixelColor(x, y).alpha() == 255}
-        assert ("#ffffff" if theme == "dark" else "#382832") in pixels
+        assert COLORS[theme]["icon"] in pixels
+        disabled = icon.pixmap(QSize(20, 20), 1.25, icon.Mode.Disabled).toImage()
+        assert disabled.width() == 25
+        assert QColor(COLORS[theme]["disabled"]) in (
+            disabled.pixelColor(x, y) for x in range(disabled.width()) for y in range(disabled.height())
+        )
 
         figure = window.finishW.fig
         assert figure.backgroundBrush().style() == Qt.BrushStyle.NoBrush
         assert window.scanStacker.addToStack.iconSize() == QSize(20, 20)
         assert window.scanStacker.scanTbar.iconSize() == QSize(26, 26)
         assert figure.plotRHC.opts["pen"].color() == QColor(plot_color(theme, "accepted"))
-        assert figure.p.legend.labelTextColor() == QColor(plot_color(theme, "text"))
+        assert figure.p.legend.labelTextColor() == QColor(plot_color(theme, "axis"))
+        for side in ("top", "right"):
+            axis = figure.p.getAxis(side)
+            assert axis.isVisible()
+            assert not axis.style["showValues"]
+            assert axis.pen().color() == QColor(plot_color(theme, "axis"))
 
         message = QMessageBox(window)
         for dialog in (window.calCoeffChanger, window.orderChanger, window.about_view, message):
@@ -66,7 +76,7 @@ def test_packaged_appearance(tmp_path, monkeypatch, theme):
         assert window.calCoeffChanger.isVisible()
         assert window.calCoeffChanger.getValue() == 2.5
         assert window.calCoeffChanger.palette().color(QPalette.ColorRole.WindowText) == QColor(
-            "#f4eff1" if replacement == "dark" else "#21191d"
+            COLORS[replacement]["text"]
         )
         assert window.scanStacker.addToStack.icon().cacheKey() == load_icon(
             "check-solid", replacement
@@ -88,7 +98,7 @@ def test_idle_reduction_buttons_leave_background_and_border_transparent(theme):
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
-    from simpleSingleDishDataReductor.UI.appearance import ACCENTS, apply_theme
+    from simpleSingleDishDataReductor.UI.appearance import ACCENTS, COLORS, apply_theme
 
     app = QApplication.instance() or QApplication([])
     apply_theme(theme)
@@ -117,15 +127,19 @@ def test_idle_reduction_buttons_leave_background_and_border_transparent(theme):
         background = QColor("#017357")
 
         def color_at(control, inset=0):
-            image = panel.grab().toImage()
+            pixmap = panel.grab()
+            ratio = pixmap.devicePixelRatio()
             position = control.pos()
-            return image.pixelColor(position.x() + inset, position.y() + control.height() // 2)
+            return pixmap.toImage().pixelColor(
+                round((position.x() + inset) * ratio),
+                round((position.y() + control.height() // 2) * ratio),
+            )
 
         for button in (primary, normal, tool):
             assert color_at(button) == background
             assert color_at(button, 4) == background
         assert color_at(field) != background
-        assert app.palette().color(QPalette.ColorRole.Highlight) == QColor(ACCENTS[theme]["accent"])
+        assert app.palette().color(QPalette.ColorRole.Highlight) == QColor(COLORS[theme]["selection"])
         size = primary.size()
         primary.setFocus()
         app.processEvents()
@@ -151,7 +165,9 @@ def test_main_window_restores_geometry_from_preferences(tmp_path, maximized):
         # A value of the wrong type from an older or manually edited INI is ignored.
         window.preferences.settings.setValue("Appearance/windowGeometry", "invalid")
         assert window.preferences.load_window_geometry().isEmpty()
-        window.setGeometry(QRect(55, 66, 640, 450))
+        available = window.screen().availableGeometry()
+        window.setGeometry(QRect(16, 40, min(640, available.width() - 40),
+                                 min(450, available.height() - 60)))
         app.processEvents()
         normal = window.geometry()
         if maximized:

@@ -5,6 +5,7 @@ from PyQt6 import QtCore, QtWidgets
 from ..data.workspace import Lifecycle
 from .appearance import set_style_property
 from .icons import bind_icon
+from .ui_elements.custom_widget import Panel
 
 
 STATUS_ICONS = {
@@ -36,12 +37,15 @@ class WorkspaceView(QtWidgets.QWidget):
 
     def __init__(self, workspace):
         super().__init__()
+        self.setObjectName("observationWorkspace")
         self.workspace = workspace
         self.entries = []
         self._selection = None
         self._scroll_position = 0
 
-        layout = QtWidgets.QVBoxLayout(self)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(12, 8, 12, 12)
+        outer.setSpacing(12)
         header = QtWidgets.QHBoxLayout()
         title = QtWidgets.QLabel("Observation workspace")
         title.setObjectName("startupTitle")
@@ -49,10 +53,16 @@ class WorkspaceView(QtWidgets.QWidget):
         header.addStretch()
         add = QtWidgets.QPushButton("Add observation archives…")
         add.setProperty("role", "primary")
-        bind_icon(add, "satellite-dish-solid")
+        bind_icon(add, "satellite-dish-solid", on_accent=True)
         add.clicked.connect(self.add_requested)
         header.addWidget(add)
-        layout.addLayout(header)
+        outer.addLayout(header)
+
+        panel = Panel()
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
+        outer.addWidget(panel, 1)
 
         self.disable_calibration = QtWidgets.QCheckBox("Disable automatic calibration")
         self.disable_calibration.setObjectName("workspaceCalibrationDefault")
@@ -77,17 +87,21 @@ class WorkspaceView(QtWidgets.QWidget):
         )
         self.table.verticalHeader().hide()
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
         self.table.setWordWrap(True)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
+        header.setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
         for column in (1, 2, self.CALIBRATION_COLUMN):
             header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.resizeSection(3, 150)
         header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        header.sectionResized.connect(self.table.resizeRowsToContents)
+        header.sectionResized.connect(
+            self.table.resizeRowsToContents, QtCore.Qt.ConnectionType.QueuedConnection
+        )
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellActivated.connect(self._activate_cell)
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
@@ -240,7 +254,7 @@ class WorkspaceView(QtWidgets.QWidget):
             self.mode.setCurrentIndex(int(entry.on_off))
         label = "Re&try loading" if entry.load_error and entry.session is None else OPEN_LABELS[entry.status]
         self.open.setText(label)
-        bind_icon(self.open, STATUS_ICONS[entry.status])
+        bind_icon(self.open, STATUS_ICONS[entry.status], on_accent=True)
         detail = str(entry.archive)
         if entry.fits_path is not None:
             label = "Last published FITS" if entry.status is Lifecycle.IN_PROGRESS else "FITS saved to"

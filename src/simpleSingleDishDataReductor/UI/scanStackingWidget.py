@@ -30,7 +30,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         super().__init__(parent)
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
-        self.layout.setSpacing(5)
+        self.layout.setSpacing(8)
         self.layout.setContentsMargins(0,0,0,0)
         self.newScanFigure = newScanStackingFigure()
         self.newStackedFigure = stackedSpectrumFigure()
@@ -115,6 +115,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         # labels
         # -- scan properties --
         self.grid_labels = QtWidgets.QGridLayout()
+        self.grid_labels.setHorizontalSpacing(0)
         self.props_labels = [
             QtWidgets.QLabel(text) for text in
             ("Mode", "—", "Scan", "—", "Fit order", "—", "Fit RMS", "—", "Signal-to-noise", "—")
@@ -129,7 +130,9 @@ class scanStackingWidget(QtWidgets.QWidget):
             self.grid_labels.addWidget(self.props_labels[i], int(i/2), int(i%2))
 
         for i in range(len(self.bbc_labels)):
-            self.grid_labels.addWidget(self.bbc_labels[i], int(i/2) + 5, int(i%2))
+            label = self.bbc_labels[i]
+            label.setObjectName("bbcCell")
+            self.grid_labels.addWidget(label, i // 2 + 5, i % 2)
 
         self.perform_automated_reduction.setEnabled(False)
 
@@ -269,20 +272,20 @@ class scanStackingWidget(QtWidgets.QWidget):
         """
         Simply wraps transparent figures in custom widgets
         """
-        self.newScanFigureWidget = Panel()
+        self.newScanFigureWidget = Panel(surface="view")
         layoutNSFW = QtWidgets.QVBoxLayout(self.newScanFigureWidget)
-        layoutNSFW.setContentsMargins(3, 3, 3, 3)
+        layoutNSFW.setContentsMargins(6, 6, 6, 6)
         layoutNSFW.addWidget(self.newScanFigure)
-        self.newStackedFigureWidget = Panel()
+        self.newStackedFigureWidget = Panel(surface="view")
         layoutNSFW = QtWidgets.QVBoxLayout(self.newStackedFigureWidget)
-        layoutNSFW.setContentsMargins(3, 3, 3, 3)
+        layoutNSFW.setContentsMargins(6, 6, 6, 6)
         layoutNSFW.addWidget(self.newStackedFigure)
-        self.newOtherPropsFigureWidget = Panel()
+        self.newOtherPropsFigureWidget = Panel(surface="view")
         layoutNSFW = QtWidgets.QVBoxLayout(self.newOtherPropsFigureWidget)
-        layoutNSFW.setContentsMargins(3, 3, 3, 3)
+        layoutNSFW.setContentsMargins(6, 6, 6, 6)
         layoutNSFW.addWidget(self.newOtherPropsFigure)
         # ----------
-        self.labelsWidget = Panel()
+        self.labelsWidget = Panel(surface="view")
         self.labelsWidget.setLayout(self.grid_labels)
 
     # ---- clicking and fitting ----

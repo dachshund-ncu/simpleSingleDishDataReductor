@@ -25,7 +25,10 @@ class ObservationPropertiesDialog(QtWidgets.QDialog):
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
         header.setStretchLastSection(True)
-        header.sectionResized.connect(self.table.resizeRowsToContents)
+        # Measure wrapped text after the header commits the new column widths.
+        header.sectionResized.connect(
+            self.table.resizeRowsToContents, QtCore.Qt.ConnectionType.QueuedConnection
+        )
         layout.addWidget(self.table)
 
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)

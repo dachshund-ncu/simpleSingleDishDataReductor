@@ -1,114 +1,123 @@
-/* Surface and control colors adapted from RT4SV++ for the reducer. */
-QMainWindow, QDialog {
-    background: #fff8fa;
-}
-QWidget[appSurface="panel"] {
-    background: #fbf0f3;
-    border: 1px solid #d6c4cc;
-    border-radius: 6px;
-}
-QGraphicsView[plotSurface="true"] { background: transparent; }
-QToolBar { qproperty-iconSize: 26px 26px; }
-QMenuBar, QToolBar { background: #fff8fa; border: 0; spacing: 4px; }
-QMenuBar::item { padding: 5px 8px; border-radius: 4px; }
-QMenu { background: #fbf0f3; border: 1px solid #d6c4cc; padding: 4px; }
-QMenu::item { padding: 5px 24px; }
-QMenu::separator { background: #d6c4cc; height: 1px; margin: 3px 6px; }
-QMenuBar::item:selected, QMenu::item:selected { background: #f0e4e9; }
-QLabel#universityBrandingText { color: #514349; }
-QLabel#startupTitle { font-size: 15pt; font-weight: bold; padding-bottom: 10px; }
-QLabel#reductionContext { font-weight: bold; padding: 3px 2px; }
-QLabel[activeBbc="true"] { font-weight: bold; background: @active@; border-radius: 3px; }
-QLabel[hotBbc="true"], QLabel#gridWarning {
-    color: #8f2638;
-    background: #ffe2e6;
-    border-radius: 4px;
-    padding: 3px 5px;
-}
-QLabel#gridWarning { margin: 4px; }
-QFrame#sectionDivider { background: #d6c4cc; border: 0; }
-
-QPushButton, QToolButton {
-    background: #fbf0f3;
-    border: 1px solid #d6c4cc;
-    border-radius: 5px;
-    padding: 5px 9px;
-}
-QPushButton { icon-size: 20px; }
-QPushButton[sidebarAction="true"] { text-align: left; }
-QPushButton:hover:enabled, QToolButton:hover:enabled { background: #f0e4e9; }
-QPushButton:checked:enabled, QToolButton:checked:enabled,
-QPushButton:pressed:enabled, QToolButton:pressed:enabled { background: @active@; }
-QPushButton[role="primary"]:enabled { background: @active@; border-color: @focus@; font-weight: bold; }
-QPushButton[role="primary"]:hover:enabled { background: #f0e4e9; }
-QPushButton[role="danger"]:enabled { color: #8f2638; }
-QPushButton:focus, QToolButton:focus, QLineEdit:focus {
-    border-color: @focus@;
+QMenuBar::item, QHeaderView::section, QTabBar::tab {
+    color: @secondary_text@;
 }
 
-/* Scoped after the generic rules so primary reduction actions share the idle style. */
-QWidget[reductionSidebar="true"] QPushButton,
-QWidget[reductionSidebar="true"] QPushButton[role="primary"]:enabled,
-QWidget[reductionSidebar="true"] QToolButton {
-    background: transparent;
+QMenu::item:selected:enabled:!checked {
+    background-color: #e7d9df;
+}
+
+QMenu::item:checked:selected, QToolButton:checked:hover:enabled,
+QPushButton:checked:hover:enabled {
+    background-color: @selection_hover@;
+}
+
+QPushButton {
+    background-color: transparent;
+    border-width: 1px;
+    border-color: @outline@;
+    border-radius: 16px;
+    color: @accent@;
+}
+
+QPushButton:hover:enabled {
+    background-color: #f5e5ed;
+}
+
+QPushButton:pressed:enabled {
+    background-color: #edd9e4;
+}
+
+QToolButton:checked:enabled, QPushButton:checked:enabled {
+    background-color: @selection@;
+    color: @selected_text@;
+}
+
+QPushButton:disabled {
+    border-color: @divider@;
+    color: @disabled@;
+}
+
+QPushButton[role="primary"]:disabled {
+    background-color: #e8dae0;
     border-color: transparent;
 }
-QWidget[reductionSidebar="true"] QPushButton:hover:enabled,
-QWidget[reductionSidebar="true"] QToolButton:hover:enabled {
-    background: @hover@;
-    border-color: @accent@;
-}
-QWidget[reductionSidebar="true"] QPushButton:checked:enabled,
-QWidget[reductionSidebar="true"] QToolButton:checked:enabled,
-QWidget[reductionSidebar="true"] QPushButton:pressed:enabled,
-QWidget[reductionSidebar="true"] QToolButton:pressed:enabled {
-    background: @active@;
-    border-color: @accent@;
-}
-QWidget[reductionSidebar="true"] QPushButton:focus:enabled,
-QWidget[reductionSidebar="true"] QToolButton:focus:enabled {
-    border-color: @focus@;
+
+QWidget[reductionSidebar="true"] QPushButton[role="primary"]:enabled {
+    color: @accent@;
 }
 
-QTextEdit, QLineEdit {
-    background: #fbf0f3;
-    border: 1px solid #d6c4cc;
-    border-radius: 4px;
-    padding: 4px;
+QWidget[reductionSidebar="true"] QPushButton:hover:enabled {
+    background-color: #f5e5ed;
 }
-QStatusBar { background: #fbf0f3; border-top: 1px solid #d6c4cc; }
-QScrollBar:vertical { background: #fff8fa; width: 12px; margin: 0; }
-QScrollBar:horizontal { background: #fff8fa; height: 12px; margin: 0; }
-QScrollBar::handle { background: #82737a; border-radius: 4px; min-height: 20px; min-width: 20px; }
-QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: none; }
-QToolTip { color: #21191d; background: #fbf0f3; border: 1px solid #82737a; padding: 4px; }
 
-QLabel#aboutTitle { font-size: 15pt; font-weight: bold; }
-QTableWidget#observationProperties {
-    background: #fbf0f3;
-    alternate-background-color: #fff8fa;
-    border: 1px solid #d6c4cc;
+QWidget[reductionSidebar="true"] QPushButton:pressed:enabled {
+    background-color: #edd9e4;
+}
+
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    border-width: 1px;
     border-radius: 4px;
 }
-QTableWidget#observationProperties QHeaderView::section {
-    background: #fbf0f3;
-    border: 0;
-    border-bottom: 1px solid #d6c4cc;
-    padding: 5px;
-    font-weight: bold;
-}
-QTableWidget#observationProperties::item { padding: 3px 5px; }
 
-QPushButton#workspaceStatus { border: none; background: transparent; text-align: left; padding: 2px 6px; font-weight: bold; }
+QLineEdit:hover:enabled:!focus, QPlainTextEdit:hover:enabled:!focus, QTextEdit:hover:enabled:!focus,
+QSpinBox:hover:enabled:!focus, QDoubleSpinBox:hover:enabled:!focus, QComboBox:hover:enabled:!focus {
+    border-color: @text@;
+}
+
+QCheckBox::indicator, QAbstractItemView::indicator {
+    border-radius: 2px;
+}
+
+QCheckBox::indicator:unchecked:enabled, QAbstractItemView::indicator:unchecked:enabled {
+    background-color: transparent;
+    border-color: @secondary_text@;
+}
+
+QCheckBox::indicator:unchecked:hover:enabled, QAbstractItemView::indicator:unchecked:hover:enabled {
+    background-color: #f5e5ed;
+}
+
+QTabBar::tab:selected:enabled {
+    color: @accent@;
+}
+
+QTabBar::tab:disabled {
+    color: @disabled@;
+}
+
+QTabBar::tab:focus:enabled {
+    background-color: #eadce3;
+}
+
+QProgressBar {
+    background-color: @menu@;
+}
+
+QProgressBar::chunk {
+    background-color: #c786a1;
+}
+
+QToolTip {
+    background-color: #372e33;
+    color: #fceef4;
+    border: 1px solid #372e33;
+    border-radius: 4px;
+}
+
+QPushButton[role="danger"]:enabled {
+    color: #8c2033;
+}
+
+QLabel[hotBbc="true"], QLabel#gridWarning {
+    color: #8c2033;
+    background-color: #f8dce2;
+}
+
+QLabel[activeBbc="true"][hotBbc="true"] {
+    background-color: @selection@;
+}
+
 QPushButton#workspaceStatus[lifecycle="NOT_STARTED"] { color: #854000; }
 QPushButton#workspaceStatus[lifecycle="IN_PROGRESS"] { color: #164b98; }
 QPushButton#workspaceStatus[lifecycle="COMPLETED"] { color: #17613c; }
-QLabel#workspaceContext { font-weight: bold; padding: 3px; }
 QPushButton#workspaceStatus[lifecycle="COMPLETED_WARNING"] { color: #9d2148; }
-QCheckBox#workspaceCalibrationDefault { spacing: 6px; padding: 3px; border: 1px solid transparent; }
-QCheckBox#workspaceCalibrationDefault:focus { border-color: @focus@; border-radius: 4px; }
-QTableWidget#workspaceTable { selection-background-color: #f1d6e1; selection-color: #21191d; }
-
-QProgressBar#archiveLoadingProgress { background: #fff8fa; border: 1px solid #d6c4cc; border-radius: 4px; min-height: 8px; max-height: 8px; }
-QProgressBar#archiveLoadingProgress::chunk { background: @accent@; border-radius: 3px; }

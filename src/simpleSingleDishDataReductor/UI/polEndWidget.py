@@ -21,7 +21,7 @@ class polEndWidget(QtWidgets.QWidget):
         super().__init__()
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
-        self.layout.setSpacing(5)
+        self.layout.setSpacing(8)
         self.layout.setContentsMargins(0,0,0,0)
         self.newPolEndFig = polEndFigurePG(self)
         self.calCoeffFig = calTabFigure(self)
@@ -121,14 +121,14 @@ class polEndWidget(QtWidgets.QWidget):
         bind_icon(self.setDefaultRangeButton, "house-solid")
 
     def __wrapFiguresInWidgets(self):
-        self.newPolEndFigWidget = Panel()
+        self.newPolEndFigWidget = Panel(surface="view")
         layoutTMP = QtWidgets.QVBoxLayout(self.newPolEndFigWidget)
-        layoutTMP.setContentsMargins(3, 3, 3, 3)
+        layoutTMP.setContentsMargins(6, 6, 6, 6)
         layoutTMP.addWidget(self.newPolEndFig)
         # --
-        self.calCoeffFigWidget = Panel()
+        self.calCoeffFigWidget = Panel(surface="view")
         layoutTMP = QtWidgets.QVBoxLayout(self.calCoeffFigWidget)
-        layoutTMP.setContentsMargins(3, 3, 3, 3)
+        layoutTMP.setContentsMargins(6, 6, 6, 6)
         layoutTMP.addWidget(self.calCoeffFig)
 
 

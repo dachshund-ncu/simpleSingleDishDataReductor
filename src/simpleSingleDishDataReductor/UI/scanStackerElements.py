@@ -27,7 +27,7 @@ class newScanStackingFigure(templateFigurePG):
         roles = {"continuum": "continuum", "emission": "emission", "rfi": "muted", "edge": "blue"}
         self.fullYScanPlots = {key: self.curve(self.pTop, [], role) for key, role in roles.items()}
         self.zoomedYScanPlots = {key: self.curve(self.pZoom, [], role) for key, role in roles.items()}
-        self.fitChebyPlotShadow = self.curve(self.pZoom, [], "panel", width=4)
+        self.fitChebyPlotShadow = self.curve(self.pZoom, [], "view", width=4)
         self.fitChebyPlot = self.curve(self.pZoom, [], "fit", width=2)
         # --
         self.pTop.disableAutoRange()

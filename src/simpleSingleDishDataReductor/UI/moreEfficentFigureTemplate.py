@@ -3,6 +3,7 @@
 from weakref import WeakKeyDictionary
 
 import pyqtgraph as pg
+from PyQt6 import QtGui
 from PyQt6.QtCore import Qt
 
 from .appearance import current_theme
@@ -21,27 +22,34 @@ class templateFigurePG(pg.GraphicsLayoutWidget):
     def add_themed_plot(self, *args, **kwargs):
         plot = self.addPlot(*args, **kwargs)
         self._plots.append(plot)
-        plot.showGrid(x=True, y=True, alpha=0.16)
+        plot.showGrid(x=True, y=True, alpha=0.09)
+        for side in ("left", "bottom", "right", "top"):
+            plot.getAxis(side).setStyle(maxTickLevel=1)
+        for side in ("top", "right"):
+            plot.showAxis(side)
+            plot.getAxis(side).setStyle(showValues=False)
         self._style_plot(plot)
         return plot
 
     def _style_plot(self, plot):
         axis_color = plot_color(self.theme, "axis")
-        text_color = plot_color(self.theme, "text")
         for side in ("left", "bottom", "right", "top"):
             axis = plot.getAxis(side)
             axis.setPen(axis_color)
             axis.setTickPen(axis_color)
-            axis.setTextPen(text_color)
+            axis.setTextPen(axis_color)
         if plot.titleLabel.text:
-            plot.titleLabel.setText(plot.titleLabel.text, color=text_color)
+            plot.titleLabel.setText(plot.titleLabel.text, color=axis_color)
         if plot.legend is not None:
-            plot.legend.setLabelTextColor(text_color)
+            plot.legend.setLabelTextColor(axis_color)
             for _, label in plot.legend.items:
                 # The legend setter changes defaults. Repaint existing labels as well.
-                label.setText(label.text, color=text_color)
-            plot.legend.setBrush(plot_color(self.theme, "panel"))
-            plot.legend.setPen(axis_color)
+                label.setText(label.text, color=axis_color)
+            brush = QtGui.QColor(plot_color(self.theme, "legend"))
+            if self.theme == "dark":
+                brush.setAlpha(230)
+            plot.legend.setBrush(brush)
+            plot.legend.setPen(plot_color(self.theme, "legend_border"))
 
     def add_legend(self, plot, **options):
         plot.addLegend(**options)
