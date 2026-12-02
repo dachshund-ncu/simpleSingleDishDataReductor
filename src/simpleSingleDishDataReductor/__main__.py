@@ -21,10 +21,16 @@ def main() -> None:
     args = parser.parse_args()
 
     from PyQt6.QtWidgets import QApplication
+    from .UI.appearance import APP_NAME
     from .UI.mainWindowWidget import mainWindowWidget
 
     logging.basicConfig(level=logging.INFO)
     app = QApplication.instance() or QApplication(sys.argv)
+    if sys.platform == "linux":
+        desktop_id = "pl.umk.astro.ssddr"
+        app.setApplicationName(desktop_id)
+        app.setDesktopFileName(desktop_id)
+        app.setApplicationDisplayName(APP_NAME)
     _window = mainWindowWidget(
         software_path=str(Path(__file__).parent),
         target_filenames=args.archives,

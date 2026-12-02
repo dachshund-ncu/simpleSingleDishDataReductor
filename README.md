@@ -27,6 +27,47 @@ The application supports frequency-switch and on-off observing modes and provide
 
 Python 3.11 or newer is required. The development environment uses Python 3.12.
 
+### Linux application menu
+
+From a checkout of the version you want to install, run the following commands
+as your regular user. Install uv and Git LFS first.
+
+```bash
+git lfs install
+./scripts/ssddr-desktop install
+```
+
+Open **Simple Single Dish Data Reductor** from the KDE or GNOME application
+menu, or use the installed `ssddr` command with the usual CLI options.
+The launcher uses the same menu categories as RT4SV++, which places it under
+**Education → Science** in KDE Plasma's default menu.
+The installer uses `uv tool install` and places the menu entry and existing
+application icon under `$XDG_DATA_HOME` (defaults to `~/.local/share`).
+The entry launches the executable in the directory reported by
+`uv tool dir --bin`, so it works without the checkout or a shell PATH setup.
+
+To upgrade, check out the newer code and run:
+
+```bash
+./scripts/ssddr-desktop update
+```
+
+Both install and update can be rerun and rebuild the tool from the current
+checkout, even when the version number is unchanged. Close and reopen SSDDR
+to use the updated installation.
+
+To uninstall the tool, menu entry and icon, run:
+
+```bash
+./scripts/ssddr-desktop uninstall
+```
+
+Use the same XDG and uv directory settings for all three commands. Upgrades
+and uninstallation preserve preferences, cached calibration tables and
+exported files.
+
+### Development and other installations
+
 For a reproducible installation, use uv 0.11.7 and Git LFS with the checked-in dependency lockfile.
 
 ```bash

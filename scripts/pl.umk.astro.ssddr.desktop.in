@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Simple Single Dish Data Reductor
+Comment=Reduce single-dish radio telescope observations
+Exec=@SSDDR_EXEC@
+Icon=pl.umk.astro.ssddr
+Terminal=false
+Categories=Science;Education;
+StartupWMClass=pl.umk.astro.ssddr
