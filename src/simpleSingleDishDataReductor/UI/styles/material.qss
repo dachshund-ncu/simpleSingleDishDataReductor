@@ -3,7 +3,7 @@ QMainWindow, QWidget#observationWorkspace {
     background-color: @window@;
 }
 
-QDialog {
+QDialog, QWidget#shortcutReference {
     background-color: @dialog@;
 }
 

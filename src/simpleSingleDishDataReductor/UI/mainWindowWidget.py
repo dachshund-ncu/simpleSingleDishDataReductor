@@ -774,7 +774,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __declare_help_menu(self) -> None:
         self.help_menu = CustomMenu("Help", self)
         self.about_menu_a = QtGui.QAction("About", self)
-        self.reduction_help_action = QtGui.QAction("Reduction help", self)
+        self.reduction_help_action = QtGui.QAction("Keyboard shortcuts…", self)
         self.help_menu.addAction(self.about_menu_a)
         self.help_menu.addAction(self.reduction_help_action)
 

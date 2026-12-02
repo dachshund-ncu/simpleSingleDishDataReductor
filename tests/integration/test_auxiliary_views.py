@@ -12,7 +12,7 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QKeySequence, QPalette
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QLabel
+    from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QFormLayout, QLabel, QWidget
 
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
@@ -79,21 +79,51 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         links = [label for label in about.findChildren(QLabel) if label.openExternalLinks()]
         assert len(links) == 3
 
-        browser = help_dialog.browser
         guide = files("simpleSingleDishDataReductor.UI").joinpath("help", "reduction.html")
         assert "Applicable view" in guide.read_text(encoding="utf-8")
-        assert browser.isReadOnly()
-        assert browser.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
-        assert "Keyboard shortcuts" in browser.toPlainText()
-        sections = help_dialog.findChild(QComboBox)
-        index = sections.findText("Keyboard shortcuts")
-        assert index >= 0
-        sections.activated.emit(index)
-        assert browser.verticalScrollBar().value() > 0
-        cursor = browser.document().find("Keyboard shortcuts")
-        assert cursor.hasSelection()
-        browser.setTextCursor(cursor)
-        help_scroll = browser.verticalScrollBar().value()
+        assert window.reduction_help_action.text() == "Keyboard shortcuts…"
+        assert help_dialog.windowTitle() == "Keyboard shortcuts"
+        form = help_dialog.findChild(QWidget, "shortcutReference").layout()
+        sections = {}
+        for row in range(form.rowCount()):
+            heading = form.itemAt(row, QFormLayout.ItemRole.SpanningRole)
+            if heading:
+                label = heading.widget()
+                assert label.font().bold()
+                rows = sections[label.text()] = {}
+                continue
+            key = form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
+            action = form.itemAt(row, QFormLayout.ItemRole.FieldRole).widget().text()
+            rows[key] = action
+
+        assert sections == {
+            "Main window": {
+                window.load_file_menu_a.shortcut().toString(): "Add observation archives",
+                window.workspace_action.shortcut().toString(): "Back to workspace from reduction or review",
+            },
+            "Workspace table": {"Return": "Start, resume or review the selected archive"},
+            "Scan selection": {
+                "Left": "Previous scan",
+                "Right": "Next scan",
+                "K": "Add scan to stack",
+                "D": "Discard scan",
+                "I": "Enter automatic selection mode",
+                "A": "Run automatic selection after setting a threshold",
+            },
+            "Scan selection and polarization summary": {
+                "F": "Enter baseline fitting mode",
+                "R": "Enter channel removal mode",
+                "1–9": "Fit with polynomial order 1–9",
+                "T": "Fit with polynomial order 10",
+            },
+            "Polarization summary": {
+                "I": "Enter zoom mode",
+                "B": "Reset the spectrum plot range",
+                "N": "Confirm the polarization summary",
+            },
+            "Completed spectra and revision views": {"P": "Back to workspace"},
+            "Observation properties": {properties.copy_shortcut.key().toString(): "Copy selected cells"},
+        }
         original_palette = about.palette().color(QPalette.ColorRole.WindowText)
         next(action for action in window.theme_actions.actions()
              if action.text().lower() == replacement).trigger()
@@ -108,8 +138,12 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         link_color = app.palette().color(QPalette.ColorRole.Link).name()
         assert all(link_color in label.text() for label in links)
         assert table.currentItem().text() == source
-        assert browser.textCursor().selectedText() == "Keyboard shortcuts"
-        assert browser.verticalScrollBar().value() == help_scroll
+        buttons = help_dialog.findChild(QDialogButtonBox)
+        buttons.button(QDialogButtonBox.StandardButton.Close).click()
+        assert not help_dialog.isVisible()
+        window.reduction_help_action.trigger()
+        QTest.keyClick(help_dialog, Qt.Key.Key_Escape)
+        assert not help_dialog.isVisible()
     finally:
         window.close()
         app.processEvents()

@@ -21,7 +21,7 @@ The application supports frequency-switch and on-off observing modes and provide
 - FITS and JSON export.
 - Persistent application preferences.
 - Light and dark themes.
-- Integrated reduction guide and keyboard shortcut reference.
+- In-app keyboard shortcut reference.
 
 ## Installation
 
@@ -167,9 +167,8 @@ Additional views
 - [Final-spectrum editor](docs/screenshots/dark-edit.png)
 - [Calibration dialogs and warnings](docs/screenshots/calibration-and-warnings.png)
 - [Observation properties](docs/screenshots/phase41-dark-observation-properties.png)
-- [Integrated reduction guide](docs/screenshots/phase41-dark-help.png)
 
-The **Help** menu provides access to the reduction guide, keyboard shortcuts and application information.
+Open **Help → Keyboard shortcuts…** for shortcuts grouped by view. Open **Help → About** for application information.
 
 ## Reduction workflow
 
