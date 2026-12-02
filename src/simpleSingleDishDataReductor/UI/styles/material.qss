@@ -7,15 +7,10 @@ QDialog {
     background-color: @dialog@;
 }
 
-QWidget[appSurface="panel"], QWidget[appSurface="view"] {
+QWidget[appSurface="panel"] {
     border: 1px solid @divider@;
     border-radius: 12px;
     background-color: @panel@;
-}
-
-QWidget[appSurface="view"] {
-    background-color: @view@;
-    border-color: @view_border@;
 }
 
 QGraphicsView[plotSurface="true"], QLabel,
@@ -380,8 +375,11 @@ QListView:focus:enabled, QTableView:focus:enabled, QTreeView:focus:enabled {
     border-color: @focus@;
 }
 
-QTableWidget#workspaceTable {
-    border-color: @divider@;
+QTableWidget#workspaceTable, QTableWidget#workspaceTable:focus:enabled {
+    background-color: @panel@;
+    border: none;
+    border-radius: 0;
+    outline: none;
 }
 
 QListView::item, QTreeView::item, QTableView::item {

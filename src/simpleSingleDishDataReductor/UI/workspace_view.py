@@ -83,7 +83,7 @@ class WorkspaceView(QtWidgets.QWidget):
         layout.addWidget(self.summary)
         self.table = QtWidgets.QTableWidget(0, 6)
         self.table.setObjectName("workspaceTable")
-        style_row_selection(self.table)
+        style_row_selection(self.table, highlight_focus=True)
         self.table.setHorizontalHeaderLabels(
             ["Archive", "Status", "Mode", "Source", "Stage / FITS / Warning", "Auto calibration"]
         )

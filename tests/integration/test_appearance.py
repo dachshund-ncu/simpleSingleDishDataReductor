@@ -215,6 +215,7 @@ def test_workspace_selection_stays_continuous_across_cells_and_themes(tmp_path, 
             table.setCurrentCell(0, 0)
             table.setFocus()
             app.processEvents()
+            assert table.frameWidth() == 0
             archive = table.visualItemRect(table.item(1, 0))
             source = table.visualItemRect(table.item(1, 3))
             probes = [(archive.right() - 3, archive.center().y()),
@@ -235,12 +236,18 @@ def test_workspace_selection_stays_continuous_across_cells_and_themes(tmp_path, 
             QTest.keyClick(table, Qt.Key.Key_Down)
             app.processEvents()
             assert table.hasFocus() and table.currentRow() == 1
-            alpha = row_selection_color(theme)
-            for pixel in sample(probes):
-                for actual, source_color, underneath in zip(pixel.getRgb()[:3], alpha.getRgb()[:3], base.getRgb()[:3]):
-                    expected = source_color * alpha.alphaF() + underneath * (1 - alpha.alphaF())
-                    assert abs(actual - expected) <= 1
-            assert sample([corner]) == base_corner
+            for focused in (True, False):
+                alpha = row_selection_color(theme, focused=focused)
+                edge = (archive.center().x(), archive.top() + 2)
+                for pixel in sample([*probes, edge]):
+                    for actual, source_color, underneath in zip(
+                        pixel.getRgb()[:3], alpha.getRgb()[:3], base.getRgb()[:3]
+                    ):
+                        expected = source_color * alpha.alphaF() + underneath * (1 - alpha.alphaF())
+                        assert abs(actual - expected) <= 1
+                assert sample([corner]) == base_corner
+                table.clearFocus()
+                app.processEvents()
     finally:
         window.close()
         sip.delete(window)

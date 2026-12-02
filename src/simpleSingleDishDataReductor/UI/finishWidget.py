@@ -24,9 +24,9 @@ def calibration_text(session, polarization):
     return details + f" · observation MJD {session.obs.mjd:.6f}"
 
 
-class finishWidgetP(Panel):
+class finishWidgetP(QtWidgets.QWidget):
     def __init__(self):
-        super().__init__(surface="view")
+        super().__init__()
         self.setVisible(False)
         self.layout = QtWidgets.QVBoxLayout(self)
         self.layout.setSpacing(8)
@@ -55,7 +55,10 @@ class finishWidgetP(Panel):
         self.gridWarning.setWordWrap(True)
         self.gridWarning.hide()
         self.layout.addWidget(self.gridWarning)
-        self.layout.addWidget(self.fig, 1)
+        self.layout.addWidget(Panel(content=self.fig), 1)
+        details = Panel()
+        details_layout = QtWidgets.QVBoxLayout(details)
+        details_layout.setContentsMargins(8, 6, 8, 6)
         self.export_path = QtWidgets.QLineEdit()
         self.export_path.setReadOnly(True)
         self.export_path.setAccessibleName("Exported FITS path")
@@ -64,12 +67,13 @@ class finishWidgetP(Panel):
         label.setBuddy(self.export_path)
         path_row.addWidget(label)
         path_row.addWidget(self.export_path, 1)
-        self.layout.addLayout(path_row)
+        details_layout.addLayout(path_row)
         self.calibration = QtWidgets.QLabel()
         self.calibration.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.calibration.setWordWrap(True)
         self.calibration.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.layout.addWidget(self.calibration)
+        details_layout.addWidget(self.calibration)
+        self.layout.addWidget(details)
     
     def plotPols(self, lhc_vels, rhc_vels, I, V, LHC, RHC):
         self.fig.plotI.setData(lhc_vels, I)

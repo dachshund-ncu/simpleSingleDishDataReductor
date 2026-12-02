@@ -23,9 +23,9 @@ ROW_SELECTION_RADIUS = 6
 ROW_SELECTION_ALPHA = {"dark": 108, "light": 44}
 
 
-def row_selection_color(theme):
+def row_selection_color(theme, *, focused=False):
     color = QtGui.QColor(ACCENTS[theme]["accent"])
-    color.setAlpha(ROW_SELECTION_ALPHA[theme])
+    color.setAlpha(ROW_SELECTION_ALPHA[theme] + (32 if focused else 0))
     return color
 
 

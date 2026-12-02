@@ -20,14 +20,14 @@ from .appearance import set_style_property
 from typing import Literal
 
 
-class scanStackingWidget(Panel):
+class scanStackingWidget(QtWidgets.QWidget):
     def __init__(self, parent=None):
         """
         initializing the widget:
         -> will initialize the layout
         -> will declare necessary widgets and place them correctly
         """
-        super().__init__(parent, surface="view")
+        super().__init__(parent)
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
         self.layout.setSpacing(8)
@@ -114,6 +114,7 @@ class scanStackingWidget(Panel):
         # labels
         # -- scan properties --
         self.grid_labels = QtWidgets.QGridLayout()
+        self.grid_labels.setContentsMargins(4, 4, 4, 4)
         self.grid_labels.setHorizontalSpacing(0)
         self.grid_labels.setColumnStretch(0, 1)
         self.grid_labels.setColumnStretch(1, 1)
@@ -200,10 +201,13 @@ class scanStackingWidget(Panel):
     def __placeNecessaryButtons(self):
         # layouts placing
         self.layout.addWidget(self.leftWidget, 0, 0, 3, 1)
-        self.layout.addWidget(self.newScanFigure, 0, 1, 2, 1)
-        self.layout.addWidget(self.newStackedFigure, 2, 1)
-        self.layout.addWidget(self.newOtherPropsFigure, 0, 2, 2, 1)
-        self.layout.addWidget(self.labelsWidget, 2,2, 1,1)
+        for content, row, column, span in (
+            (self.newScanFigure, 0, 1, 2),
+            (self.newOtherPropsFigure, 0, 2, 2),
+            (self.newStackedFigure, 2, 1, 1),
+            (self.labelsWidget, 2, 2, 1),
+        ):
+            self.layout.addWidget(Panel(content=content), row, column, span, 1)
 
         self.layout.setColumnStretch(0,0)
         self.layout.setColumnStretch(1,3)

@@ -95,6 +95,79 @@ def finish_observation(window, *, manual=False):
         window.polEnd.goToNextPol.click()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme):
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QPushButton
+
+    from simpleSingleDishDataReductor.UI.appearance import COLORS
+
+    window = workspace_gui.open()
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    select_row(window, 0)
+    scan = window.scanStacker
+    workspace_gui.app.processEvents()
+    def check_panels(stage, *contents):
+        assert stage.property("appSurface") is None
+        panels = {content.parentWidget() for content in contents}
+        assert len(panels) == len(contents)
+        for width in (1600, 800):
+            window.resize(width, 900)
+            workspace_gui.app.processEvents()
+            assert window.width() == width
+            for panel in panels:
+                assert stage.rect().contains(panel.geometry())
+                assert all(not panel.geometry().intersects(other.geometry()) for other in panels - {panel})
+        for panel in panels:
+            assert panel.isVisible() and panel.parentWidget() is stage
+            assert panel.property("appSurface") == "panel"
+            pixmap = panel.grab()
+            scale = pixmap.devicePixelRatio()
+            assert pixmap.toImage().pixelColor(round(panel.width() / 2 * scale), round(2 * scale)) == QColor(
+                COLORS[theme]["panel"]
+            )
+
+    check_panels(scan, scan.newScanFigure, scan.newOtherPropsFigure, scan.newStackedFigure, scan.labelsWidget)
+    assert scan.leftWidget.parentWidget() is scan
+    assert scan.leftWidget.property("appSurface") is None
+
+    accept_and_summarize(window)
+    summary = window.polEnd
+    workspace_gui.app.processEvents()
+    check_panels(summary, summary.newPolEndFig, summary.calCoeffFig)
+    assert summary.leftWidget.parentWidget() is summary
+    assert summary.leftWidget.property("appSurface") is None
+    window.polEnd.goToNextPol.click()
+    accept_and_summarize(window)
+    window.context_label.setText("Long observation name " * 40)
+    window.export_error_label.setText("FITS export failed. " * 20)
+    window.export_error_label.show()
+    header = window.context_bar
+    controls = [button for button in header.findChildren(QPushButton) if button.isVisible()]
+    assert window.workspace_back in controls
+    assert window.workspace_back.property("role") == "primary"
+    assert window.polEnd.backToPol in controls
+    assert window.fits_destination_button in controls
+    heights = []
+    widths = []
+    for width in (1600, 800):
+        window.resize(width, 900)
+        workspace_gui.app.processEvents()
+        heights.append(header.height())
+        widths.append(window.context_label.width())
+        assert all(abs(button.mapTo(header, button.rect().center()).y() - header.rect().center().y()) <= 1
+                   for button in controls)
+        assert window.export_error_label.geometry().top() > header.geometry().bottom()
+    assert heights[0] == heights[1]
+    assert widths[0] > widths[1] > 0
+    assert window.context_label.fontMetrics().horizontalAdvance(window.context_label.text()) > widths[1]
+    summary.goToNextPol.click()
+    workspace_gui.app.processEvents()
+    combined = window.finishW
+    check_panels(combined, combined.fig, combined.calibration)
+    assert combined.export_path.parentWidget() is combined.calibration.parentWidget()
+
+
 def test_lazy_selection_duplicate_add_and_retry(workspace_gui, monkeypatch):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

@@ -12,13 +12,13 @@ from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_widget import Panel
 from .icons import bind_icon
 
-class polEndWidget(Panel):
+class polEndWidget(QtWidgets.QWidget):
     def __init__(self):
         '''
         Initializing the widget
         -> declare figures etc.
         '''
-        super().__init__(surface="view")
+        super().__init__()
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
         self.layout.setSpacing(8)
@@ -119,8 +119,8 @@ class polEndWidget(Panel):
 
     def __placeNecessaryButtons(self):
         self.layout.addWidget(self.leftWidget, 0,0, 4, 1)
-        self.layout.addWidget(self.newPolEndFig, 0, 1, 3, 1)
-        self.layout.addWidget(self.calCoeffFig, 3, 1)
+        self.layout.addWidget(Panel(content=self.newPolEndFig), 0, 1, 3, 1)
+        self.layout.addWidget(Panel(content=self.calCoeffFig), 3, 1)
 
         [self.layout.setRowStretch(i, 1) for i in range(self.layout.rowCount())]
         self.layout.setColumnStretch(1, 1)

@@ -47,6 +47,15 @@ SUMMARY_FIELDS = ("fitBoundChannels", "removeChannelsTab", "tmpChans", "clickedO
                   "fitDone", "removeDone", "zoomDone")
 
 
+class _SessionContextLabel(QtWidgets.QLabel):
+    def paintEvent(self, event):
+        bounds = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), QtCore.Qt.TextElideMode.ElideRight, bounds.width())
+        painter = QtGui.QPainter(self)
+        self.style().drawItemText(painter, bounds, int(self.alignment()), self.palette(),
+                                  self.isEnabled(), text, self.foregroundRole())
+
+
 class mainWindowWidget(QtWidgets.QMainWindow):
     # -- init --
     def __init__(
@@ -407,8 +416,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.review_final.setVisible(not in_progress)
             self.review_lhc.setVisible(pol != "LHC")
             self.review_rhc.setVisible(pol != "RHC")
-        self.context_label.setText(f"{entry.source} · {entry.filename} · {stage}")
-        self.context_label.setToolTip(str(entry.archive))
+        context = f"{entry.source} · {entry.filename} · {stage}"
+        self.context_label.setText(context)
+        self.context_label.setToolTip(f"{context}\n{entry.archive}")
         self.setWindowTitle(f"{entry.source} · {stage}")
         if self.polEnd.isVisible():
             stage_warning = self._calibration_coverage_warning()
@@ -565,41 +575,39 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         The archive opener is visible until an observation loads.
         """
         self.context_bar = Panel()
-        context = QtWidgets.QVBoxLayout(self.context_bar)
-        context.setContentsMargins(8, 6, 8, 6)
-        context.setSpacing(4)
-        row = QtWidgets.QHBoxLayout()
+        self.context_bar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
+        row = QtWidgets.QHBoxLayout(self.context_bar)
+        row.setContentsMargins(8, 6, 8, 6)
         self.workspace_back = QtWidgets.QPushButton("Back to &workspace")
         self.workspace_back.setProperty("role", "primary")
         bind_icon(self.workspace_back, "house-solid", on_accent=True)
         self.workspace_back.clicked.connect(self.show_workspace)
         row.addWidget(self.workspace_back)
-        self.context_label = QtWidgets.QLabel()
+        self.context_label = _SessionContextLabel()
         self.context_label.setObjectName("workspaceContext")
         self.context_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        self.context_label.setWordWrap(True)
+        self.context_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         row.addWidget(self.context_label, 1)
-        context.addLayout(row)
         self.session_actions = QtWidgets.QWidget()
         self.session_actions.setProperty("reductionSidebar", True)
         session_layout = QtWidgets.QHBoxLayout(self.session_actions)
         session_layout.setContentsMargins(0, 0, 0, 0)
-        context.addWidget(self.session_actions)
+        row.addWidget(self.session_actions)
         self.export_error_label = QtWidgets.QLabel()
         self.export_error_label.setObjectName("gridWarning")
         self.export_error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.export_error_label.setWordWrap(True)
-        context.addWidget(self.export_error_label)
         self.calibration_warning_label = QtWidgets.QLabel()
         self.calibration_warning_label.setObjectName("gridWarning")
         self.calibration_warning_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.calibration_warning_label.setWordWrap(True)
         self.calibration_warning_label.hide()
-        context.addWidget(self.calibration_warning_label)
         self.top_bar = QtWidgets.QWidget()
         top_layout = QtWidgets.QVBoxLayout(self.top_bar)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.addWidget(self.context_bar)
+        top_layout.addWidget(self.export_error_label)
+        top_layout.addWidget(self.calibration_warning_label)
 
         self.loading_notice = Panel()
         loading_layout = QtWidgets.QVBoxLayout(self.loading_notice)
@@ -657,7 +665,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         bind_icon(self.fits_destination_button, "paper-plane-regular")
         self.fits_destination_button.hide()
         session_layout.addWidget(self.fits_destination_button)
-        session_layout.addStretch()
         self.orderChanger = changeOrder(self)
         self.calCoeffChanger = changeCalCoeffWindow(self)
         self.layout.addWidget(self.scanStacker, 1, 0)

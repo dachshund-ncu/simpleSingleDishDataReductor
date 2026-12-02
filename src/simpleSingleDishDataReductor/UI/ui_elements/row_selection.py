@@ -5,14 +5,26 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from ..appearance import ROW_SELECTION_RADIUS, current_theme, row_selection_color
 
 
-def style_row_selection(table):
+def style_row_selection(table, *, highlight_focus=False):
     table.setProperty("roundedSelection", True)
-    table.setItemDelegate(_RowSelectionDelegate(table))
-    # Moving the current cell without changing the selection can move the focus band.
-    table.selectionModel().currentChanged.connect(table.viewport().update)
+    delegate = _RowSelectionDelegate(table, highlight_focus)
+    table.setItemDelegate(delegate)
+    if highlight_focus:
+        table.installEventFilter(delegate)
 
 
 class _RowSelectionDelegate(QtWidgets.QStyledItemDelegate):
+    def __init__(self, table, highlight_focus):
+        super().__init__(table)
+        self.highlight_focus = highlight_focus
+
+    def eventFilter(self, watched, event):
+        if watched is self.parent():
+            if event.type() in (QtCore.QEvent.Type.FocusIn, QtCore.QEvent.Type.FocusOut):
+                watched.viewport().update()
+            return False
+        return super().eventFilter(watched, event)
+
     def paint(self, painter, option, index):
         if not option.state & QtWidgets.QStyle.StateFlag.State_Selected:
             super().paint(painter, option, index)
@@ -22,9 +34,6 @@ class _RowSelectionDelegate(QtWidgets.QStyledItemDelegate):
         opt = QtWidgets.QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         bounds = self._selection_rect(table, opt.rect, index)
-        current = table.currentIndex()
-        focused = (table.hasFocus() and current.row() == index.row()
-                   and bounds.contains(table.visualRect(current).center()))
         band = QtGui.QPainterPath()
         band.addRoundedRect(QtCore.QRectF(bounds).adjusted(2, 1, -2, -1),
                             ROW_SELECTION_RADIUS, ROW_SELECTION_RADIUS)
@@ -35,11 +44,7 @@ class _RowSelectionDelegate(QtWidgets.QStyledItemDelegate):
             painter.fillRect(opt.rect, opt.palette.alternateBase())
             opt.features &= ~QtWidgets.QStyleOptionViewItem.ViewItemFeature.Alternate
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        painter.fillPath(band, row_selection_color(current_theme()))
-        if focused:
-            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            painter.setPen(opt.palette.mid().color())
-            painter.drawPath(band)
+        painter.fillPath(band, row_selection_color(current_theme(), focused=self.highlight_focus and table.hasFocus()))
         painter.restore()
 
         # The native cell focus panel would shade one cell inside the band.
