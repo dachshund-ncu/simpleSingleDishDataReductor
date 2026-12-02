@@ -174,6 +174,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     def _initialize_entry(self, entry, **options):
         self._loading = True
+        self.export_error_label.hide()
+        self.export_error_label.clear()
+        self._show_calibration_warning("")
         self.loading_archive.setText(entry.filename)
         self.loading_notice.show()
         self.top_bar.show()
@@ -193,6 +196,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.top_bar.setVisible(self.active_entry is not None)
             self._loading = False
             self.statusBar().clearMessage()
+        if self.active_entry is not None:
+            self._update_context()
         self.display_message(error)
         return False
 
@@ -597,6 +602,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.export_error_label.setObjectName("gridWarning")
         self.export_error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.export_error_label.setWordWrap(True)
+        self.export_error_label.hide()
         self.calibration_warning_label = QtWidgets.QLabel()
         self.calibration_warning_label.setObjectName("gridWarning")
         self.calibration_warning_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)

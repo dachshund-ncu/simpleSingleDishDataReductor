@@ -215,6 +215,32 @@ def test_lazy_selection_duplicate_add_and_retry(workspace_gui, monkeypatch):
     assert third.load_error is None
 
 
+def test_first_observation_never_shows_an_error_banner(workspace_gui):
+    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtWidgets import QLabel
+
+    shown_banners = []
+
+    class BannerObserver(QObject):
+        def eventFilter(self, widget, event):
+            if (event.type() == QEvent.Type.Show and isinstance(widget, QLabel)
+                    and widget.objectName() == "gridWarning"):
+                shown_banners.append(widget.text())
+            return False
+
+    gui = workspace_gui
+    observer = BannerObserver()
+    gui.app.installEventFilter(observer)
+    try:
+        window = gui.open(gui.archives[:1])
+    finally:
+        gui.app.removeEventFilter(observer)
+    assert gui.calls == [(gui.archives[0], False)]
+    assert window.scanStacker.isVisible()
+    assert gui.messages == []
+    assert shown_banners == []
+
+
 def test_archive_loading_feedback_is_visible_during_read(workspace_gui, monkeypatch):
     from PyQt6.QtWidgets import QProgressBar
 
@@ -222,9 +248,14 @@ def test_archive_loading_feedback_is_visible_during_read(workspace_gui, monkeypa
     first, *_ = window.workspace.entries.values()
     load = window._load_session
     attempts = []
+    errors = []
 
     def observe_loading(archive, *options):
         assert window.loading_notice.isVisible()
+        assert window.export_error_label.isHidden()
+        assert window.export_error_label.text() == ""
+        assert window.calibration_warning_label.isHidden()
+        assert window.calibration_warning_label.text() == ""
         assert window.loading_archive.text() == first.filename
         progress = window.loading_notice.findChild(QProgressBar, "archiveLoadingProgress")
         assert progress.isVisible()
@@ -237,19 +268,24 @@ def test_archive_loading_feedback_is_visible_during_read(workspace_gui, monkeypa
 
     def verify_error(message):
         assert not window.loading_notice.isVisible()
-        assert "Unreadable archive" in message
+        errors.append(message)
 
     monkeypatch.setattr(window, "_load_session", observe_loading)
     monkeypatch.setattr(window, "display_message", verify_error)
+    window.export_error_label.setText("Stale export error")
+    window.export_error_label.show()
+    window._show_calibration_warning("Stale calibration warning")
     select_row(window, 0)
     assert window.startup_view.isVisible()
     assert first.load_error == "Unreadable archive"
+    assert errors == [f"Could not load {first.filename}: Unreadable archive"]
     select_row(window, 0)
     assert window.scanStacker.isVisible()
     assert not window.loading_notice.isVisible()
     window.workspace_back.click()
     select_row(window, 0)
     assert len(attempts) == 2
+    assert len(errors) == 1
     assert not window.loading_notice.isVisible()
 
 
