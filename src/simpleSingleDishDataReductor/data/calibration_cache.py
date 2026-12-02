@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -21,6 +22,10 @@ logger = logging.getLogger(__name__)
 TIMEOUT = (5, 10)
 MAX_BYTES = 2 * 1024 * 1024
 POL_FILES = ("CALTAB_L1", "CALTAB_R1")
+CACHE_VERSION = 1
+# Serialize recovery checks and publication across cache instances in this process.
+_PUBLICATION_LOCK = Lock()
+_CACHE_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError)
 
 
 def download_table(url, *, get=None):
@@ -70,7 +75,8 @@ def _validate_bands(bands):
 
 
 def _parse_dataset(dataset, *, populate_coverage=False):
-    if dataset["version"] != 1 or not isinstance(dataset["generation"], str):
+    if (type(dataset["version"]) is not int or dataset["version"] != CACHE_VERSION
+            or not isinstance(dataset["generation"], str)):
         raise ValueError("Unsupported calibration cache metadata")
     entries = dataset["bands"]
     _validate_bands(entry["bounds_ghz"] for entry in entries)
@@ -104,10 +110,10 @@ class CalibrationCache:
         self.directory = (Path(platformdirs.user_config_dir("ssddr")) / "caltabs"
                           if directory is None else Path(directory))
         self.sources = Path(sources) if sources is not None else Path(__file__).parents[1] / "caltabPaths.ini"
-        self.path = self.directory / "dataset-v1.json"
+        self.path = self.directory / f"dataset-v{CACHE_VERSION}.json"
         self.get = get
 
-    def _publish(self, dataset, *, migrate=False):
+    def _publish(self, dataset, *, migrate=False, replace_invalid=None):
         temporary = None
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -117,13 +123,18 @@ class CalibrationCache:
                 json.dump(dataset, stream, allow_nan=False)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if migrate:
-                try:
-                    os.link(temporary, self.path)
-                except FileExistsError:
-                    return False
-            else:
-                os.replace(temporary, self.path)
+            with _PUBLICATION_LOCK:
+                if replace_invalid is not None:
+                    if self.path.read_bytes() != replace_invalid:
+                        return False
+                    os.replace(temporary, self.path)
+                elif migrate:
+                    try:
+                        os.link(temporary, self.path)
+                    except FileExistsError:
+                        return False
+                else:
+                    os.replace(temporary, self.path)
             return True
         except OSError as exc:
             raise OSError(f"Could not publish calibration cache at {self.path}: {exc}") from exc
@@ -139,12 +150,22 @@ class CalibrationCache:
 
     def load(self):
         """Read a complete snapshot, falling back to usable legacy pairs."""
+        original = None
         try:
-            return self._read()
+            original = self.path.read_bytes()
+            return _parse_dataset(json.loads(original.decode("utf-8")))
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        except _CACHE_ERRORS:
             logger.warning("Invalid or incomplete calibration cache %s", self.path, exc_info=True)
+        if original is not None:
+            try:
+                dataset = json.loads(original.decode("utf-8"))
+                tables = _parse_dataset(dataset, populate_coverage=True)
+            except _CACHE_ERRORS:
+                pass
+            else:
+                return self._publish_recovery(dataset, tables, original, legacy=False)
 
         entries = []
         try:
@@ -172,22 +193,23 @@ class CalibrationCache:
         except ValueError:
             logger.warning("Invalid legacy calibration bands in %s", self.directory, exc_info=True)
             return ()
+        return self._publish_recovery(dataset, tables, original, legacy=True)
+
+    def _publish_recovery(self, dataset, tables, original, *, legacy):
         try:
-            if self._publish(dataset, migrate=True):
+            if self._publish(dataset, migrate=True, replace_invalid=original):
                 return tables
-            try:
-                return self._read()
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                logger.warning("Using legacy calibration after active cache read failed", exc_info=True)
-        except OSError:
-            logger.warning("Using legacy calibration without migration", exc_info=True)
-        for table in tables:
-            table.generation = None
+            return self._read()
+        except _CACHE_ERRORS:
+            logger.warning("Using recovered calibration without publication", exc_info=True)
+        if legacy:
+            for table in tables:
+                table.generation = None
         return tables
 
     @staticmethod
     def _dataset(entries, downloaded_at=None):
-        return {"version": 1, "generation": uuid4().hex,
+        return {"version": CACHE_VERSION, "generation": uuid4().hex,
                 "downloaded_at_utc": downloaded_at, "bands": entries}
 
     def refresh(self):

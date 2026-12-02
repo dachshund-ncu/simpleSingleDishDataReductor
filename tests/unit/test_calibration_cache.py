@@ -200,3 +200,50 @@ def test_no_automatic_cache_access_and_explicit_headless_selections():
     assert not data.caltabsLoaded
     with pytest.raises(ValueError, match="one-based"):
         dataContainter(None, load_calibration=False, bbcs=(4, 0))
+
+
+@pytest.mark.parametrize("damage", ["unsupported schema", "corrupt JSON"])
+def test_incompatible_cache_is_rebuilt_from_legacy_pairs_offline(service, damage):
+    directory = service.directory / "low"
+    directory.mkdir(parents=True)
+    (directory / "freq_ranges").write_text("5\n8\n")
+    (directory / "CALTAB_L1").write_bytes(LHC)
+    (directory / "CALTAB_R1").write_bytes(RHC)
+    service.path.write_text('{"version": 999}' if damage == "unsupported schema" else "{")
+    service.get = lambda *a, **k: pytest.fail("validated legacy pairs should be reused")
+
+    recovered, = service.load()
+    assert recovered.coefficient(50002.25, True) == 4
+    assert recovered.coefficient(50003.5, False) == 9
+    assert service.load()[0].generation == recovered.generation
+    assert (directory / "CALTAB_L1").read_bytes() == LHC
+
+
+def test_rebuild_derived_coverage_from_verified_cached_data(service):
+    previous, = service.refresh()
+    dataset = json.loads(service.path.read_text())
+    del dataset["bands"][0]["tables"][0]["coverage_mjd"]
+    service.path.write_text(json.dumps(dataset))
+    service.get = lambda *a, **k: pytest.fail("verified table contents should be reused")
+
+    recovered, = service.load()
+    assert recovered.generation == previous.generation
+    assert json.loads(service.path.read_text())["bands"][0]["tables"][0]["coverage_mjd"] == [50001.25, 50002.25]
+
+
+def test_recovery_keeps_snapshot_published_during_rebuild(service, monkeypatch):
+    service.refresh()
+    dataset = json.loads(service.path.read_text())
+    del dataset["bands"][0]["tables"][0]["coverage_mjd"]
+    service.path.write_text(json.dumps(dataset))
+    refresh_service = CalibrationCache(service.directory, service.sources, get=mock_get)
+    publish = service._publish
+
+    def publish_after_refresh(*args, **kwargs):
+        refresh_service.refresh()
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_publish", publish_after_refresh)
+    recovered, = service.load()
+    assert recovered.generation != dataset["generation"]
+    assert recovered.generation == service.load()[0].generation

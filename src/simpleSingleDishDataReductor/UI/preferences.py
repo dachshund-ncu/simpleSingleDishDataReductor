@@ -1,7 +1,9 @@
-"""Application preferences stored independently of observations."""
+"""Versioned application preferences stored independently of observations."""
 
 import logging
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import platformdirs
 from PyQt6.QtCore import QByteArray, QSettings
@@ -10,65 +12,137 @@ logger = logging.getLogger(__name__)
 DEFAULT_BBCS = (3, 2)
 DEFAULT_THEME = "dark"
 THEMES = ("light", "dark")
+SCHEMA_KEY = "schemaVersion"
+SCHEMA_VERSION = 1
+BBC_KEYS = ("BBC/LHC", "BBC/RHC")
+THEME_KEY = "Appearance/theme"
+GEOMETRY_KEY = "Appearance/windowGeometry"
+
+
+def _bbc(value):
+    if type(value) in (str, int) and str(value) in ("1", "2", "3", "4"):
+        return int(value)
+    return None
+
+
+def _theme(value):
+    return value if isinstance(value, str) and value in THEMES else None
+
+
+def _geometry(value):
+    return value if isinstance(value, QByteArray) and not value.isEmpty() else None
+
+
+VALIDATORS = dict.fromkeys(BBC_KEYS, _bbc)
+VALIDATORS.update({THEME_KEY: _theme, GEOMETRY_KEY: _geometry})
+
+
+def _open_settings(path):
+    settings = QSettings(str(path), QSettings.Format.IniFormat)
+    settings.setAtomicSyncRequired(True)
+    settings.sync()
+    return settings
 
 
 class BbcPreferences:
     def __init__(self, path=None):
-        if path is None:
-            path = Path(platformdirs.user_config_dir("ssddr")) / "preferences.ini"
-        self.settings = QSettings(str(path), QSettings.Format.IniFormat)
-        self.settings.sync()
+        self.path = (Path(platformdirs.user_config_dir("ssddr")) / "preferences.ini"
+                     if path is None else Path(path))
+        self.settings = _open_settings(self.path)
+        self._writable = True
+        # QSettings parses ordinary INI sections lazily, even after sync().
+        self.settings.allKeys()
+        status = self.settings.status()
+        version = self.settings.value(SCHEMA_KEY)
+        if str(version).isascii() and str(version).isdecimal():
+            try:
+                self._writable = int(version) <= SCHEMA_VERSION
+            except ValueError:
+                # An excessively long numeric marker cannot be a supported schema.
+                self._writable = False
+        if status == QSettings.Status.FormatError or self._invalid_encoding():
+            if self._writable:
+                self._writable = self._recover()
+        elif status != QSettings.Status.NoError:
+            self._writable = False
+            logger.warning("Could not read preferences from %s", self.path)
+        elif self._writable and self.path.exists() and str(version) != str(SCHEMA_VERSION):
+            # Schema 0 used the same keys without a version. Retain unknown keys.
+            self.settings.setValue(SCHEMA_KEY, SCHEMA_VERSION)
+            self._writable = self._sync(SCHEMA_KEY)
+
+    def _invalid_encoding(self):
+        try:
+            self.path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return True
+        except OSError:
+            pass  # QSettings handles missing or inaccessible files.
+        return False
+
+    def _value(self, key):
+        return VALIDATORS[key](self.settings.value(key))
 
     def load(self):
-        if self.settings.status() != QSettings.Status.NoError:
-            logger.warning("Could not read BBC preferences from %s", self.settings.fileName())
-            return DEFAULT_BBCS
-        selections = []
-        for pol, default in zip(("LHC", "RHC"), DEFAULT_BBCS):
-            value = self.settings.value(f"BBC/{pol}", str(default))
-            if str(value) not in ("1", "2", "3", "4"):
-                logger.warning("Invalid %s BBC preference %r in %s", pol, value, self.settings.fileName())
-                value = default
-            selections.append(int(value))
-        return tuple(selections)
+        return tuple(self._value(key) or default for key, default in zip(BBC_KEYS, DEFAULT_BBCS))
 
     def save(self, polarization, bbc):
-        if polarization not in ("LHC", "RHC") or type(bbc) is not int or not 1 <= bbc <= 4:
+        if polarization not in ("LHC", "RHC") or type(bbc) is not int or _bbc(bbc) is None:
             raise ValueError("Invalid BBC preference")
         return self._save(f"BBC/{polarization}", bbc)
 
     def load_theme(self):
-        if self.settings.status() != QSettings.Status.NoError:
-            return DEFAULT_THEME
-        value = self.settings.value("Appearance/theme", DEFAULT_THEME)
-        return value if value in THEMES else DEFAULT_THEME
+        return self._value(THEME_KEY) or DEFAULT_THEME
 
     def save_theme(self, theme):
-        if theme not in THEMES:
+        if _theme(theme) is None:
             raise ValueError("Invalid appearance theme")
-        return self._save("Appearance/theme", theme)
+        return self._save(THEME_KEY, theme)
 
     def load_window_geometry(self) -> QByteArray:
-        if self.settings.status() == QSettings.Status.NoError:
-            geometry = self.settings.value("Appearance/windowGeometry")
-            if isinstance(geometry, QByteArray):
-                return geometry
-        return QByteArray()
+        return self._value(GEOMETRY_KEY) or QByteArray()
 
     def save_window_geometry(self, geometry: QByteArray) -> bool:
-        return self._save("Appearance/windowGeometry", geometry)
+        if _geometry(geometry) is None:
+            return False
+        return self._save(GEOMETRY_KEY, geometry)
 
-    def _save(self, key, value):
-        repairing = self.settings.status() == QSettings.Status.FormatError
-        if repairing:
-            # Drop partially parsed values from a damaged file on explicit save.
-            self.settings.clear()
-        self.settings.setValue(key, value)
+    def _recover(self):
+        try:
+            original = self.path.read_bytes()
+            with NamedTemporaryFile(dir=self.path.parent, prefix=f"{self.path.name}.corrupt-", delete=False) as backup:
+                backup.write(original)
+                backup.flush()
+                os.fsync(backup.fileno())
+            logger.warning("Backed up damaged preferences to %s", backup.name)
+            with TemporaryDirectory(dir=self.path.parent) as directory:
+                staged_path = Path(directory) / self.path.name
+                staged = _open_settings(staged_path)
+                staged.setValue(SCHEMA_KEY, SCHEMA_VERSION)
+                for key in VALIDATORS:
+                    value = self._value(key)
+                    if value is not None:
+                        staged.setValue(key, value)
+                staged.sync()
+                if staged.status() != QSettings.Status.NoError:
+                    raise OSError("Could not stage recovered preferences")
+                os.replace(staged_path, self.path)
+            self.settings = _open_settings(self.path)
+            return self.settings.status() == QSettings.Status.NoError
+        except OSError:
+            logger.warning("Could not recover preferences from %s", self.path, exc_info=True)
+            return False
+
+    def _sync(self, key):
         self.settings.sync()
-        if repairing:
-            self.settings = QSettings(self.settings.fileName(), QSettings.Format.IniFormat)
-            self.settings.sync()
         if self.settings.status() != QSettings.Status.NoError:
-            logger.warning("Could not save %s to %s", key, self.settings.fileName())
+            logger.warning("Could not save %s to %s", key, self.path)
             return False
         return True
+
+    def _save(self, key, value):
+        if not self._writable:
+            return False
+        self.settings.setValue(SCHEMA_KEY, SCHEMA_VERSION)
+        self.settings.setValue(key, value)
+        return self._sync(key)

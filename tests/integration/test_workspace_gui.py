@@ -1069,3 +1069,41 @@ def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
         assert window._calibration_worker is None
 
     assert first.session is replacement and not replacement.caltabs and not discarded.caltabs
+
+
+@pytest.mark.parametrize("flags, on_off, calibrate", [
+    ([], False, True),
+    (["--nocal", "--onoff"], True, False),
+])
+def test_cli_reduction_options_take_precedence_over_legacy_ini(workspace_gui, monkeypatch, tmp_path,
+                                                             flags, on_off, calibrate):
+    import sys
+
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor import __main__
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+
+    path = tmp_path / "config" / "ssddr" / "preferences.ini"
+    path.parent.mkdir(parents=True)
+    stale_flag = "false" if flags else "true"
+    path.write_text(f"[General]\nonoff={stale_flag}\nnocal={stale_flag}\n"
+                    "[BBC]\nLHC=4\nRHC=1\n[Appearance]\ntheme=light\n")
+    monkeypatch.setattr(sys, "argv", ["ssddr", *flags, *workspace_gui.archives])
+
+    def inspect_window(app):
+        window, = [widget for widget in app.topLevelWidgets() if isinstance(widget, mainWindowWidget)]
+        try:
+            assert window.theme == "light"
+            assert len(window.workspace.entries) == len(workspace_gui.archives)
+            for entry in window.workspace.entries.values():
+                assert entry.on_off is on_off
+                assert entry.calibrate is calibrate
+                assert entry.bbcs == (4, 1)
+        finally:
+            window.close()
+            sip.delete(window)
+
+    monkeypatch.setattr(QApplication, "exec", inspect_window)
+    __main__.main()
