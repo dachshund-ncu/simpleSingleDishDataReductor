@@ -563,6 +563,104 @@ def test_observation_epoch_and_completed_calibration_warnings(workspace_gui, mon
     assert "Applied 2 Jy/K from MJD 60001.000000" in view.detail.text()
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_calibration_plot_uses_applied_bbc_snapshot_on_review(workspace_gui, monkeypatch, tmp_path, automatic):
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.review import ModelIdentity
+
+    def tables(generation, lhs, rhs):
+        bands = ((6.6015, 6.6025), (6.6005, 6.6015))
+        return tuple(
+            caltab.from_text(f"Band {index}", band, [
+                dict(name="L", text=left, url=None, sha256="a" * 64),
+                dict(name="R", text=right, url=None, sha256="b" * 64),
+            ], generation)
+            for index, (band, left, right) in enumerate(zip(bands, lhs, rhs, strict=True))
+        )
+
+    snapshot = tables("applied", ("9999 1\n10001 3", "9999 11\n10001 13"),
+                      ("9998 21\n9999 23", "9998 5\n9999 7"))
+    window = workspace_gui.open(calibrate=True)
+    entry = next(iter(window.workspace.entries.values()))
+    original_loader = window._load_session
+
+    def load(archive, on_off, calibrate, bbcs):
+        assert calibrate
+        session = original_loader(archive, on_off, False, bbcs)
+        session.replace_calibration_tables(snapshot)
+        return session
+
+    def check_summary(polarization, bbc, epochs, samples, factor):
+        assert window.polEnd.isVisible()
+        assert window.data.selection.polarization == polarization
+        assert window.data.actualBBC == bbc
+        figure = window.polEnd.calCoeffFig
+        np.testing.assert_array_equal(figure.caltabPlot.xData, epochs)
+        np.testing.assert_array_equal(figure.caltabPlot.yData, samples)
+        np.testing.assert_array_equal(figure.usedCalCoeffPlot.xData, [60000.])
+        np.testing.assert_array_equal(figure.usedCalCoeffPlot.yData, [factor])
+        if polarization == "RHC":
+            assert window.calibration_warning_label.isVisible()
+            assert "Applied 7 Jy/K from MJD 59999.000000" in window.calibration_warning_label.text()
+        else:
+            assert not window.calibration_warning_label.isVisible()
+
+    expected = (("LHC", 3, [59999., 60001.], [1., 3.], 2.),
+                ("RHC", 2, [59998., 59999.], [5., 7.], 7.))
+    monkeypatch.setattr(window, "_load_session", load)
+    if automatic:
+        def model(stage):
+            return SimpleNamespace(
+                identity=ModelIdentity(stage, stage, "a" * 64, "cpu", "test"),
+                predict=lambda batch: np.broadcast_to([1., 0., 0., 0.], (*batch.shape, 4)),
+            )
+
+        provider = DecisionProvider(DecisionConfig(use_calibration_tables=True, use_nearest_calibration=True),
+                                    scan_model=model("scan"), final_model=model("final"))
+        assert window.reduce_observation(entry, provider=provider, destination=tmp_path / "auto.fits",
+                                         allow_grid_mismatch=True)
+    else:
+        select_row(window, 0)
+        for result in expected:
+            accept_and_summarize(window)
+            check_summary(*result)
+            window.polEnd.goToNextPol.click()
+        window.workspace_back.click()
+    assert entry.status is Lifecycle.COMPLETED
+    session = entry.session
+    saved_product = entry.fits_path.read_bytes()
+    saved_calibration = session.saved_calibration.copy()
+    saved_spectra = (session.finalLHC.copy(), session.finalRHC.copy())
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Review must reuse the retained spectrum and applied calibration")
+
+    for method in ("calculateSpectrumFromStack", "findCalCoefficients", "calibrate", "_calibration_service"):
+        monkeypatch.setattr(session, method, unexpected)
+    monkeypatch.setattr(window, "_load_session", unexpected)
+
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    window.scanStacker.finishPol.click()
+    check_summary(*expected[0])
+
+    # Review must still plot the applied generation when the available generation changes.
+    replacement = ("10010 90\n10011 91",) * 2
+    session.replace_calibration_tables(tables("replacement", replacement, replacement))
+    window.review_rhc.click()
+    window.scanStacker.finishPol.click()
+    check_summary(*expected[1])
+    window.workspace_back.click()
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    check_summary(*expected[0])
+    assert entry.status is Lifecycle.COMPLETED
+    assert session.saved_calibration == saved_calibration
+    np.testing.assert_array_equal(session.finalLHC, saved_spectra[0])
+    np.testing.assert_array_equal(session.finalRHC, saved_spectra[1])
+    assert entry.fits_path.read_bytes() == saved_product
+
+
 def test_same_source_output_collision_and_close_confirmation(workspace_gui, monkeypatch, tmp_path):
     gui = workspace_gui
     window = gui.open()
@@ -1377,7 +1475,8 @@ def test_automated_review_and_table_calibration(workspace_gui, tmp_path, monkeyp
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_summary_layout_and_ranges_with_automation_metadata(workspace_gui, monkeypatch, theme):
-    from PyQt6.QtCore import QPointF
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtTest import QTest
 
     from simpleSingleDishDataReductor.data.review import FinalFitTrace, FinalProposal
 
@@ -1390,13 +1489,15 @@ def test_summary_layout_and_ranges_with_automation_metadata(workspace_gui, monke
     summary = window.polEnd
     figure = summary.newPolEndFig
     plot = figure.pSpec
+    assert [sample.item for sample, _ in plot.legend.items if sample.item.isVisible()] == [figure.spectrumPlot]
     controls = (summary.leftWidget, figure, summary.goToNextPol, summary.performFit)
     geometry = [widget.geometry() for widget in controls]
     axis = window.data.velTab[window.actualBBC - 1]
     result = window.data.finalFitRes.copy()
     reason = "Excluded 6 short continuum-gap channels bracketed by predicted emission."
     labels = (0,) * result.size
-    trace = FinalFitTrace(result, np.ones(result.size, dtype=bool), np.full(result.size, 1000.))
+    high_baseline = 10 * np.max(np.abs(result)) + 1
+    trace = FinalFitTrace(result, np.ones(result.size, dtype=bool), np.full(result.size, high_baseline))
     monkeypatch.setattr(window.data, "_final_proposal", FinalProposal(reason=reason, labels=labels))
     monkeypatch.setattr(window.data, "_original_final_input", (window.actualBBC, result))
     monkeypatch.setattr(window.data, "_final_fit_trace", trace)
@@ -1408,6 +1509,15 @@ def test_summary_layout_and_ranges_with_automation_metadata(workspace_gui, monke
     assert [widget.geometry() for widget in controls] == geometry
     assert reason in summary.context_label.toolTip()
     assert figure.fit_samples_plot.getData()[0].size == result.size
+    assert not figure.polynomial_plot.isVisible()
+    summary.setDefaultRangeButton.click()
+    assert_spectrum_in_range(figure)
+    assert plot.viewRange()[1][1] < high_baseline
+    plot.setRange(xRange=(-1, 1), yRange=(-0.5, 0.5), padding=0)
+    _, polynomial_label = next(entry for entry in plot.legend.items if entry[0].item is figure.polynomial_plot)
+    QTest.mouseClick(figure.viewport(), Qt.MouseButton.LeftButton,
+                     pos=figure.mapFromScene(polynomial_label.sceneBoundingRect().center()))
+    assert figure.polynomial_plot.isVisible()
 
     data_bounds = plot.vb.childrenBounds()
     for button, mouse_enabled in (
@@ -1425,9 +1535,10 @@ def test_summary_layout_and_ranges_with_automation_metadata(workspace_gui, monke
         assert plot.vb.childrenBounds() == data_bounds
 
     summary.setDefaultRangeButton.click()
+    assert figure.polynomial_plot.isVisible()
     assert plot.viewRange() != limits
     assert plot.viewRange()[0][1] < 1e6
-    assert plot.viewRange()[1][1] >= 1000
+    assert plot.viewRange()[1][1] >= high_baseline
 
 
 def test_advanced_edge_exclusion_updates_scan_fit_samples(workspace_gui, monkeypatch):
@@ -1578,7 +1689,8 @@ def assert_spectrum_in_range(figure):
 
 
 def test_automated_summary_frames_data_on_first_entry_and_restores_zoom(workspace_gui, monkeypatch):
-    from PyQt6.QtCore import QPointF
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtTest import QTest
 
     configure_automation_dialog(monkeypatch)
     use_synthetic_decision_provider(monkeypatch)
@@ -1600,15 +1712,35 @@ def test_automated_summary_frames_data_on_first_entry_and_restores_zoom(workspac
         assert window.polEnd.isVisible()
         assert window.data.selection.polarization == polarization
         assert_spectrum_in_range(figure)
+        legend = plot.legend
+        assert [sample.item for sample, _ in legend.items if sample.item.isVisible()] == [figure.spectrumPlot]
         x, y = figure.spectrumPlot.getData()
         limits = plot.viewRange()
 
+        for sample, label in legend.items:
+            was_visible = sample.item.isVisible()
+            for target in (label, sample):
+                position = figure.mapFromScene(target.sceneBoundingRect().center())
+                QTest.mouseClick(figure.viewport(), Qt.MouseButton.LeftButton, pos=position)
+                assert sample.item.isVisible() != was_visible
+                assert plot.viewRange() == limits
+                assert not window.polEnd.clickedOnce
+                was_visible = not was_visible
+
+        sample, label = next(entry for entry in legend.items if entry[0].item is figure.original_plot)
+        QTest.mouseClick(figure.viewport(), Qt.MouseButton.LeftButton,
+                         pos=figure.mapFromScene(label.sceneBoundingRect().center()))
         plot.scene().sigMouseMoved.emit(plot.vb.mapViewToScene(QPointF(1e6, 0)))
         trace = window.data.final_fit_trace
         _, original = window.data.original_final_input
         figure.set_final_review(x, original, window.data.final_proposal.labels, trace, 1.,
                                 y, np.zeros(len(x), dtype=bool))
         app.processEvents()
+        assert plot.viewRange() == limits
+        assert sample.item.isVisible()
+        theme = "light" if figure.theme == "dark" else "dark"
+        next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+        assert sample.item.isVisible()
         assert plot.viewRange() == limits
 
         plot.setRange(xRange=(-1, 1), yRange=(-0.5, 0.5), padding=0)
@@ -1628,7 +1760,7 @@ def test_automated_summary_frames_data_on_first_entry_and_restores_zoom(workspac
 def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
     window = workspace_gui.open()
     next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
-    window.resize(640, 480)
+    window.resize(740, 480)
     workspace_gui.app.processEvents()
     view = window.startup_view
     buttons = (view.automate_all, view.automate, view.remove, view.open)
@@ -1636,10 +1768,16 @@ def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
         "Auto reduce all", "Auto reduce selected", "Remove entry", "Start reduction"
     ]
     assert all(not button.icon().isNull() for button in buttons)
+    assert [button.property("ssddrIcon") for button in buttons] == [
+        "bolt-solid", "bolt-solid", "trash-can-solid", "play-solid"
+    ]
     assert view.open.property("role") == "primary"
     assert len({button.y() for button in buttons}) == len({button.height() for button in buttons}) == 1
-    assert all(left.geometry().right() < right.x() for left, right in zip(buttons, buttons[1:]))
-    assert window.width() == 640
+    assert len({button.iconSize().width() for button in buttons}) == 1
+    assert all(right.x() - left.geometry().right() - 1 == 8 for left, right in zip(buttons, buttons[1:]))
+    assert all(button.width() >= button.sizeHint().width() for button in buttons)
+    assert buttons[-1].geometry().right() == buttons[-1].parentWidget().rect().right()
+    assert window.width() == 740
 
     select_row(window, 0)
     window.show_workspace()
@@ -1647,15 +1785,15 @@ def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
     assert restored.status is Lifecycle.IN_PROGRESS
     view.table.setCurrentCell(0, 0)
     assert view.open.text().replace("&", "") == "Resume reduction"
-    window.resize(640, 480)
+    window.resize(740, 480)
     workspace_gui.app.processEvents()
-    assert window.width() == 640
+    assert window.width() == 740
 
     missing.archive.unlink()
     view.table.setCurrentCell(2, 0)
     assert view.open.text() == "Locate archive…"
     workspace_gui.app.processEvents()
-    assert window.width() == 640
+    assert window.width() == 740
 
 
 def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monkeypatch):
@@ -1768,6 +1906,8 @@ def test_final_review_shows_skipped_segmentation_or_fit(workspace_gui, tmp_path,
     window.scanStacker.finishPol.click()
 
     editor = window.polEnd
+    assert editor.calCoeffFig.caltabPlot.xData is None
+    assert editor.calCoeffFig.usedCalCoeffPlot.xData is None
     reason = "disabled for on-off" if on_off else "Final edits skipped"
     assert reason in editor.context_label.toolTip()
     figure = editor.newPolEndFig

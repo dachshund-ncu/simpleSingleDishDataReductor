@@ -33,7 +33,6 @@ class ViewState:
     ranges: dict = field(default_factory=dict)
     properties_scroll: int = 0
     status_message: str = ""
-    calibration_points: tuple = ()
     preview: ScanPreview | None = None
     combined: tuple | None = None
     stage: Stage = Stage.SCANS

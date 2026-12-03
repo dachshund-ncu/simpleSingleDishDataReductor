@@ -1,6 +1,6 @@
 """Amplitude calibration tables with independent coverage per polarization."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 
@@ -16,6 +16,8 @@ class CalibrationProvenance:
     epochs: tuple[float, float] | None = None
     observation_mjd: float | None = None
     coverage: tuple[float, float] | None = None
+    # Keep read-only samples from the applied snapshot available for review after a refresh.
+    table_samples: tuple[np.ndarray, np.ndarray] | None = field(default=None, compare=False, repr=False)
 
 
 def frequency_bounds(bounds):
@@ -113,7 +115,7 @@ class caltab:
         return coefficient
 
     def provenance(self, date, lhc):
-        epochs, _ = self.samples(lhc)
+        epochs, coefficients = self.samples(lhc)
         if date < epochs[0] or date > epochs[-1]:
             method = "ENDPOINT"
             lower = upper = epochs[0] if date < epochs[0] else epochs[-1]
@@ -125,7 +127,7 @@ class caltab:
         pol = 0 if lhc else 1
         return CalibrationProvenance(method, self.identities[pol], self.checksums[pol],
                                      self.generation, (float(lower), float(upper)), float(date),
-                                     (float(epochs[0]), float(epochs[-1])))
+                                     (float(epochs[0]), float(epochs[-1])), table_samples=(epochs, coefficients))
 
     def findCoeffs(self, date):
         return self.coefficient(date, True), self.coefficient(date, False)

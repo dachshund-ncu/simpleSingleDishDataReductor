@@ -422,13 +422,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         state.summary_selection = save_fields(summary, SUMMARY_FIELDS)
         state.summary_lines = summary.newPolEndFig.selection_lines()
         plots = self._plots()
-        # The hidden editor can still hold another polarization’s range.
+        # Hidden summary plots can still hold another polarization’s ranges.
         if not summary.isVisible():
             plots.pop("final_edit")
+            plots.pop("calibration")
         state.ranges.update(save_ranges(plots))
         state.preview = self._scan_preview
         state.status_message = self.statusBar().currentMessage()
-        state.calibration_points = summary.calCoeffFig.caltabPlot.getData()
 
     def _suspend_observation(self):
         entry = self.active_entry
@@ -463,12 +463,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         restore_fields(summary, state.summary_selection)
         for position, role in state.summary_lines:
             summary.newPolEndFig.drawVline(position, role)
-        if state.calibration_points and state.calibration_points[0] is not None:
-            summary.plotCalCoeffsTable(*state.calibration_points)
         if self.active_entry.stage is Stage.SUMMARY:
             self._show_summary_view()
-            if self._revision_view and self.calibrate and not state.calibration_points:
-                self.__prepare_table_calibration()
             self.__show_final_spectrum(autorange="final_edit" not in state.ranges)
         self.statusBar().showMessage(state.status_message)
         restore_ranges(self._plots(), state.ranges)
@@ -1293,7 +1289,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.polEnd.setPolyFitMode()
         self.polEnd.fitBoundChannels = []
         self.polEnd.removeChannelsTab = []
-        self.polEnd.plotCalCoeffsTable([], [])
         self.data.available_calibration.pop(self.data.selection.polarization, None)
         self.__set_available_coefficient(None)
         if self.calibrate:
@@ -1307,6 +1302,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def _show_summary_view(self):
         self.active_entry.stage = Stage.SUMMARY
         self.scanStacker.hide()
+        self.polEnd.newPolEndFig.reset_curve_visibility()
         self.polEnd.show()
         (self.changeBbcLhc if self.lhcReduction else self.changeBbcRhc).setEnabled(False)
         self._update_context()
@@ -1321,13 +1317,31 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         try:
             table, source = self.data.prepare_table_calibration(self.lhcReduction, use_nearest=True)
         except ValueError as exc:
-            self.polEnd.plotCalCoeffsTable([], [])
             self.statusBar().showMessage(str(exc))
             return False
-        self.polEnd.plotCalCoeffsTable(*table.samples(self.lhcReduction))
         if source.method == "ENDPOINT":
             self.statusBar().showMessage(self._endpoint_message(self.data, source, table))
         return True
+
+    def _calibration_table_samples(self):
+        source = self.data.applied_provenance[self.data.selection.polarization]
+        if source is not None and source.table_samples is not None:
+            return source.table_samples
+        if not self.calibrate:
+            return (), ()
+        try:
+            index = self.data.findProperCaltabIndex()
+        except ValueError:
+            return (), ()
+        if index is None:
+            return (), ()
+        table = self.data.caltabs[index]
+        pol_index = self.data.selection.index
+        if source is not None and source.epochs is not None and (
+            source.table, source.checksum, source.generation
+        ) != (table.identities[pol_index], table.checksums[pol_index], table.generation):
+            return (), ()
+        return table.samples(self.lhcReduction)
 
     @staticmethod
     def _endpoint_message(session, source, table):
@@ -1357,23 +1371,17 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return ""
         source = self.data.applied_provenance[pol]
         endpoint_used = source is not None and source.method == "ENDPOINT"
-        if endpoint_used:
-            if source.coverage is None:
-                return (
-                    f"{pol}: observation MJD {date:.6f} is outside calibration coverage. "
-                    f"Applied factor from MJD {source.epochs[0]:.6f}."
-                )
+        if source is not None and source.coverage is not None:
             lower, upper = source.coverage
+        elif endpoint_used:
+            return (
+                f"{pol}: observation MJD {date:.6f} is outside calibration coverage. "
+                f"Applied factor from MJD {source.epochs[0]:.6f}."
+            )
         else:
-            if not self.calibrate:
+            epochs, _ = self._calibration_table_samples()
+            if not len(epochs):
                 return ""
-            try:
-                index = self.data.findProperCaltabIndex()
-            except ValueError:
-                return ""
-            if index is None:
-                return ""
-            epochs, _ = self.data.caltabs[index].samples(self.lhcReduction)
             lower, upper = epochs[0], epochs[-1]
         if lower <= date <= upper:
             return ""
@@ -1439,6 +1447,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.polEnd.context_label.setToolTip("\n".join(lines))
         self.polEnd.setFluxLabel(coefficient)
         source = self.data.applied_provenance[pol]
+        self.polEnd.plotCalCoeffsTable(*self._calibration_table_samples())
         self.polEnd.plotUsedCalCoeff(self.data.obs.mjd, coefficient)
         self._show_calibration_warning(self._calibration_coverage_warning())
         self.polEnd.cancelCalibrations.setEnabled(coefficient is not None)
@@ -2078,9 +2087,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.statusBar().showMessage("Calibration cache updated for future observations.")
             return
         session.replace_calibration_tables(tables)
-        for pol, view in self._view_states[entry.id].polarization_views.items():
-            if pol != session.revision_polarization:
-                view.calibration_points = ()
         if entry is not self.active_entry:
             state = self._view_states[entry.id]
             if session.revision_polarization is not None:
@@ -2091,10 +2097,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 try:
                     table, source = session.prepare_table_calibration(lhc, use_nearest=True)
                 except ValueError as exc:
-                    state.calibration_points = ()
                     state.status_message = f"Calibration tables updated. {exc}"
                 else:
-                    state.calibration_points = table.samples(lhc)
                     if source.method == "ENDPOINT":
                         state.status_message += " " + self._endpoint_message(session, source, table)
             if self.active_entry is None:

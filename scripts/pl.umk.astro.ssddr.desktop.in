@@ -5,5 +5,5 @@ Comment=Reduce single-dish radio telescope observations
 Exec=@SSDDR_EXEC@
 Icon=pl.umk.astro.ssddr
 Terminal=false
-Categories=Science;Education;
+Categories=Science;Astronomy;
 StartupWMClass=pl.umk.astro.ssddr

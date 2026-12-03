@@ -39,8 +39,7 @@ git lfs install
 
 Open **Simple Single Dish Data Reductor** from the KDE or GNOME application
 menu, or use the installed `ssddr` command with the usual CLI options.
-The launcher uses the same menu categories as RT4SV++, which places it under
-**Education → Science** in KDE Plasma's default menu.
+The launcher appears in KDE Plasma's Science category, labeled **Science & Math** in the default menu.
 The installer uses `uv tool install` and places the menu entry and existing
 application icon under `$XDG_DATA_HOME` (defaults to `~/.local/share`).
 The entry launches the executable in the directory reported by

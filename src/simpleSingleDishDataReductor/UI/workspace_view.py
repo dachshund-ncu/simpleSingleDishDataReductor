@@ -28,6 +28,24 @@ def status_role(entry):
     return "COMPLETED_WARNING" if entry.completion_warnings else entry.status.name
 
 
+class _WorkspaceActionButton(QtWidgets.QPushButton):
+    # Qt adds 4 px between a push button's icon and text. A third-em space
+    # increases the gap without changing the label or its keyboard mnemonic.
+    _icon_gap = "\u2004"
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(size.width() + self.fontMetrics().horizontalAdvance(self._icon_gap))
+        return size
+
+    def paintEvent(self, event):
+        option = QtWidgets.QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = self._icon_gap + option.text
+        painter = QtWidgets.QStylePainter(self)
+        painter.drawControl(QtWidgets.QStyle.ControlElement.CE_PushButton, option)
+
+
 class WorkspaceView(QtWidgets.QWidget):
     CALIBRATION_COLUMN = 5
 
@@ -134,23 +152,24 @@ class WorkspaceView(QtWidgets.QWidget):
         actions.setObjectName("workspaceActions")
         controls = QtWidgets.QHBoxLayout(actions)
         controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(8)
         controls.addStretch()
         self._automation_running = False
-        self.automate_all = QtWidgets.QPushButton("Auto reduce all")
-        bind_icon(self.automate_all, "robot-solid")
+        self.automate_all = _WorkspaceActionButton("Auto reduce all")
+        bind_icon(self.automate_all, "bolt-solid")
         self.automate_all.setToolTip("Run automatic reduction on all available unstarted archives.")
         self.automate_all.clicked.connect(self._automate_all)
         controls.addWidget(self.automate_all)
-        self.automate = QtWidgets.QPushButton("Auto reduce selected")
-        bind_icon(self.automate, "gears-solid")
+        self.automate = _WorkspaceActionButton("Auto reduce selected")
+        bind_icon(self.automate, "bolt-solid")
         self.automate.setToolTip("Run experimental automatic reduction on the selected unstarted archives.")
         self.automate.clicked.connect(self._automate_selected)
         controls.addWidget(self.automate)
-        self.remove = QtWidgets.QPushButton("&Remove entry")
+        self.remove = _WorkspaceActionButton("&Remove entry")
         bind_icon(self.remove, "trash-can-solid")
         self.remove.clicked.connect(self._remove_selected)
         controls.addWidget(self.remove)
-        self.open = QtWidgets.QPushButton()
+        self.open = _WorkspaceActionButton()
         self.open.setProperty("role", "primary")
         bind_icon(self.open, STATUS_ICONS[Lifecycle.NOT_STARTED], on_accent=True)
         self.open.clicked.connect(self._open_selected)

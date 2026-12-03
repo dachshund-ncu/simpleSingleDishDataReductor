@@ -185,7 +185,18 @@ class polEndWidget(QtWidgets.QWidget):
         self.newPolEndFig.autoRangeSpectrumPlot()
 
     def __onClick(self, event):
-        x = self.newPolEndFig.pSpec.vb.mapSceneToView(event.scenePos()).x()
+        if event.isAccepted():
+            return
+        plot = self.newPolEndFig.pSpec
+        position = event.scenePos()
+        legend = plot.legend
+        if legend.isVisible() and legend.sceneBoundingRect().contains(position):
+            for sample, label in legend.items:
+                if label.sceneBoundingRect().contains(position):
+                    sample.mouseClickEvent(event)
+                    break
+            return
+        x = plot.vb.mapSceneToView(position).x()
         if self.polyFitMode:
             if self.fitDone:
                 self.fitBoundChannels = []
@@ -244,6 +255,7 @@ class polEndFigurePG(templateFigurePG):
         super().__init__(parent)
         self.__setUpNewFigure()
         self.__makeCrossHair()
+        self.reset_curve_visibility()
         
         # -- private
         self.__vlineTab = []
@@ -258,8 +270,11 @@ class polEndFigurePG(templateFigurePG):
         ]
         self.fit_samples_plot = self.point_curve(self.pSpec, [], "fit", symbol="x", size=8, ignore_bounds=True)
         self.rfi_samples_plot = self.point_curve(self.pSpec, [], "removal", symbol="d", size=8, ignore_bounds=True)
+        self._review_overlays = (
+            self.original_plot, self.polynomial_plot, self.fit_samples_plot, self.rfi_samples_plot,
+            *self.segmentation_points,
+        )
         self.add_legend(self.pSpec, offset=(-12, 12))
-        self.pSpec.legend.hide()
         self.set_zoom_enabled(False)
         self.pSpec.setLabel(axis='bottom', text="Velocity (km/s)")
         # -
@@ -267,8 +282,12 @@ class polEndFigurePG(templateFigurePG):
         # -
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.pSpec.setCursor(cursor)
-        # -
-        #self.pSpec.vb.autoRange(padding = 0.1, items=[self.spectrumPlot])
+
+    def reset_curve_visibility(self):
+        self.spectrumPlot.show()
+        self.xCross.hide()
+        for item in self._review_overlays:
+            item.hide()
 
     def plotSpectrum(self, x, y):
         self.spectrumPlot.setData(x,y)
@@ -282,8 +301,7 @@ class polEndFigurePG(templateFigurePG):
         self.pSpec.setMenuEnabled(enabled)
 
     def autoRangeSpectrumPlot(self):
-        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot, self.original_plot, self.polynomial_plot,
-                                                      self.fit_samples_plot])
+        self.pSpec.vb.autoRange(padding=0.05, items=(self.spectrumPlot, *self._review_overlays))
 
     def set_final_review(self, axis, original, labels, trace, scale, result, rfi_mask):
         if original is None:
@@ -301,20 +319,21 @@ class polEndFigurePG(templateFigurePG):
             self.fit_samples_plot.setData(axis[trace.mask], trace.spectrum[trace.mask] * scale)
 
         legend = self.pSpec.legend
-        legend.clear()
-        has_rfi = bool(rfi_mask.any())
-        legend.setVisible(original is not None or trace is not None or has_rfi)
-        legend.addItem(self.spectrumPlot, "Current spectrum")
+        entries = [(self.spectrumPlot, "Current spectrum")]
         if original is not None:
-            legend.addItem(self.original_plot, "Original stack")
+            entries.append((self.original_plot, "Original stack"))
         if labels is not None:
-            for item, (name, _) in zip(self.segmentation_points, SEGMENTATION_STYLES, strict=True):
-                legend.addItem(item, f"Predicted {name.lower()}")
+            entries.extend((item, f"Predicted {name.lower()}")
+                           for item, (name, _) in zip(self.segmentation_points, SEGMENTATION_STYLES, strict=True))
         if trace is not None:
-            legend.addItem(self.fit_samples_plot, "Samples used in last fit")
-            legend.addItem(self.polynomial_plot, "Last fitted polynomial")
-        if has_rfi:
-            legend.addItem(self.rfi_samples_plot, "Applied RFI channels")
+            entries.extend(((self.fit_samples_plot, "Samples used in last fit"),
+                            (self.polynomial_plot, "Last fitted polynomial")))
+        if rfi_mask.any():
+            entries.append((self.rfi_samples_plot, "Applied RFI channels"))
+        if entries != [(sample.item, label.text) for sample, label in legend.items]:
+            legend.clear()
+            for item, name in entries:
+                legend.addItem(item, name)
 
     def plotSpecWOAutoRange(self, x,y):
         self.spectrumPlot.setData(x,y)
@@ -340,6 +359,7 @@ class polEndFigurePG(templateFigurePG):
         mp = self.pSpec.vb.mapSceneToView(event)
         x = mp.x()
         self.xCross.setValue(x)
+        self.xCross.show()
 
 class calTabFigure(templateFigurePG):
     def __init__(self, parent=None):
