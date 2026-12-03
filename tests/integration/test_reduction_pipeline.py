@@ -1132,26 +1132,22 @@ def test_automatic_gui_and_cli_exact_equivalence(
         assert cli_product.read_bytes() == published
 
 
-def test_batch_pins_bundle_and_completed_review_survives_swaps(local_observation_environment):
+def test_batch_pins_bundle_and_completed_review_survives_remote_install(
+        local_observation_environment, publish_model, model_http):
     import json
-    from importlib.resources import files
 
     from simpleSingleDishDataReductor.data.batch import AutomationOptions, run_batch
     from simpleSingleDishDataReductor.data.workspace import Workspace
     from simpleSingleDishDataReductor.ml.bundles import BundleManager
+    from simpleSingleDishDataReductor.ml.repository import ModelRepository, parse_catalog
 
     manager = BundleManager()
     factory = manager.load()
     directory = local_observation_environment
-    source = directory / "candidate"
-    source.mkdir()
-    resources = files("simpleSingleDishDataReductor.ml").joinpath("factory")
-    for item in resources.iterdir():
-        (source / item.name).write_bytes(item.read_bytes())
-    manifest_path = source / "manifest.json"
-    manifest = json.loads(manifest_path.read_bytes())
-    manifest["model_version"] = "2.0"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    published = publish_model()
+    (release,) = parse_catalog(json.dumps(published.catalog))
+    model_http.responses[release.archive_url] = published.archive
+    repository = ModelRepository(get=model_http.get)
     workspace = Workspace(directory)
     (first, second), _ = workspace.add(
         [ROOT / "tests" / CASES[0][0], ROOT / "tests/sample_data/cepa_20220208.tar.bz2"],
@@ -1160,11 +1156,11 @@ def test_batch_pins_bundle_and_completed_review_survives_swaps(local_observation
 
     def report(update):
         if update.entry is first and update.outcome == "completed":
-            manager.install(source)
+            repository.install(release, manager)
 
     result = run_batch(workspace, AutomationOptions(allow_grid_mismatch=True), cancelled=Event(), report=report)
     assert (result.completed, result.failed) == (2, 0)
-    assert manager.load().identity.version == "2.0"
+    assert manager.load().identity.version == "0.11.0"
     for entry in (first, second):
         for review in entry.session.polarization_reviews.values():
             assert review.final_proposal.model == factory.final.identity
@@ -1176,5 +1172,5 @@ def test_batch_pins_bundle_and_completed_review_survives_swaps(local_observation
                                           review.final_fit_trace.spectrum - review.final_fit_trace.polynomial)
     manager.restore_factory()
     manager.rollback()
-    assert manager.load().identity.version == "2.0"
+    assert manager.load().identity.version == "0.11.0"
     assert first.session.polarization_reviews["LHC"].final_proposal.model == factory.final.identity

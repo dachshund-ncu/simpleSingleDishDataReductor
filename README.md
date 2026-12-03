@@ -88,7 +88,7 @@ python -m pip install .
 ```
 
 Both installations include CPU ONNX Runtime and the factory models. Automatic
-reduction uses packaged models offline. Raw archive processing still uses the
+reduction uses the installed or factory models offline. Raw archive processing still uses the
 reader's existing astronomy reference data, so offline reductions need those
 files available in the local cache.
 
@@ -220,9 +220,17 @@ use scan segmentation and the existing averaged spectrum. Automation is
 experimental. Review the labels, effective fit masks and model provenance in
 the retained scan and final-spectrum views before scientific use.
 
-Open **Advanced → Model bundles…** to see the active version, install a local
-folder or ZIP, roll back to the previous model bundle, or restore factory
-models. The headless commands manage the same installation.
+When the main window opens, SSDDR checks the official model release catalog
+in the background. An available update appears in the status bar and opens
+**Advanced → Model bundles…**, where you can see the active version and source,
+the latest compatible release, and its publication date and description.
+[Official model release catalog](https://box.pionier.net.pl/f/10a385382ba5414a980d/?dl=1)
+
+Use **Check for updates** to check on demand. **Download and install…** asks
+for confirmation before downloading, validating, and activating the model pair.
+You can also install a local folder or ZIP, roll back to the previous bundle,
+or restore the packaged factory models. Offline, SSDDR uses the installed
+bundle or the factory bundle. The headless commands manage the same installation.
 
 ```sh
 python -m simpleSingleDishDataReductor.headless models status
@@ -231,14 +239,23 @@ python -m simpleSingleDishDataReductor.headless models rollback
 python -m simpleSingleDishDataReductor.headless models restore-factory
 ```
 
+The remote catalog and its release entries use schema 1. SSDDR compares
+semantic bundle versions independently of the application version and offers
+stable releases with inference compatibility 1 and both supported model filenames.
+Each release record includes UTC creation and publication timestamps, a training
+Git revision or null, two model SHA-256 hashes, and an HTTPS ZIP URL with its
+declared size and SHA-256. The installed remote version comes from `model_bundle_version` in the
+catalog, with the original manifest checksum retained in model provenance.
+
 Place `manifest.json`, `scan_annotator.onnx` and `final_scan_annotator.onnx` at
-the top level of the directory or ZIP. The models must be self-contained. Model
-version is independent of the application release. New manifests declare
+the top level of a bundle directory or ZIP. The models must be self-contained.
+New manifests declare
 `schema_version: 1`, `inference_compatibility_version: 1` and
 `preprocessing.version: 1` for each model, as shown in the factory manifest.
 The original training export is accepted when it matches the version 1 contract.
-SSDDR validates the files and runs both models before committing a replacement.
-Preprocessing runs inside SSDDR. Any Python files supplied in the bundle are ignored.
+SSDDR validates the files and runs both models with CPU ONNX Runtime before
+committing a replacement. SSDDR reads only supported bundle files from the ZIP
+and uses its built-in preprocessing.
 
 SSDDR stores the active override and one previous selection in
 `models/bundles-v1.zip` under the platformdirs `ssddr` user data directory.

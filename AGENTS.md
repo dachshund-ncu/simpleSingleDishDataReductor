@@ -99,6 +99,18 @@
   `ml/bundles.py` validates and publishes both models together under the platformdirs
   user data directory. Keep the previous selection available for rollback and resolve
   a snapshot once per automatic batch. Accept local artifacts through `BundleManager.install()`.
+- The [official model release catalog](https://box.pionier.net.pl/f/10a385382ba5414a980d/?dl=1)
+  is configured in the packaged `modelPaths.ini`. `ml/repository.py` reads catalog and
+  release schema 1, filters for stable SemVer releases with inference compatibility 1
+  and the supported model filenames, and verifies the archive size and SHA-256.
+  The catalog supplies the remote bundle version. Preserve the original manifest
+  checksum and validate preprocessing contract 1, including the original schema 1 export.
+- The GUI checks for updates after startup and offers manual checks in **Advanced → Model bundles…**.
+  Run network transfers and bundle validation on a worker. Require confirmation for
+  download and installation, local ZIP or folder installation, rollback, and factory restoration.
+  Use the existing atomic bundle store and keep catalog metadata in memory separately.
+  Offline inference uses the existing local or factory bundle. Manual reduction is independent
+  of model availability.
 - Use the standard CPU ONNX Runtime with the versioned NumPy preprocessing in
   `ml/segmentation.py`. Treat manifest labels as model indices and translate
   them to SSDDR class IDs before writing proposals. Keep model and bundle identity

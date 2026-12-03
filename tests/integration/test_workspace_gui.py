@@ -66,6 +66,8 @@ def workspace_gui(tmp_path, monkeypatch):
 
     yield SimpleNamespace(open=open_window, app=app, archives=archives, calls=calls, messages=messages)
     for window in windows:
+        if window._model_dialog is not None and window._model_dialog.busy:
+            wait_for_model_operation(window._model_dialog)
         window.close()
         app.processEvents()
         sip.delete(window)
@@ -2026,13 +2028,21 @@ def test_recent_workspace_history_removal_can_start_empty(workspace_gui, tmp_pat
     assert product.is_file() and all(Path(archive).is_file() for archive in workspace_gui.archives)
 
 
+def wait_for_model_operation(dialog):
+    from PyQt6.QtTest import QTest
+
+    deadline = monotonic() + 5
+    while dialog.busy and monotonic() < deadline:
+        QTest.qWait(5)
+    assert not dialog.busy
+
+
 def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
     import json
     from importlib.resources import files
 
     from PyQt6.QtWidgets import QFileDialog
 
-    from simpleSingleDishDataReductor.UI.model_bundles_dialog import ModelBundlesDialog
     from simpleSingleDishDataReductor.ml import bundles
 
     open_window = workspace_gui.open
@@ -2047,21 +2057,143 @@ def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
     manifest["model_version"] = "2.0"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(source))
-    visited = []
-
-    def interact(dialog):
-        assert "Factory model bundle" in dialog.summary.text()
-        assert not dialog.rollback.isEnabled()
-        dialog._install_directory()
-        assert "User-installed model bundle" in dialog.summary.text()
-        assert "Version 2.0" in dialog.summary.text()
-        dialog.restore.click()
-        assert "Factory model bundle" in dialog.summary.text()
-        dialog.rollback.click()
-        assert "Version 2.0" in dialog.summary.text()
-        visited.append(True)
-
-    monkeypatch.setattr(ModelBundlesDialog, "exec", interact)
     action = next(item for item in window.advanced_menu.actions() if item.text() == "Model bundles…")
     action.trigger()
-    assert visited
+    dialog = window._model_dialog
+    monkeypatch.setattr(dialog, "_confirm", lambda _: True)
+    assert dialog.isVisible() and not dialog.isModal()
+    assert "Factory model bundle" in dialog.summary.text()
+    assert not dialog.rollback.isEnabled()
+    dialog.install_dir.click()
+    wait_for_model_operation(dialog)
+    assert "User-installed model bundle" in dialog.summary.text()
+    assert "Version 2.0" in dialog.summary.text()
+    dialog.restore.click()
+    wait_for_model_operation(dialog)
+    assert "Factory model bundle" in dialog.summary.text()
+    dialog.rollback.click()
+    wait_for_model_operation(dialog)
+    assert "Version 2.0" in dialog.summary.text()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypatch, tmp_path,
+                                                         publish_model, model_http, theme):
+    import json
+
+    from simpleSingleDishDataReductor.ml import bundles, repository
+
+    published = publish_model()
+    catalog_url = repository.ModelRepository()._catalog_url()
+    archive_url = published.metadata["archive"]["url"]
+    model_http.responses[catalog_url] = json.dumps(published.catalog).encode()
+    monkeypatch.setattr(repository.requests, "get", model_http.get)
+    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "models")
+
+    window = workspace_gui.open()
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    select_row(window, 0)
+    session = window.data
+    window.check_model_updates()
+    dialog = window._model_dialog
+    wait_for_model_operation(dialog)
+    assert not dialog.isVisible()
+    assert window._model_notice.isVisible()
+    assert "0.11.0" in window._model_notice.text()
+    assert not window._model_notice.icon().isNull()
+    assert window.data is session
+    assert [url for url, _ in model_http.calls] == [catalog_url]
+
+    window._model_notice.click()
+    assert dialog.isVisible() and not dialog.isModal()
+    assert "0.11.0" in dialog.remote_summary.text()
+    assert "2026-12-03" in dialog.remote_summary.text()
+    assert published.metadata["description"] in dialog.remote_summary.text()
+    assert dialog.download.isEnabled()
+    monkeypatch.setattr(dialog, "_confirm", lambda _: False)
+    dialog.download.click()
+    assert len(model_http.calls) == 1
+    assert dialog.manager.status().factory
+
+    dialog.close()
+    window.check_model_updates()
+    wait_for_model_operation(dialog)
+    assert not window._model_notice.isVisible()
+    window._show_model_bundles()
+
+    downloading = Event()
+    allow_download = Event()
+
+    def download():
+        downloading.set()
+        if not allow_download.wait(5):
+            raise TimeoutError("Test did not release the transfer")
+        return model_http.response(published.archive)
+
+    model_http.responses[archive_url] = download
+    monkeypatch.setattr(dialog, "_confirm", lambda _: True)
+    dialog.download.click()
+    try:
+        assert downloading.wait(5)
+        workspace_gui.app.processEvents()
+        assert dialog.progress.isVisible()
+        assert "Downloading" in dialog.feedback.text()
+        assert not any(button.isEnabled() for button in
+                       (dialog.check, dialog.download, dialog.install_dir, dialog.install_zip,
+                        dialog.rollback, dialog.restore))
+        assert window.data is session
+    finally:
+        allow_download.set()
+    wait_for_model_operation(dialog)
+    assert "Remote model bundle" in dialog.summary.text()
+    assert "Version 0.11.0" in dialog.summary.text()
+    assert not dialog.download.isEnabled()
+    dialog.check.click()
+    wait_for_model_operation(dialog)
+    assert dialog.feedback.text() == "No model updates are available."
+    dialog.rollback.click()
+    wait_for_model_operation(dialog)
+    assert "Factory model bundle" in dialog.summary.text()
+
+
+def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, tmp_path, model_http):
+    import requests
+    from PyQt6.QtTest import QTest
+
+    from simpleSingleDishDataReductor.ml import bundles, repository
+
+    started = Event()
+    finish = Event()
+
+    def unavailable():
+        started.set()
+        if not finish.wait(5):
+            raise TimeoutError("Test did not release the transfer")
+        raise requests.ConnectionError("Offline")
+
+    catalog_url = repository.ModelRepository()._catalog_url()
+    model_http.responses[catalog_url] = unavailable
+    monkeypatch.setattr(repository.requests, "get", model_http.get)
+    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "models")
+    window = workspace_gui.open()
+    window.check_model_updates()
+    dialog = window._model_dialog
+    try:
+        assert started.wait(5)
+        assert window.isVisible()
+        selects = []
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, lambda: selects.append(select_row(window, 0)))
+        QTest.qWait(10)
+        assert selects and window.data is not None
+        assert dialog.manager.load().identity.version == "0.1.0"
+    finally:
+        finish.set()
+    wait_for_model_operation(dialog)
+    assert dialog.feedback.text() == ""
+    assert window._model_notice is None
+    window._show_model_bundles()
+    dialog.check.click()
+    wait_for_model_operation(dialog)
+    assert "Could not check for model updates" in dialog.feedback.text()
+    assert "Check your connection" in dialog.feedback.text()

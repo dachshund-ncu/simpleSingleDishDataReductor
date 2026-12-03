@@ -94,6 +94,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._loading = False
         self._automation_worker = None
         self._close_after_automation = False
+        self._model_dialog = None
+        self._model_notice = None
+        self._notified_model_versions = set()
+        self._close_after_model_operation = False
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
         self.theme = self.preferences.load_theme()
@@ -165,7 +169,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         unfinished = [entry for entry in self.workspace.entries.values()
                       if entry.status is Lifecycle.IN_PROGRESS]
-        if unfinished and not self._close_after_refresh:
+        if unfinished and not (self._close_after_refresh or self._close_after_model_operation):
             count = len(unfinished)
             if not self._confirm("Close workspace",
                                  f"Close the workspace and discard {count} unfinished reduction(s)?"):
@@ -175,6 +179,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self._close_after_refresh = True
             self.setEnabled(False)
             self.statusBar().showMessage("Closing when the calibration update finishes…")
+            event.ignore()
+            return
+        if self._model_dialog is not None and self._model_dialog.busy:
+            self._close_after_model_operation = True
+            self.setEnabled(False)
+            self.statusBar().showMessage("Closing when the model operation finishes…")
             event.ignore()
             return
         self._save_workspace()
@@ -910,15 +920,51 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addSeparator()
         self.advanced_menu.addAction(self.save_scans_to_json_a)
 
+    def _model_bundles(self):
+        if self._model_dialog is None:
+            from .model_bundles_dialog import ModelBundlesDialog
+
+            self._model_dialog = ModelBundlesDialog(self)
+            self._model_dialog.update_changed.connect(self._notify_model_update)
+            self._model_dialog.idle.connect(self._model_operation_finished)
+        return self._model_dialog
+
+    def check_model_updates(self):
+        if self.isVisible():
+            self._model_bundles().check_for_updates()
+
+    def _notify_model_update(self, release):
+        if self._model_notice is not None and (
+                release is None or self._model_notice.property("modelVersion") != release.version):
+            self._model_notice.hide()
+        if (release is None or self._model_dialog.isVisible() or self._close_after_model_operation
+                or release.version in self._notified_model_versions):
+            return
+        if self._model_notice is None:
+            self._model_notice = QtWidgets.QPushButton()
+            bind_icon(self._model_notice, "robot-solid")
+            self._model_notice.clicked.connect(self._show_model_bundles)
+            self.statusBar().addPermanentWidget(self._model_notice)
+        self._notified_model_versions.add(release.version)
+        self._model_notice.setProperty("modelVersion", release.version)
+        self._model_notice.setText(f"Segmentation model update available ({release.version})")
+        self._model_notice.show()
+
+    def _model_operation_finished(self):
+        if self._close_after_model_operation:
+            self.close()
+
     def _show_model_bundles(self):
         if self._loading:
             return
-        from .model_bundles_dialog import ModelBundlesDialog
-
-        dialog = ModelBundlesDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
-
+        if self._model_notice is not None:
+            self._model_notice.hide()
+        dialog = self._model_bundles()
+        if not dialog.busy:
+            dialog.refresh()
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def __declare_file_menu(self) -> None:
         # declare

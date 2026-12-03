@@ -1,6 +1,7 @@
-"""Validate and atomically deploy paired spectral models from local artifacts."""
+"""Validate and atomically deploy paired spectral models."""
 
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
@@ -8,9 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+from stat import S_IFDIR, S_IFMT, S_IFREG
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Lock
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
 from filelock import FileLock
@@ -26,8 +28,13 @@ MODEL_CLASSES = {"continuum": 0, "rfi": 1, "emission": 2, "edge": 3}
 EXPORT_CLASSES_V1 = {"scan": ("continuum", "emission", "rfi", "edge"),
                      "final": ("continuum", "emission", "rfi")}
 MANIFEST = "manifest.json"
+_REMOTE_SELECTION = "remote-selection.json"
+INFERENCE_COMPATIBILITY_VERSION = 1
 MAX_MANIFEST = 1024 * 1024
 MAX_MODEL = 64 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 160 * 1024 * 1024
+_MAX_ZIP_CONTENTS = 256 * 1024 * 1024
+_MAX_ZIP_ENTRIES = 1024
 RESOURCE_LIMITS = {MANIFEST: MAX_MANIFEST, **dict.fromkeys(MODEL_FILES.values(), MAX_MODEL),
                    "LICENSE.txt": MAX_MANIFEST, "ATTRIBUTION.md": MAX_MANIFEST}
 _session_lock = Lock()
@@ -55,6 +62,14 @@ class BundleStatus:
     active: BundleIdentity
     factory: bool
     previous: BundleIdentity | None
+    source: str = "local"
+
+
+@dataclass(frozen=True)
+class RemoteBundle:
+    version: str
+    models: tuple[tuple[str, str], ...]
+    expected_active: BundleIdentity
 
 
 @dataclass(frozen=True)
@@ -86,7 +101,8 @@ def _parse_manifest(payload):
         raise BundleError("Unsupported model manifest schema; expected schema_version 1.")
     # The original schema 1 exporter predates the explicit compatibility fields.
     legacy = "inference_compatibility_version" not in manifest
-    if not legacy and not _schema_version(manifest["inference_compatibility_version"]):
+    compatibility = manifest.get("inference_compatibility_version", INFERENCE_COMPATIBILITY_VERSION)
+    if type(compatibility) is not int or compatibility != INFERENCE_COMPATIBILITY_VERSION:
         raise BundleError("Unsupported inference_compatibility_version; expected 1.")
     version = manifest.get("model_version")
     if not isinstance(version, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}", version):
@@ -130,13 +146,15 @@ def _parse_manifest(payload):
         specs.append(_ModelSpec(stage, filename, checksum, tuple(lengths),
                                 tuple(MODEL_CLASSES[label] for label in labels)))
 
-    identity = BundleIdentity(version, 1, 1, sha256(payload).hexdigest())
+    identity = BundleIdentity(version, 1, compatibility, sha256(payload).hexdigest())
     return identity, tuple(specs)
 
 
-def _read_directory(resource):
+def _read_directory(resource, *, manifest_only=False):
     contents = {}
     for name, limit in RESOURCE_LIMITS.items():
+        if manifest_only and name != MANIFEST:
+            continue
         try:
             with resource.joinpath(name).open("rb") as stream:
                 contents[name] = stream.read(limit + 1)
@@ -147,14 +165,40 @@ def _read_directory(resource):
     return contents
 
 
-def _read_zip(archive, prefix=""):
+def _validate_zip_entries(archive):
+    entries = archive.infolist()
+    if len(entries) > _MAX_ZIP_ENTRIES or sum(entry.file_size for entry in entries) > _MAX_ZIP_CONTENTS:
+        raise BundleError("Remote ZIP exceeds the entry count or uncompressed size limit.")
+    names = set()
+    for entry in entries:
+        name = entry.orig_filename.removesuffix("/")
+        if (re.search(r"[\\:\x00-\x1f\x7f]", name)
+                or any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in name.split("/"))):
+            raise BundleError(f"Unsafe ZIP entry path {entry.orig_filename!r}.")
+        kind = S_IFDIR if entry.is_dir() else S_IFREG
+        if (S_IFMT(entry.external_attr >> 16) not in (0, kind) or entry.flag_bits & 1
+                or entry.is_dir() and entry.file_size
+                or entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED)):
+            raise BundleError(f"Unsupported or unsafe ZIP entry {entry.orig_filename!r}.")
+        folded = name.casefold()
+        if folded in names:
+            raise BundleError(f"Duplicate ZIP entry {entry.orig_filename!r}.")
+        names.add(folded)
+
+
+def _read_zip(archive, prefix="", *, metadata_only=False):
+    limits = {**RESOURCE_LIMITS, _REMOTE_SELECTION: MAX_MANIFEST} if prefix else RESOURCE_LIMITS
     contents = {}
     for entry in archive.infolist():
         name = entry.filename.removeprefix(prefix)
-        if not entry.filename.startswith(prefix) or name not in RESOURCE_LIMITS:
+        if not entry.filename.startswith(prefix) or name not in limits:
             continue
-        if name in contents or entry.file_size > RESOURCE_LIMITS[name]:
+        if name in contents or entry.file_size > limits[name]:
             raise BundleError(f"Invalid or duplicate model bundle file {entry.filename}.")
+        if metadata_only and name not in (MANIFEST, _REMOTE_SELECTION):
+            # Retain slot membership even when a damaged slot has no manifest.
+            contents[name] = b""
+            continue
         with archive.open(entry) as stream:
             contents[name] = stream.read()
     return contents
@@ -167,18 +211,35 @@ def _required(contents, name):
         raise BundleError(f"Model bundle is missing {name}.") from exc
 
 
-def _validate(contents):
+def _bundle_specs(contents):
     identity, specs = _parse_manifest(_required(contents, MANIFEST))
+    if _REMOTE_SELECTION in contents:
+        try:
+            version = json.loads(contents[_REMOTE_SELECTION])
+        except (ValueError, RecursionError) as exc:
+            raise BundleError("Invalid stored remote bundle version. Restore factory models.") from exc
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version):
+            raise BundleError("Invalid stored remote bundle version. Restore factory models.")
+        identity = replace(identity, version=version)
+    return identity, specs
+
+
+def _validate(contents, *, expected_models=None, progress=None):
+    identity, specs = _bundle_specs(contents)
+    if expected_models is not None and tuple((spec.filename, spec.sha256) for spec in specs) != expected_models:
+        raise BundleError("Model filenames or checksums in the ZIP differ from the release catalog.")
     payloads = tuple(_required(contents, spec.filename) for spec in specs)
     for spec, payload in zip(specs, payloads, strict=True):
         if sha256(payload).hexdigest() != spec.sha256:
             raise BundleError(f"SHA-256 checksum mismatch for {spec.filename}.")
+    if progress is not None:
+        progress("Initializing and testing both ONNX models…")
     with _session_lock:
-        return _load_sessions(identity, specs, payloads)
+        return _load_sessions(identity, specs, payloads, _REMOTE_SELECTION in contents)
 
 
 @lru_cache(maxsize=2)
-def _load_sessions(bundle, specs, payloads):
+def _load_sessions(bundle, specs, payloads, remote=False):
     try:
         import onnxruntime as ort
     except (ImportError, OSError) as exc:
@@ -189,28 +250,32 @@ def _load_sessions(bundle, specs, payloads):
     options.inter_op_num_threads = 1
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     models = []
-    for spec, payload in zip(specs, payloads, strict=True):
-        try:
-            session = ort.InferenceSession(payload, sess_options=options, providers=[CPU_PROVIDER])
-            inputs, outputs = session.get_inputs(), session.get_outputs()
-            if (session.get_providers() != [CPU_PROVIDER] or
-                    [(node.name, node.type, node.shape) for node in inputs] !=
-                    [("spectrum", "tensor(float)", ["batch", 1, "channels"])] or
-                    [(node.name, node.type, node.shape) for node in outputs] !=
-                    [("logits", "tensor(float)", ["batch", len(spec.class_ids), "channels"])]):
-                raise BundleError("Graph inputs or outputs do not match the manifest's dynamic float32 tensors.")
-            identity = ModelIdentity(spec.stage, spec.filename, spec.sha256, "cpu",
-                                     f"ONNX Runtime {ort.__version__}", bundle.version, bundle.manifest_sha256)
-            model = SegmentationModel(session, identity, spec.lengths, spec.class_ids)
-            for length in spec.lengths:
-                spectra = np.stack((np.zeros(length), np.linspace(-1., 1., length)))
-                normalized = preprocess(spectra, spec.lengths)
-                model.logits(normalized)
-                model.logits(normalized[:1])
-        except Exception as exc:
-            # ONNX Runtime exceptions vary across graph-loading and inference failures.
-            raise BundleError(f"Could not initialize or smoke-test {spec.filename} with CPU ONNX Runtime: {exc}") from exc
-        models.append(model)
+    # Resolve any external initializers against an empty directory for remote models.
+    with TemporaryDirectory(prefix="ssddr-onnx-") if remote else nullcontext() as empty:
+        if empty is not None:
+            options.add_session_config_entry("session.model_external_initializers_file_folder_path", empty)
+        for spec, payload in zip(specs, payloads, strict=True):
+            try:
+                session = ort.InferenceSession(payload, sess_options=options, providers=[CPU_PROVIDER])
+                inputs, outputs = session.get_inputs(), session.get_outputs()
+                if (session.get_providers() != [CPU_PROVIDER] or
+                        [(node.name, node.type, node.shape) for node in inputs] !=
+                        [("spectrum", "tensor(float)", ["batch", 1, "channels"])] or
+                        [(node.name, node.type, node.shape) for node in outputs] !=
+                        [("logits", "tensor(float)", ["batch", len(spec.class_ids), "channels"])]):
+                    raise BundleError("Graph inputs or outputs do not match the manifest's dynamic float32 tensors.")
+                identity = ModelIdentity(spec.stage, spec.filename, spec.sha256, "cpu",
+                                         f"ONNX Runtime {ort.__version__}", bundle.version, bundle.manifest_sha256)
+                model = SegmentationModel(session, identity, spec.lengths, spec.class_ids)
+                for length in spec.lengths:
+                    spectra = np.stack((np.zeros(length), np.linspace(-1., 1., length)))
+                    normalized = preprocess(spectra, spec.lengths)
+                    model.logits(normalized)
+                    model.logits(normalized[:1])
+            except Exception as exc:
+                # ONNX Runtime exceptions vary across graph-loading and inference failures.
+                raise BundleError(f"Could not initialize or smoke-test {spec.filename} with CPU ONNX Runtime: {exc}") from exc
+            models.append(model)
     return ModelBundle(bundle, *models)
 
 
@@ -222,33 +287,35 @@ class BundleManager:
                           if directory is None else Path(directory))
         self.state = self.directory / "bundles-v1.zip"
 
-    def _factory(self):
+    def _factory(self, *, manifest_only=False):
         try:
-            return _read_directory(files(__package__).joinpath("factory"))
+            return _read_directory(files(__package__).joinpath("factory"), manifest_only=manifest_only)
         except OSError as exc:
             raise BundleError(f"Could not read the packaged factory models. Reinstall SSDDR. {exc}") from exc
 
-    def _slots(self, *, previous=True):
+    def _slots(self, *, previous=True, metadata_only=False):
         try:
             with ZipFile(self.state) as archive:
-                active = _read_zip(archive, "active/")
-                return active, _read_zip(archive, "previous/") if previous else {}
+                active = _read_zip(archive, "active/", metadata_only=metadata_only)
+                prior = _read_zip(archive, "previous/", metadata_only=metadata_only) if previous else {}
+                return active, prior
         except FileNotFoundError:
             return {}, {}
         except (OSError, ValueError, BadZipFile, RuntimeError, zlib.error) as exc:
             raise BundleError(f"Could not read installed models at {self.state}. Restore factory models. {exc}") from exc
 
     def status(self):
-        active, previous = self._slots()
-        identity, _ = _parse_manifest(_required(active or self._factory(), MANIFEST))
+        active, previous = self._slots(metadata_only=True)
+        identity, _ = _bundle_specs(active or self._factory(manifest_only=True))
         prior = None
         if previous:
             try:
-                prior, _ = _parse_manifest(_required(previous, MANIFEST))
+                prior, _ = _bundle_specs(previous)
             except BundleError:
                 # The active selection can still be displayed if its rollback metadata is damaged.
                 pass
-        return BundleStatus(identity, not active, prior)
+        source = ("remote" if _REMOTE_SELECTION in active else "local") if active else "factory"
+        return BundleStatus(identity, not active, prior, source)
 
     def load(self):
         """Resolve the active pair once so an operation can retain this snapshot."""
@@ -277,22 +344,36 @@ class BundleManager:
         self.directory.mkdir(parents=True, exist_ok=True)
         return FileLock(self.directory / "bundles.lock", timeout=10)
 
-    def install(self, source):
-        """Validate a local artifact and activate both models in one publication."""
+    def install(self, source, *, remote=None, progress=None):
+        """Validate an artifact and activate both models in one publication."""
         source = Path(source)
         try:
-            if source.is_dir():
+            if source.is_dir() and remote is None:
                 candidate = _read_directory(source)
             elif source.suffix.lower() == ".zip":
                 with ZipFile(source) as archive:
+                    if remote is not None:
+                        if progress is not None:
+                            progress("Checking ZIP safety…")
+                        _validate_zip_entries(archive)
                     candidate = _read_zip(archive)
             else:
                 raise BundleError("Choose a model bundle directory or a .zip file.")
         except (OSError, BadZipFile, RuntimeError, zlib.error) as exc:
             raise BundleError(f"Could not read model bundle {source}: {exc}") from exc
-        model = _validate(candidate)
+        if remote is not None:
+            candidate[_REMOTE_SELECTION] = json.dumps(remote.version).encode("utf-8")
+        if progress is not None:
+            progress("Validating manifest, preprocessing and model checksums…")
+        model = _validate(candidate, expected_models=remote.models if remote else None, progress=progress)
+        if progress is not None:
+            progress("Activating the validated model pair…")
         with self._transaction():
             active, _ = self._slots(previous=False)
+            if remote is not None:
+                identity, _ = _bundle_specs(active or self._factory(manifest_only=True))
+                if identity != remote.expected_active:
+                    raise BundleError("The active model bundle changed during the download. Check for updates again.")
             if candidate != active:
                 self._publish(candidate, active or self._factory())
         return model.identity

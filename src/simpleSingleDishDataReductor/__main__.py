@@ -20,6 +20,7 @@ def main() -> None:
     parser.add_argument("archives", nargs="*", metavar="archive", help=".tar.bz2 observation archives")
     args = parser.parse_args()
 
+    from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication
     from .UI.appearance import APP_NAME
     from .UI.mainWindowWidget import mainWindowWidget
@@ -39,6 +40,7 @@ def main() -> None:
         calibrate=not args.nocal,
         history=WorkspaceHistory(),
     )
+    QTimer.singleShot(0, _window.check_model_updates)
     app.exec()
 
 

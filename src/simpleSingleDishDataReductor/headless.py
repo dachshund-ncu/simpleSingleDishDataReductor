@@ -183,7 +183,8 @@ def models_main(argv):
     except (OSError, ValueError) as exc:
         print(f"Model bundles · {exc}", file=sys.stderr)
         return 1
-    print("Factory model bundle" if status.factory else "User-installed model bundle")
+    print({"factory": "Factory model bundle", "local": "User-installed model bundle",
+           "remote": "Remote model bundle"}[status.source])
     print(status.active.describe())
     if status.previous is not None:
         print(f"Previous bundle · {status.previous.version} · SHA-256 {status.previous.manifest_sha256}")
