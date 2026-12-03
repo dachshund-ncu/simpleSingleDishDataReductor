@@ -15,6 +15,7 @@ class ScanPreview:
     rms: float
     stack: np.ndarray
     snr: float
+    samples: np.ndarray
     baseline: BaselineSettings | None = None
 
 

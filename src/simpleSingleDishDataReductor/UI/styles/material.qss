@@ -133,6 +133,10 @@ QPushButton {
     min-height: 20px;
 }
 
+QWidget#workspaceActions QPushButton {
+    padding: 6px 4px;
+}
+
 QDialogButtonBox QPushButton {
     min-width: 64px;
 }

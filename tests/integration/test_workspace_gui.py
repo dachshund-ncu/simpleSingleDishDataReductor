@@ -24,6 +24,9 @@ def workspace_gui(tmp_path, monkeypatch):
     windows, calls, messages = [], [], []
     archives = [str(tmp_path / filename) for filename in ("alpha.tar.bz2", "beta.tar.bz2", "gamma.tar.bz2")]
 
+    for archive in archives:
+        Path(archive).touch()
+
     def read(filename, on_off):
         calls.append((filename, on_off))
         channel = np.arange(4096.)
@@ -51,10 +54,10 @@ def workspace_gui(tmp_path, monkeypatch):
     monkeypatch.setattr(mainWindowWidget, "display_caltab_prompt", lambda *_: None)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 
-    def open_window(paths=None, *, calibrate=False):
+    def open_window(paths=None, *, calibrate=False, history=None):
         window = mainWindowWidget(
             target_filenames=archives if paths is None else paths, calibrate=calibrate,
-            output_directory=tmp_path, preferences=BbcPreferences(tmp_path / "preferences.ini"),
+            output_directory=tmp_path, preferences=BbcPreferences(tmp_path / "preferences.ini"), history=history,
         )
         monkeypatch.setattr(window, "_confirm", lambda *_: True)
         windows.append(window)
@@ -1156,7 +1159,7 @@ def test_programmatic_workspace_review_and_correction(workspace_gui, tmp_path, m
     entry = next(iter(window.workspace.entries.values()))
     entry.on_off = on_off
     first = BaselineSettings(2, ((1, 18), (42, 64)))
-    rejected = BaselineSettings(1, ((5, 6), (64, 64)))
+    rejected = BaselineSettings(1, ((45, 46), (64, 64)))
     labels = (0,) * 20 + (2,) + (0,) * (4096 - 21)
     scans = (
         ScanProposal(True, first, rfi=((20, 20),)),
@@ -1308,6 +1311,8 @@ def test_automated_review_and_table_calibration(workspace_gui, tmp_path, monkeyp
     assert session.scan_proposal(0).model == scan_id
     assert session.scan_rfi_edits(0) == (((1, 1), (4096, 4096)),)
     np.testing.assert_array_equal(scan.newScanFigure.segmentation_points[2].getData()[0], [8])
+    channels, values = scan.newScanFigure.fullYScanPlots["continuum"].getData()
+    np.testing.assert_array_equal(channels[np.isfinite(values)], np.arange(41, 4057))
     scan.nextScan.trigger()
     assert "continuum channels" in scan.revision_details.text()
     assert session.scan_proposal(1).model == scan_id
@@ -1331,17 +1336,23 @@ def test_automated_review_and_table_calibration(workspace_gui, tmp_path, monkeyp
     selected[[0, 7, 11, -1]] = False
     np.testing.assert_array_equal(figure.segmentation_points[0].getData()[0], axis[selected])
     trace = session.final_fit_trace
+    selected[:20] = selected[-20:] = False
     np.testing.assert_array_equal(trace.mask, selected)
     np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[selected])
     np.testing.assert_array_equal(figure.fit_samples_plot.getData()[1], trace.spectrum[selected] * 2.)
     np.testing.assert_array_equal(figure.polynomial_plot.getData()[1], trace.polynomial * 2.)
     np.testing.assert_array_equal(figure.spectrumPlot.getData()[1], (trace.spectrum - trace.polynomial) * 2.)
     np.testing.assert_array_equal(figure.rfi_samples_plot.getData()[0], axis[[0, -1]])
+    assert_spectrum_in_range(figure)
 
     original_labels = session.final_proposal.labels
     session.setFitOrder(1)
     window.polEnd.fitBoundChannels = [[axis[100], axis[1100]]]
+    figure.pSpec.setRange(xRange=(-1, 1), yRange=(-0.5, 0.5), padding=0)
+    limits = figure.pSpec.viewRange()
     window.polEnd.performFit.click()
+    workspace_gui.app.processEvents()
+    assert figure.pSpec.viewRange() == limits
     np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[100:1101])
     assert session.final_proposal.labels is original_labels
     np.testing.assert_array_equal(figure.segmentation_points[2].getData()[0], axis[[7]])
@@ -1356,11 +1367,85 @@ def test_automated_review_and_table_calibration(workspace_gui, tmp_path, monkeyp
     rhc_axis = session.velTab[session.actualBBC - 1]
     np.testing.assert_array_equal(figure.segmentation_points[2].getData()[0], rhc_axis[[8]])
     np.testing.assert_array_equal(figure.original_plot.getData()[1], final_inputs[1] * 3.)
+    assert_spectrum_in_range(figure)
     window.review_lhc.click()
     scan.finishPol.click()
     assert session.final_proposal.labels is original_labels
     np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[100:1101])
     assert len(final_inputs) == 2  # Review never runs inference again.
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_summary_layout_and_ranges_with_automation_metadata(workspace_gui, monkeypatch, theme):
+    from PyQt6.QtCore import QPointF
+
+    from simpleSingleDishDataReductor.data.review import FinalFitTrace, FinalProposal
+
+    window = workspace_gui.open()
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    select_row(window, 0)
+    accept_and_summarize(window)
+    app = workspace_gui.app
+    app.processEvents()
+    summary = window.polEnd
+    figure = summary.newPolEndFig
+    plot = figure.pSpec
+    controls = (summary.leftWidget, figure, summary.goToNextPol, summary.performFit)
+    geometry = [widget.geometry() for widget in controls]
+    axis = window.data.velTab[window.actualBBC - 1]
+    result = window.data.finalFitRes.copy()
+    reason = "Excluded 6 short continuum-gap channels bracketed by predicted emission."
+    labels = (0,) * result.size
+    trace = FinalFitTrace(result, np.ones(result.size, dtype=bool), np.full(result.size, 1000.))
+    monkeypatch.setattr(window.data, "_final_proposal", FinalProposal(reason=reason, labels=labels))
+    monkeypatch.setattr(window.data, "_original_final_input", (window.actualBBC, result))
+    monkeypatch.setattr(window.data, "_final_fit_trace", trace)
+
+    plot.setRange(xRange=(-1, 1), yRange=(-0.5, 0.5), padding=0)
+    limits = plot.viewRange()
+    window._mainWindowWidget__show_final_spectrum(autorange=False)
+    app.processEvents()
+    assert [widget.geometry() for widget in controls] == geometry
+    assert reason in summary.context_label.toolTip()
+    assert figure.fit_samples_plot.getData()[0].size == result.size
+
+    data_bounds = plot.vb.childrenBounds()
+    for button, mouse_enabled in (
+        (summary.zoomButton, True), (summary.removeChannels, False), (summary.fitPolynomial, False)
+    ):
+        button.click()
+        assert tuple(plot.vb.mouseEnabled()) == (mouse_enabled, mouse_enabled)
+        assert not any(plot.vb.autoRangeEnabled())
+        figure.drawVline(1e6, "accepted")
+        plot.scene().sigMouseMoved.emit(plot.vb.mapViewToScene(QPointF(1e6, 0)))
+        assert figure.xCross.value() == pytest.approx(1e6)
+        figure.set_final_review(axis, result, labels, trace, 1., result, trace.mask)
+        app.processEvents()
+        assert plot.viewRange() == limits
+        assert plot.vb.childrenBounds() == data_bounds
+
+    summary.setDefaultRangeButton.click()
+    assert plot.viewRange() != limits
+    assert plot.viewRange()[0][1] < 1e6
+    assert plot.viewRange()[1][1] >= 1000
+
+
+def test_advanced_edge_exclusion_updates_scan_fit_samples(workspace_gui, monkeypatch):
+    from PyQt6.QtWidgets import QInputDialog
+
+    window = workspace_gui.open()
+    select_row(window, 0)
+    data = window.data
+    data.set_scan_fit_bounds([[1, 4096]])
+    data.setFitOrder(1)
+    monkeypatch.setattr(QInputDialog, "getDouble", lambda *_: (2.5, True))
+    window.edge_fraction_action.trigger()
+    assert data.edge_fraction == .025
+    plot = window.scanStacker.newScanFigure.fullYScanPlots["continuum"]
+    channels, values = plot.getData()
+    np.testing.assert_array_equal(channels[np.isfinite(values)], np.arange(103, 3995))
+    window.scanStacker.addToStack.click()
+    assert data._accepted_baselines[0].edge_fraction == .025
 
 
 def wait_for_automation(window, app, *, limit=15):
@@ -1484,6 +1569,140 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
         assert hdus[1].header["NAXIS2"] == 2048
 
 
+def assert_spectrum_in_range(figure):
+    x, y = figure.spectrumPlot.getData()
+    assert len(x) == len(y) > 0
+    for data, (low, high) in zip((x, y), figure.pSpec.viewRange(), strict=True):
+        assert low <= np.min(data) <= np.max(data) <= high
+    assert not any(figure.pSpec.vb.autoRangeEnabled())
+
+
+def test_automated_summary_frames_data_on_first_entry_and_restores_zoom(workspace_gui, monkeypatch):
+    from PyQt6.QtCore import QPointF
+
+    configure_automation_dialog(monkeypatch)
+    use_synthetic_decision_provider(monkeypatch)
+    window = workspace_gui.open()
+    app = workspace_gui.app
+    view = window.startup_view
+    view.automate_all.click()
+    wait_for_automation(window, app)
+
+    select_row(window, 0)
+    figure = window.polEnd.newPolEndFig
+    plot = figure.pSpec
+    for polarization, open_revision in (("LHC", window.finishW.show_lhc), ("RHC", window.finishW.show_rhc)):
+        open_revision.click()
+        # The shared editor still has the range of its previous content.
+        plot.setRange(xRange=(1e6, 1e6 + 1), yRange=(1e6, 1e6 + 1), padding=0)
+        window.scanStacker.finishPol.click()
+        app.processEvents()
+        assert window.polEnd.isVisible()
+        assert window.data.selection.polarization == polarization
+        assert_spectrum_in_range(figure)
+        x, y = figure.spectrumPlot.getData()
+        limits = plot.viewRange()
+
+        plot.scene().sigMouseMoved.emit(plot.vb.mapViewToScene(QPointF(1e6, 0)))
+        trace = window.data.final_fit_trace
+        _, original = window.data.original_final_input
+        figure.set_final_review(x, original, window.data.final_proposal.labels, trace, 1.,
+                                y, np.zeros(len(x), dtype=bool))
+        app.processEvents()
+        assert plot.viewRange() == limits
+
+        plot.setRange(xRange=(-1, 1), yRange=(-0.5, 0.5), padding=0)
+        zoomed = plot.viewRange()
+        window.polEnd.backToPol.click()
+        window.scanStacker.finishPol.click()
+        assert plot.viewRange() == zoomed
+        window.workspace_back.click()
+        select_row(window, 0)
+
+    window.finishW.show_rhc.click()
+    assert window.polEnd.isVisible()
+    assert plot.viewRange() == zoomed
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
+    window = workspace_gui.open()
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    window.resize(640, 480)
+    workspace_gui.app.processEvents()
+    view = window.startup_view
+    buttons = (view.automate_all, view.automate, view.remove, view.open)
+    assert [button.text().replace("&", "") for button in buttons] == [
+        "Auto reduce all", "Auto reduce selected", "Remove entry", "Start reduction"
+    ]
+    assert all(not button.icon().isNull() for button in buttons)
+    assert view.open.property("role") == "primary"
+    assert len({button.y() for button in buttons}) == len({button.height() for button in buttons}) == 1
+    assert all(left.geometry().right() < right.x() for left, right in zip(buttons, buttons[1:]))
+    assert window.width() == 640
+
+    select_row(window, 0)
+    window.show_workspace()
+    restored, _, missing = window.workspace.entries.values()
+    assert restored.status is Lifecycle.IN_PROGRESS
+    view.table.setCurrentCell(0, 0)
+    assert view.open.text().replace("&", "") == "Resume reduction"
+    window.resize(640, 480)
+    workspace_gui.app.processEvents()
+    assert window.width() == 640
+
+    missing.archive.unlink()
+    view.table.setCurrentCell(2, 0)
+    assert view.open.text() == "Locate archive…"
+    workspace_gui.app.processEvents()
+    assert window.width() == 640
+
+
+def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monkeypatch):
+    from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
+
+    configure_automation_dialog(monkeypatch)
+    use_synthetic_decision_provider(monkeypatch)
+    dialogs = []
+    accept = AutomationDialog.exec
+
+    def record_dialog(dialog):
+        dialogs.append(dialog)
+        return accept(dialog)
+
+    monkeypatch.setattr(AutomationDialog, "exec", record_dialog)
+    window = workspace_gui.open()
+    complete, partial, first = window.workspace.entries.values()
+    select_row(window, 1)
+    window.show_workspace()
+    session = partial.session
+    published = tmp_path / "existing.fits"
+    published.write_bytes(b"existing product")
+    complete.fits_path = published
+    window.workspace.record_product(complete, published)
+    more = [tmp_path / name for name in ("extra.tar.bz2", "missing.tar.bz2")]
+    for path in more:
+        path.touch()
+    window.add_archives(more)
+    more[1].unlink()
+    second, missing = tuple(window.workspace.entries.values())[-2:]
+    view = window.startup_view
+    view.table.clearSelection()
+    assert not view.automate.isEnabled()
+    assert view.automate_all.isEnabled()
+    view.automate_all.click()
+    assert window._automation_worker is not None
+    assert not view.automate_all.isEnabled()
+    wait_for_automation(window, workspace_gui.app)
+    assert len(dialogs) == 1
+    assert first.status is second.status is Lifecycle.COMPLETED
+    assert first.fits_path.is_file() and second.fits_path.is_file()
+    assert partial.session is session and partial.status is Lifecycle.IN_PROGRESS
+    assert complete.fits_path == published and published.read_bytes() == b"existing product"
+    assert missing.status is Lifecycle.NOT_STARTED
+    assert not view.automate_all.isEnabled()
+
+
 def test_async_automatic_cancel_keeps_completed_and_skips_later(workspace_gui, tmp_path, monkeypatch):
     from PyQt6.QtTest import QTest
 
@@ -1549,9 +1768,8 @@ def test_final_review_shows_skipped_segmentation_or_fit(workspace_gui, tmp_path,
     window.scanStacker.finishPol.click()
 
     editor = window.polEnd
-    assert editor.segmentation_note.isVisible()
     reason = "disabled for on-off" if on_off else "Final edits skipped"
-    assert reason in editor.segmentation_note.text()
+    assert reason in editor.context_label.toolTip()
     figure = editor.newPolEndFig
     assert figure.polynomial_plot.xData is None
     assert figure.fit_samples_plot.xData is None
@@ -1560,3 +1778,109 @@ def test_final_review_shows_skipped_segmentation_or_fit(workspace_gui, tmp_path,
         assert all(item.xData is None for item in figure.segmentation_points)
     else:
         np.testing.assert_array_equal(figure.segmentation_points[2].xData, figure.spectrumPlot.xData)
+
+
+def test_recent_workspace_startup_reconstructs_rows_without_loading(workspace_gui, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog
+
+    from simpleSingleDishDataReductor.UI.recent_workspaces import RecentWorkspacesDialog
+    from simpleSingleDishDataReductor.data.workspace_history import WorkspaceHistory
+
+    history = WorkspaceHistory(tmp_path / "workspaces.json")
+    long_archive = tmp_path / ("directory-" * 15) / ("observation-" * 15 + ".tar.bz2")
+    long_archive.parent.mkdir()
+    long_archive.touch()
+    original = workspace_gui.open([*workspace_gui.archives[:2], str(long_archive)], history=history)
+    select_row(original, 0)
+    original.show_workspace()
+    first, second, third = original.workspace.entries.values()
+    assert first.status is Lifecycle.IN_PROGRESS
+    path = tmp_path / "published.fits"
+    path.touch()
+    second.fits_path = path
+    original.workspace.record_product(second, path)
+    original.close()
+    third.archive.unlink()
+    record, = history.load()
+    reads = list(workspace_gui.calls)
+
+    def resume(dialog):
+        from PyQt6.QtCore import Qt
+
+        assert dialog.width() == 702
+        dialog.resize(850, 390)
+        assert dialog.width() == 850
+        assert dialog.table.textElideMode() == Qt.TextElideMode.ElideMiddle
+        paths = dialog.table.item(0, 3)
+        metrics = dialog.table.fontMetrics()
+        assert metrics.horizontalAdvance(paths.text()) > dialog.table.columnWidth(3)
+        assert paths.toolTip().splitlines() == [str(entry.archive) for entry in (first, second, third)]
+        assert dialog.table.item(0, 1).text() == "3"
+        assert dialog.table.item(0, 2).text() == "1"
+        dialog.resume.click()
+        return dialog.result()
+
+    monkeypatch.setattr(RecentWorkspacesDialog, "exec", resume)
+    restored = workspace_gui.open([], history=history)
+    interrupted, complete, missing = restored.workspace.entries.values()
+    assert workspace_gui.calls == reads
+    assert interrupted.status is Lifecycle.NOT_STARTED
+    assert complete.status is Lifecycle.COMPLETED and complete.session is None
+    restored.startup_view.table.setCurrentCell(1, 0)
+    assert not restored.startup_view.open.isEnabled()
+    restored.startup_view.table.setCurrentCell(2, 0)
+    assert "missing" in restored.startup_view.detail.text().lower()
+    replacement = tmp_path / "replacement.tar.bz2"
+    replacement.touch()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(replacement), ""))
+    restored.startup_view.open.click()
+    assert missing.archive == replacement
+    resumed, = history.load()
+    assert resumed.id == record.id
+    assert resumed.settings["observations"][2]["archive"] == str(replacement)
+
+
+def test_explicit_startup_archive_bypasses_recent_workspace_dialog(workspace_gui, tmp_path, monkeypatch):
+    from simpleSingleDishDataReductor.UI.recent_workspaces import RecentWorkspacesDialog
+    from simpleSingleDishDataReductor.data.workspace_history import WorkspaceHistory
+
+    history = WorkspaceHistory(tmp_path / "workspaces.json")
+    workspace_gui.open(history=history)
+
+    def unexpected_dialog(_):
+        pytest.fail("Explicit startup archives opened recent workspaces")
+
+    monkeypatch.setattr(RecentWorkspacesDialog, "exec", unexpected_dialog)
+    window = workspace_gui.open(workspace_gui.archives[:1], history=history)
+    assert window.active_entry.session is not None
+    assert workspace_gui.calls == [(workspace_gui.archives[0], False)]
+    assert len(history.load()) == 2
+
+
+def test_recent_workspace_history_removal_can_start_empty(workspace_gui, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QPushButton
+
+    from simpleSingleDishDataReductor.UI.recent_workspaces import RecentWorkspacesDialog
+    from simpleSingleDishDataReductor.data.workspace_history import WorkspaceHistory
+
+    history = WorkspaceHistory(tmp_path / "workspaces.json")
+    original = workspace_gui.open(history=history)
+    product = tmp_path / "saved.fits"
+    product.touch()
+    entry = next(iter(original.workspace.entries.values()))
+    entry.fits_path = product
+    original.workspace.record_product(entry, product)
+    original.close()
+
+    def remove_and_start_empty(dialog):
+        dialog.remove.click()
+        assert dialog.table.rowCount() == 0
+        assert not dialog.resume.isEnabled()
+        next(button for button in dialog.findChildren(QPushButton)
+             if button.text() == "New empty workspace").click()
+        return dialog.result()
+
+    monkeypatch.setattr(RecentWorkspacesDialog, "exec", remove_and_start_empty)
+    empty = workspace_gui.open([], history=history)
+    assert not empty.workspace.entries and history.load() == []
+    assert product.is_file() and all(Path(archive).is_file() for archive in workspace_gui.archives)

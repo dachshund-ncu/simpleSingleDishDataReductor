@@ -5,7 +5,7 @@ import pytest
 
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.caltabClass import caltab
-from simpleSingleDishDataReductor.data.numerics import channel_mask, fit_scan_residual
+from simpleSingleDishDataReductor.data.numerics import BaselineSupportError, channel_mask, fit_scan_residual
 
 
 def reduction():
@@ -416,8 +416,8 @@ def test_scan_edit_requires_reacceptance_and_undo_invalidates():
     scan.cancel_remove = lambda bbc: np.copyto(scan.pols[bbc - 1], scan.backupPols[bbc - 1])
     data.obs.mergedScans[0] = scan
     data.addToStack(0)
-    legacy_residual = [-1., -1., 6., -1., -1., -1., -1.]
-    np.testing.assert_allclose(data.stack_mean(), legacy_residual, atol=1e-14, rtol=1e-12)
+    expected_residual = np.array([0., 0., 7., 0., 0., 0., 0.]) - 7 / 5
+    np.testing.assert_allclose(data.stack_mean(), expected_residual, atol=1e-14, rtol=1e-12)
     with pytest.raises(ValueError, match="outside"):
         data.remove_channels(2, 0, [[3, 3], [0, 1]])
     assert data.scansInStack == [0]
@@ -430,7 +430,7 @@ def test_scan_edit_requires_reacceptance_and_undo_invalidates():
     data.cancel_removal(2, 0)
     assert data.scansInStack == []
     data.addToStack(0)
-    np.testing.assert_allclose(data.stack_mean(), legacy_residual, atol=1e-14, rtol=1e-12)
+    np.testing.assert_allclose(data.stack_mean(), expected_residual, atol=1e-14, rtol=1e-12)
 
 
 @pytest.mark.parametrize("bounds", [[np.nan, 12.], [12., np.inf]])
@@ -725,9 +725,80 @@ def test_scan_baseline_and_rfi_singletons_on_selected_slot():
     np.testing.assert_array_equal(pair.pols[0], np.zeros(7))
     expected = baseline + [.5, 0., 3.5, 7., 0., 0., -.5]
     np.testing.assert_array_equal(pair.pols[1], expected)
-    _, fitted, residual = fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
+    with pytest.raises(BaselineSupportError, match="after edge exclusion"):
+        fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
+    _, fitted, residual = fit_scan_residual(spectrum, [(2, 2), (6, 6)], 1, on_off=True)
     np.testing.assert_allclose(fitted, baseline, atol=1e-12, rtol=0)
     np.testing.assert_allclose(residual, [0., 0., 9., 7., 0., 0., 0.], atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("fraction", [-.01, .5, np.nan, np.inf])
+def test_invalid_edge_fraction_preserves_session_setting(fraction):
+    data = reduction()
+    with pytest.raises(ValueError, match="baseline edge fraction"):
+        data.set_edge_fraction(fraction)
+    assert data.edge_fraction == .01
+
+
+@pytest.mark.parametrize("size,fraction,edge,folded_edge", [(16, 0., 1, 1), (250, .01, 2, 1), (512, .025, 12, 6), (100, .29, 29, 14)])
+@pytest.mark.parametrize("on_off", [True, False])
+@pytest.mark.parametrize("automatic", [True, False])
+def test_edge_artifacts_do_not_influence_scan_or_final_baseline(size, fraction, edge, folded_edge, on_off, automatic):
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal
+
+    data = reduction()
+    data.isOnOff = on_off
+    data.set_edge_fraction(fraction)
+    data.fitBoundsChannels = [[1, size]]
+    scan_axis = np.arange(size, dtype=float)
+    scan_baseline = 4 + scan_axis / size
+    artifacts = np.zeros(size)
+    artifacts[:edge] = 100_000.
+    artifacts[-edge:] = -80_000.
+    raw = scan_baseline + artifacts
+    data.obs.mergedScans = [SimpleNamespace(pols=[raw.copy(), raw.copy()])]
+    data.tsysTab = np.full((2, 2), 20.)
+    data.clearStackedData()
+    length = size if on_off else size // 2
+    axis = np.linspace(-7, 7, length)
+    data.velTab = np.stack((axis, axis))
+
+    def model(expected_length):
+        def predict(batch):
+            assert batch.shape == (1, expected_length)
+            return np.broadcast_to([1., 0., 0., 0.], (*batch.shape, 4))
+        return SimpleNamespace(identity="synthetic", predict=predict)
+
+    provider = DecisionProvider(DecisionConfig(scan_order=1, final_order=1, edge_fraction=fraction),
+                                scan_model=model(size), final_model=model(length))
+    if automatic:
+        proposal, = provider.propose_scans(data)
+        assert proposal.labels == (0,) * size
+        data.apply_scan_proposal(0, proposal)
+    else:
+        data.addToStack(0)
+    expected = artifacts if on_off else (artifacts[:length] - artifacts[length:]) / 2
+    np.testing.assert_allclose(data.stack_mean(), expected, rtol=0, atol=1e-10)
+
+    final_edge = edge if on_off else folded_edge
+    final_artifacts = np.zeros(length)
+    final_artifacts[:final_edge] = 30_000.
+    final_artifacts[-final_edge:] = -50_000.
+    data.stack = [5 - 2 * axis + final_artifacts]
+    bounds = ((0, length),)
+    if automatic:
+        proposal = (FinalProposal(BaselineSettings(1, bounds, fraction), labels=(0,) * length)
+                    if on_off else provider.propose_final(data))
+        data.apply_final_proposal(proposal)
+        assert data.final_proposal.labels == (0,) * length
+    else:
+        data.calculateSpectrumFromStack()
+        data.fitChebyToFinalSpec(2, bounds)
+    trace = data.final_fit_trace
+    np.testing.assert_array_equal(np.flatnonzero(trace.mask), np.arange(final_edge, length - final_edge))
+    np.testing.assert_allclose(trace.polynomial, 5 - 2 * axis, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(data.finalFitRes, final_artifacts, rtol=0, atol=1e-10)
 
 
 def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():

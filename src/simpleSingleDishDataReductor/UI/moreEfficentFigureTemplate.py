@@ -75,11 +75,14 @@ class templateFigurePG(pg.GraphicsLayoutWidget):
         self._style_item(item, role, setter, options)
         return item
 
-    def curve(self, plot, data, role, *, width=1, **options):
-        return self.color_item(plot.plot(data, antialias=True, **options), role, width=width)
+    def curve(self, plot, data, role, *, width=1, ignore_bounds=False, **options):
+        item = pg.PlotDataItem(data, antialias=True, **options)
+        plot.addItem(item, ignoreBounds=ignore_bounds)
+        return self.color_item(item, role, width=width)
 
-    def point_curve(self, plot, data, role, *, symbol="o", size=6):
-        item = plot.plot(data, symbol=symbol, symbolSize=size, symbolPen=None, pen=None)
+    def point_curve(self, plot, data, role, *, symbol="o", size=6, ignore_bounds=False):
+        item = pg.PlotDataItem(data, symbol=symbol, symbolSize=size, symbolPen=None, pen=None)
+        plot.addItem(item, ignoreBounds=ignore_bounds)
         return self.color_item(item, role, "setSymbolBrush")
 
     def marker(self, plot, pos, role, *, angle=90, dashed=False):
@@ -87,5 +90,5 @@ class templateFigurePG(pg.GraphicsLayoutWidget):
         self.color_item(item, role, width=2, style=(
             Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
         ))
-        plot.addItem(item)
+        plot.addItem(item, ignoreBounds=True)
         return item

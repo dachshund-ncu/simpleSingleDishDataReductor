@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from threading import Event
 
 from .automation import DecisionConfig, DecisionProvider
+from .programmatic import load_session
 from .workspace import ObservationEntry
 
 
@@ -70,6 +71,11 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         if cancelled.is_set():
             raise ReductionCancelled
 
+    def load_candidate(*args):
+        session = (loader or load_session)(*args)
+        session.set_edge_fraction(options.policy.edge_fraction)
+        return session
+
     provider = DecisionProvider(options.policy, device=options.device,
                                 batch_size=options.batch_size, checkpoint=checkpoint)
     for number, entry in enumerate(entries, start=1):
@@ -94,7 +100,7 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
                 raise FileExistsError(f"FITS destination conflicts with an input or a completed batch output: {destination}")
             path = workspace.reduce(
                 entry, provider=provider, destination=destination, force_overwrite=options.force_overwrite,
-                allow_grid_mismatch=options.allow_grid_mismatch, loader=loader,
+                allow_grid_mismatch=options.allow_grid_mismatch, loader=load_candidate,
                 checkpoint=checkpoint, progress=progress,
             )
         except ReductionCancelled:

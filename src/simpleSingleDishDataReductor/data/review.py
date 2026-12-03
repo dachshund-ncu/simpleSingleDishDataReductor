@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
+
 from .caltabClass import CalibrationProvenance
 
 
@@ -11,6 +13,10 @@ from .caltabClass import CalibrationProvenance
 class BaselineSettings:
     order: int
     bounds: tuple[tuple[int, int], ...]
+    edge_fraction: float = DEFAULT_EDGE_FRACTION
+
+    def __post_init__(self):
+        validate_edge_fraction(self.edge_fraction)
 
 
 ChannelRanges = tuple[tuple[int, int], ...]

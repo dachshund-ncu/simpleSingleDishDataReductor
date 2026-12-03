@@ -23,6 +23,7 @@ def main() -> None:
     from PyQt6.QtWidgets import QApplication
     from .UI.appearance import APP_NAME
     from .UI.mainWindowWidget import mainWindowWidget
+    from .data.workspace_history import WorkspaceHistory
 
     logging.basicConfig(level=logging.INFO)
     app = QApplication.instance() or QApplication(sys.argv)
@@ -36,6 +37,7 @@ def main() -> None:
         target_filenames=args.archives,
         is_on_off=args.onoff,
         calibrate=not args.nocal,
+        history=WorkspaceHistory(),
     )
     app.exec()
 

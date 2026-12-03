@@ -9,7 +9,7 @@ from ..data.batch import AutomationOptions, run_batch
 
 
 class AutomationDialog(QtWidgets.QDialog):
-    def __init__(self, parent, entries, destination):
+    def __init__(self, parent, entries, destination, previous=None):
         super().__init__(parent)
         self.setWindowTitle("Automatic reduction (experimental)")
         layout = QtWidgets.QVBoxLayout(self)
@@ -39,31 +39,41 @@ class AutomationDialog(QtWidgets.QDialog):
             form.addRow(label, box)
             return box
 
-        defaults = DecisionConfig()
-        first = entries[0]
-        self.lhc = integer("LHC BBC slot", 1, 4, first.bbcs[0])
-        self.rhc = integer("RHC BBC slot", 1, 4, first.bbcs[1])
+        options = previous or AutomationOptions(entries[0].bbcs, inherit_calibration=True)
+        defaults = options.policy
+        self.lhc = integer("LHC BBC slot", 1, 4, options.bbcs[0])
+        self.rhc = integer("RHC BBC slot", 1, 4, options.bbcs[1])
         self.calibration = QtWidgets.QComboBox()
         self.calibration.addItems(["Use each archive's setting", "Uncalibrated (K)",
                                    "Local tables, require coverage", "Local tables, allow endpoints"])
+        if not options.inherit_calibration:
+            self.calibration.setCurrentIndex(
+                2 + int(defaults.use_nearest_calibration) if defaults.use_calibration_tables else 1
+            )
         form.addRow("Calibration", self.calibration)
         self.device = QtWidgets.QComboBox()
         self.device.addItems(["cpu", "cuda"])
         self.device.setEditable(True)
+        self.device.setCurrentText(options.device)
         self.device.setToolTip("Use cpu, cuda, or cuda:N to select a CUDA device by index.")
         form.addRow("Inference device", self.device)
-        self.batch = integer("Spectra per batch", 1, 4096, 32)
-        self.tsys = decimal("Maximum pair Tsys (K)", 1e6, 0)
+        self.batch = integer("Spectra per batch", 1, 4096, options.batch_size)
+        self.tsys = decimal("Maximum pair Tsys (K)", 1e6, defaults.max_tsys_k or 0)
         self.tsys.setSpecialValueText("No limit")
         self.min_span = decimal("Minimum spectral span (K)", 1e6, defaults.min_span_k, decimals=6)
         self.continuum_fraction = decimal("Minimum continuum fraction", 1, defaults.min_continuum_fraction)
         self.continuum_span = decimal("Minimum continuum span", 1, defaults.min_continuum_span)
         self.scan_order = integer("Scan baseline order", 0, 100, defaults.scan_order)
         self.final_order = integer("Final baseline order", 0, 100, defaults.final_order)
+        self.edge_percent = decimal("Baseline edge exclusion per side (%)", 49.999,
+                                    defaults.edge_fraction * 100)
+        self.edge_percent.setToolTip("At least one channel is excluded at each end of every fit.")
         self.repair = QtWidgets.QCheckBox("Repair predicted RFI channels")
         self.repair.setChecked(defaults.repair_rfi)
         self.allow_mismatch = QtWidgets.QCheckBox("Allow index-wise pairing of different grids")
+        self.allow_mismatch.setChecked(options.allow_grid_mismatch)
         self.force_overwrite = QtWidgets.QCheckBox("Force overwrite")
+        self.force_overwrite.setChecked(options.force_overwrite)
         self.force_overwrite.setToolTip("Replace existing FITS files after a successful reduction. "
                                         "Input archives and active workspace products are protected.")
         layout.addWidget(self.repair)
@@ -89,7 +99,7 @@ class AutomationDialog(QtWidgets.QDialog):
                 min_continuum_span=self.continuum_span.value(),
                 scan_order=self.scan_order.value(), final_order=self.final_order.value(),
                 repair_rfi=self.repair.isChecked(), use_calibration_tables=calibration >= 2,
-                use_nearest_calibration=calibration == 3,
+                use_nearest_calibration=calibration == 3, edge_fraction=round(self.edge_percent.value() / 100, 5),
             )
             self.options = AutomationOptions(
                 (self.lhc.value(), self.rhc.value()), device, self.batch.value(), policy,

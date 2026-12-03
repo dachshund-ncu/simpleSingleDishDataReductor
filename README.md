@@ -183,6 +183,19 @@ The interactive reduction workflow includes:
 7. Finishing RHC to publish the FITS file immediately.
 8. Reviewing the final spectra and retained scan results.
 
+Every polynomial baseline fit excludes 1% of the channels at each end by default. SSDDR
+rounds the fraction down to whole channels and excludes at least one channel per side.
+The fit uses the remaining finite continuum samples and is evaluated across the full
+spectrum. This can change fitted residuals and downstream results compared with earlier
+versions. Baseline subtraction, segmentation inputs and FITS exports use full spectra
+on their original axes.
+
+Change the percentage for subsequent fits in the active GUI session under
+**Advanced → Baseline edge exclusion…**, or set it in the automatic reduction dialog.
+For headless reduction, use `--edge-fraction` (for example, `--edge-fraction 0.025` for
+2.5% per side). The automatic on-off workflow fits scan baselines and uses the averaged
+spectrum for calibration and export.
+
 Use **Return to scan edit** from a polarization summary to revise scan decisions. After returning, **Add to stack** and **Discard from stack** continue working in the scan view.
 
 Use **Finish LHC** or **Finish RHC** to reopen the corresponding polarization summary.

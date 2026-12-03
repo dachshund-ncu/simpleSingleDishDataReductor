@@ -40,6 +40,37 @@ def candidate(monkeypatch, tmp_path):
     return tmp_path / "synthetic.tar.bz2"
 
 
+@pytest.mark.parametrize("stage", ["scan", "final"])
+def test_automatic_fit_rejects_edge_only_support(candidate, stage):
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import NoAcceptedScans, load_session, prepare_reduction
+
+    def labels(batch, edge_only):
+        classes = np.zeros(batch.shape, dtype=int)
+        if edge_only:
+            classes[:, 1:-1] = 1  # Predicted emission, leaving the two ends as continuum.
+        return np.eye(4)[classes]
+
+    scan_model = SimpleNamespace(identity=None, predict=lambda batch: labels(batch, stage == "scan"))
+    final_model = SimpleNamespace(identity=None, predict=lambda batch: labels(batch, stage == "final"))
+    provider = DecisionProvider(
+        DecisionConfig(scan_order=1, final_order=1, min_continuum_fraction=0., min_continuum_span=0.),
+        scan_model=scan_model, final_model=final_model,
+    )
+    session = load_session(candidate, False, False, (3, 2))
+    if stage == "scan":
+        with pytest.raises(NoAcceptedScans, match="after edge exclusion"):
+            prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
+        assert not session.scansInStack
+        assert session.scan_proposal(0).labels == (0,) + (2,) * 14 + (0,)
+    else:
+        prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
+        assert session.final_fit_trace is None
+        assert "after edge exclusion" in session.final_proposal.reason
+        assert session.final_proposal.labels == (0,) + (2,) * 6 + (0,)
+        np.testing.assert_array_equal(session.finalFitRes, session.stack_mean())
+
+
 def plans():
     labels = [0] * 16
     labels[5] = 1

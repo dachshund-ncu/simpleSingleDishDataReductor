@@ -204,8 +204,11 @@ def test_workspace_selection_stays_continuous_across_cells_and_themes(tmp_path, 
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
 
     app = QApplication.instance() or QApplication([])
+    archives = [tmp_path / name for name in ("one.tar.bz2", "two.tar.bz2")]
+    for archive in archives:
+        archive.touch()
     window = mainWindowWidget(
-        target_filenames=[str(tmp_path / name) for name in ("one.tar.bz2", "two.tar.bz2")],
+        target_filenames=archives,
         preferences=BbcPreferences(tmp_path / "preferences.ini"), calibrate=False,
     )
     table = window.startup_view.table

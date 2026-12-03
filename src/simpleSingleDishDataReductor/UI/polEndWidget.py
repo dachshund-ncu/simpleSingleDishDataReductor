@@ -85,11 +85,6 @@ class polEndWidget(QtWidgets.QWidget):
         self.context_label = QtWidgets.QLabel()
         self.context_label.setObjectName("reductionContext")
         self.vboxLeftWidget.addWidget(self.context_label)
-        self.segmentation_note = QtWidgets.QLabel()
-        self.segmentation_note.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        self.segmentation_note.setWordWrap(True)
-        self.segmentation_note.hide()
-        self.vboxLeftWidget.addWidget(self.segmentation_note)
         # buttons placing
         self.vboxLeftWidget.addWidget(self.goToNextPol)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
@@ -156,7 +151,7 @@ class polEndWidget(QtWidgets.QWidget):
         self.setFitDone()
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(True)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
+        self.newPolEndFig.set_zoom_enabled(False)
     @QtCore.pyqtSlot()
     def setRemoveChansMode(self):
         self.polyFitMode = False
@@ -168,7 +163,7 @@ class polEndWidget(QtWidgets.QWidget):
         self.setRemoveDone()
         self.performRemoval.setVisible(True)
         self.performFit.setVisible(False)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
+        self.newPolEndFig.set_zoom_enabled(False)
     @QtCore.pyqtSlot()
     def setZoomMode(self):
         self.polyFitMode = False
@@ -180,7 +175,7 @@ class polEndWidget(QtWidgets.QWidget):
         self.setZoomDone()
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(False)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=True, y=True)
+        self.newPolEndFig.set_zoom_enabled(True)
     @QtCore.pyqtSlot()
     def setDefaultRange(self):
         """
@@ -255,17 +250,17 @@ class polEndFigurePG(templateFigurePG):
 
     def __setUpNewFigure(self):
         self.pSpec = self.add_themed_plot()
-        self.original_plot = self.curve(self.pSpec, [], "muted")
+        self.original_plot = self.curve(self.pSpec, [], "muted", ignore_bounds=True)
         self.spectrumPlot = self.curve(self.pSpec, [0, 1], "spectrum")
-        self.polynomial_plot = self.curve(self.pSpec, [], "fit", width=2)
+        self.polynomial_plot = self.curve(self.pSpec, [], "fit", width=2, ignore_bounds=True)
         self.segmentation_points = [
-            self.point_curve(self.pSpec, [], role, size=4) for _, role in SEGMENTATION_STYLES
+            self.point_curve(self.pSpec, [], role, size=4, ignore_bounds=True) for _, role in SEGMENTATION_STYLES
         ]
-        self.fit_samples_plot = self.point_curve(self.pSpec, [], "fit", symbol="x", size=8)
-        self.rfi_samples_plot = self.point_curve(self.pSpec, [], "removal", symbol="d", size=8)
+        self.fit_samples_plot = self.point_curve(self.pSpec, [], "fit", symbol="x", size=8, ignore_bounds=True)
+        self.rfi_samples_plot = self.point_curve(self.pSpec, [], "removal", symbol="d", size=8, ignore_bounds=True)
         self.add_legend(self.pSpec, offset=(-12, 12))
         self.pSpec.legend.hide()
-        self.pSpec.setMouseEnabled(x=False, y=False)
+        self.set_zoom_enabled(False)
         self.pSpec.setLabel(axis='bottom', text="Velocity (km/s)")
         # -
         self.pSpec.scene().setMoveDistance(100)
@@ -279,6 +274,13 @@ class polEndFigurePG(templateFigurePG):
         self.spectrumPlot.setData(x,y)
         self.autoRangeSpectrumPlot()
     
+    def set_zoom_enabled(self, enabled):
+        # Mouse zoom is independent of continuous auto-ranging.
+        if not enabled:
+            self.pSpec.disableAutoRange()
+        self.pSpec.setMouseEnabled(x=enabled, y=enabled)
+        self.pSpec.setMenuEnabled(enabled)
+
     def autoRangeSpectrumPlot(self):
         self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot, self.original_plot, self.polynomial_plot,
                                                       self.fit_samples_plot])

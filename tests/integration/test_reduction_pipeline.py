@@ -100,19 +100,19 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         )
 
 
-@pytest.mark.parametrize("case,digest,rest,endpoints,tsys,rms,label", [
+@pytest.mark.parametrize("case,digest,rest,endpoints,tsys,label", [
     (
         CASES[0], "c7a0ba7970d143d41739f40d0ce1ab8c0ceffa555d030f53c0fb01a80fb19eb3",
         6668.518, (6665.334018268011, 6667.334018268011), (23.7, 24.7),
-        (0.3327627090, 0.0196468713), "CH3OH 6668",
+        "CH3OH 6668",
     ),
     (
         CASES[1], "975401fef652c1ed7f0295c0dd20915de87c26e1c0e39553d1d166f57f050100",
         22235.080, (22233.935660748473, 22241.935660748473), (109., 115.3),
-        (0.0843072983, 0.1115811886), "H2O 22235",
+        "H2O 22235",
     ),
 ])
-def test_archive_reference_products(case, digest, rest, endpoints, tsys, rms, label,
+def test_archive_reference_products(case, digest, rest, endpoints, tsys, label,
                                     local_observation_environment):
     archive, onoff, pairs, channels = case
     archive = ROOT / "tests" / archive
@@ -131,8 +131,20 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, rms, la
                 reducer.discardFromStack(index)
         assert reducer.scansInStack == accepted
         stack = reducer.calculateSpectrumFromStack(pol)
-        windows = np.r_[stack[20:400], stack[-400:-20]]
-        np.testing.assert_allclose(np.sqrt(np.mean(windows ** 2)), rms[column], atol=1e-9, rtol=0)
+        raw_scans = [reducer.obs.mergedScans[index].pols[(3, 2)[column] - 1] for index in accepted]
+        axis = np.arange(1, raw_scans[0].size + 1)
+        edge = max(1, axis.size // 100)
+        selected = np.concatenate([
+            np.arange(max(first - 1, edge), min(last, axis.size - edge))
+            for first, last in reducer.fitBoundsChannels
+        ])
+        residuals = np.array([
+            raw - np.polyval(np.polyfit(axis[selected], raw[selected], reducer.fitOrder), axis)
+            for raw in raw_scans
+        ])
+        if not onoff:
+            residuals = (residuals[:, :channels] - residuals[:, channels:]) / 2
+        np.testing.assert_allclose(stack, residuals.mean(axis=0), atol=1e-9, rtol=0)
         reducer.calibrate(lhc=column == 0, coefficient=factors[column])
         reducer.clearStack(pol)
 
@@ -447,6 +459,15 @@ def test_numerical_comparison_with_2185bc6(
     new = dataContainter(str(SOFTWARE), path, onoff, load_calibration=False)
     assert not old.caltabs and not new.caltabs
     assert len(old.obs.mergedScans) == len(new.obs.mergedScans) == pairs
+    # Match the current fit support before comparing legacy folding and axis conventions.
+    raw_channels = old.obs.mergedScans[0].pols[0].size
+    edge = max(1, raw_channels // 100)
+    old.fitBoundsChannels = [
+        [max(first, edge + 1), min(last, raw_channels - edge)]
+        for first, last in old.fitBoundsChannels
+        if max(first, edge + 1) <= min(last, raw_channels - edge)
+    ]
+    original_final_bounds = old.finalFitBoundChannels
     for bbc, pol in ((3, "LHC"), (2, "RHC")):
         old.setActualBBC(bbc)
         new.setActualBBC(bbc)
@@ -463,7 +484,13 @@ def test_numerical_comparison_with_2185bc6(
         np.testing.assert_allclose(current_mean, legacy_mean, rtol=1e-10, atol=1e-12)
         axis = old.velTab[bbc - 1]
         np.testing.assert_allclose(new.velTab[bbc - 1], axis, rtol=0, atol=1e-9)
-        assert new.finalFitBoundChannels == old.finalFitBoundChannels
+        assert new.finalFitBoundChannels == original_final_bounds
+        edge = max(1, channels // 100)
+        old.finalFitBoundChannels = [
+            [max(first, edge), min(last, channels - edge)]
+            for first, last in new.finalFitBoundChannels
+            if max(first, edge) < min(last, channels - edge)
+        ]
         fit_indices = np.concatenate([np.arange(a, b) for a, b in old.finalFitBoundChannels])
         polynomial = np.polyfit(axis[fit_indices], legacy_mean[fit_indices], old.fitOrder)
         legacy_axis = np.linspace(old.velTab.min(), old.velTab.max(), channels)
@@ -1041,6 +1068,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
         dialog.rhc.setValue(2)
         dialog.calibration.setCurrentIndex(1)
         dialog.batch.setValue(4)
+        dialog.edge_percent.setValue(2.5)
         dialog.accept()
         return dialog.result()
 
@@ -1055,7 +1083,13 @@ def test_automatic_gui_and_cli_exact_equivalence(
         assert window._automation_worker is None
         entry, = window.workspace.entries.values()
         assert entry.fits_path == gui_dir / output_name(archive_path)
-        assert len(entry.session.polarization_reviews["LHC"].decisions) == pairs
+        review = entry.session.polarization_reviews["LHC"]
+        assert len(review.decisions) == pairs
+        assert {baseline.edge_fraction for baseline in review.accepted_baselines.values()} == {.025}
+        if review.final_fit_trace is not None:
+            edge = channels // 40
+            assert not review.final_fit_trace.mask[:edge].any()
+            assert not review.final_fit_trace.mask[-edge:].any()
         window.startup_view.open.click()
         assert window.finishW.isVisible() and window.data is entry.session
         gui_product = entry.fits_path
@@ -1070,7 +1104,8 @@ def test_automatic_gui_and_cli_exact_equivalence(
     cli_dir = directory / "cli"
     failed_input = directory / "missing.tar.bz2"
     args = ["auto", str(failed_input), str(archive_path), "--output-dir", str(cli_dir),
-            "--bbcs", "3", "2", "--device", "cpu", "--batch-size", "4", "--calibration", "none"]
+            "--bbcs", "3", "2", "--device", "cpu", "--batch-size", "4", "--calibration", "none",
+            "--edge-fraction", ".025"]
     if onoff:
         args.append("--onoff")
     with caplog.at_level("INFO"):

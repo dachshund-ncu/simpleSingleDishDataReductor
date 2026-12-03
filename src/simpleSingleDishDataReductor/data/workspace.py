@@ -57,9 +57,20 @@ class ObservationEntry:
 
     @property
     def status(self) -> Lifecycle:
-        if self.fits_path is not None and not self.session.revised_polarizations:
+        if self.fits_path is not None and (self.session is None or not self.session.revised_polarizations):
             return Lifecycle.COMPLETED
         return Lifecycle.NOT_STARTED if self.session is None else Lifecycle.IN_PROGRESS
+
+    @property
+    def archive_missing(self) -> bool:
+        try:
+            return not self.archive.is_file()
+        except OSError:
+            return True
+
+    @property
+    def can_start(self) -> bool:
+        return self.status is Lifecycle.NOT_STARTED and not self.archive_missing
 
     @property
     def bbcs(self) -> tuple[int, int]:
@@ -82,7 +93,7 @@ class ObservationEntry:
         *, on_off: bool | None = None, calibrate: bool | None = None, reload: bool = False,
     ) -> bool:
         """Bind a candidate only after loading succeeds. The loader owns error reporting."""
-        if self.session is not None and not reload:
+        if (self.session is None and self.fits_path is not None) or (self.session is not None and not reload):
             return False
         mode = self.on_off if on_off is None else on_off
         automatic = self.calibrate if calibrate is None else calibrate
@@ -94,7 +105,9 @@ class ObservationEntry:
         self.session = candidate
         self.on_off = mode
         self.calibrate = automatic
+        destination = self.fits_destination if not reload else None
         self._clear_reduction_state()
+        self.fits_destination = destination
         return True
 
     def _clear_reduction_state(self) -> None:
@@ -137,11 +150,11 @@ class Workspace:
     def set_default_calibration(self, calibrate: bool) -> None:
         self.default_calibrate = calibrate
         for entry in self.entries.values():
-            if entry.session is None and entry.calibration_override is None:
+            if entry.status is Lifecycle.NOT_STARTED and entry.calibration_override is None:
                 entry.calibrate = calibrate
 
     def set_archive_calibration(self, entry: ObservationEntry, override: bool | None) -> None:
-        if entry.session is None:
+        if entry.status is Lifecycle.NOT_STARTED:
             entry.calibration_override = override
             entry.calibrate = self.default_calibrate if override is None else override
 
@@ -171,7 +184,7 @@ class Workspace:
     def reduce(self, entry: ObservationEntry, plans=None, *, provider=None, destination: Path, allow_grid_mismatch=False,
                loader=None, checkpoint=lambda: None, progress=lambda *_: None, force_overwrite=False) -> Path:
         """Publish and attach a new candidate. Existing sessions and files are protected."""
-        if self.entries.get(entry.id) is not entry or entry.session is not None:
+        if self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED:
             raise ValueError("Programmatic reduction requires an uninitialized workspace entry.")
         destination = Path(destination).absolute()
         destination = destination.parent.resolve() / destination.name
@@ -193,7 +206,7 @@ class Workspace:
         canonical = destination.resolve()
         owner = self.entries.get(self._products.get(canonical))
         if (canonical in self._archives or canonical in self._protected_products
-                or (owner is not None and owner.session is not None)):
+                or (owner is not None and owner.status is not Lifecycle.NOT_STARTED)):
             raise FileExistsError(f"Destination belongs to an input archive or active workspace session: {destination}")
         try:
             info = destination.lstat()
@@ -249,10 +262,10 @@ class Workspace:
         snapshot._products = self._products.copy()
         snapshot._protected_products = self._protected_products | {
             path for path, owner in self._products.items()
-            if owner in self.entries and self.entries[owner].session is not None
+            if owner in self.entries and self.entries[owner].status is not Lifecycle.NOT_STARTED
         }
         for entry in entries:
-            if self.entries.get(entry.id) is not entry or entry.session is not None:
+            if self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED:
                 raise ValueError("Select uninitialized observations for automatic reduction.")
             candidate = replace(entry, default_bbcs=bbcs, load_error=None, export_error=None, fits_destination=None)
             snapshot.entries[candidate.id] = candidate
@@ -260,7 +273,7 @@ class Workspace:
 
     def adopt_automation(self, entry, candidate):
         """Adopt a completed worker result on the workspace owner's thread."""
-        if (self.entries.get(entry.id) is not entry or entry.session is not None
+        if (self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED
                 or entry.archive != candidate.archive or candidate.status is not Lifecycle.COMPLETED):
             raise ValueError("The completed result no longer matches an uninitialized workspace entry.")
         entry._clear_reduction_state()
@@ -278,7 +291,7 @@ class Workspace:
 
     def reset(self, entry: ObservationEntry) -> bool:
         """Discard the retained reduction while keeping its archive and output ownership."""
-        if self.entries.get(entry.id) is not entry or entry.session is None:
+        if self.entries.get(entry.id) is not entry or entry.status is Lifecycle.NOT_STARTED:
             return False
         entry.historical_exports.update(path for path, owner in self._products.items() if owner == entry.id)
         if entry.fits_path is not None:
@@ -288,6 +301,20 @@ class Workspace:
         entry.session = None
         entry._clear_reduction_state()
         return True
+
+    def relocate(self, entry: ObservationEntry, replacement: Path) -> None:
+        if self.entries.get(entry.id) is not entry or entry.session is not None or not entry.archive_missing:
+            raise ValueError("Only missing archives without an active reduction can be relocated.")
+        replacement = replacement.resolve()
+        if not replacement.is_file():
+            raise ValueError("Choose an existing observation archive.")
+        if replacement in self._archives:
+            raise ValueError("That archive is already in the workspace.")
+        del self._archives[entry.archive]
+        entry.archive = replacement
+        entry.filename = replacement.name
+        self._archives[replacement] = entry.id
+        entry.load_error = None
 
     def remove(self, entry: ObservationEntry) -> None:
         del self.entries[entry.id]
@@ -301,3 +328,8 @@ class Workspace:
         self._products[canonical] = entry.id
         entry.historical_exports.discard(canonical)
         entry.historical_exports.discard(destination.absolute())
+
+    def fits_products(self, entry: ObservationEntry) -> set[Path]:
+        return {path for path in entry.historical_exports if path.suffix.lower() == ".fits"} | {
+            path for path, owner in self._products.items() if owner == entry.id and path.suffix.lower() == ".fits"
+        }

@@ -34,6 +34,8 @@ class WorkspaceView(QtWidgets.QWidget):
     open_requested = QtCore.pyqtSignal(object)
     remove_requested = QtCore.pyqtSignal(object)
     reset_requested = QtCore.pyqtSignal(object)
+    changed = QtCore.pyqtSignal()
+    relocate_requested = QtCore.pyqtSignal(object)
     add_requested = QtCore.pyqtSignal()
     automation_requested = QtCore.pyqtSignal(object)
 
@@ -117,16 +119,30 @@ class WorkspaceView(QtWidgets.QWidget):
         self.detail.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.detail)
-        controls = QtWidgets.QHBoxLayout()
+        mode_controls = QtWidgets.QHBoxLayout()
         self.mode = QtWidgets.QComboBox()
         self.mode.addItems(["Frequency-switch", "On-off"])
         self.mode.currentIndexChanged.connect(self._change_mode)
         self.mode_label = QtWidgets.QLabel("Observing &mode")
         self.mode_label.setBuddy(self.mode)
-        controls.addWidget(self.mode_label)
-        controls.addWidget(self.mode)
+        mode_controls.addWidget(self.mode_label)
+        mode_controls.addWidget(self.mode)
+        mode_controls.addStretch()
+        layout.addLayout(mode_controls)
+
+        actions = QtWidgets.QWidget()
+        actions.setObjectName("workspaceActions")
+        controls = QtWidgets.QHBoxLayout(actions)
+        controls.setContentsMargins(0, 0, 0, 0)
         controls.addStretch()
-        self.automate = QtWidgets.QPushButton("Automatic reduction…")
+        self._automation_running = False
+        self.automate_all = QtWidgets.QPushButton("Auto reduce all")
+        bind_icon(self.automate_all, "robot-solid")
+        self.automate_all.setToolTip("Run automatic reduction on all available unstarted archives.")
+        self.automate_all.clicked.connect(self._automate_all)
+        controls.addWidget(self.automate_all)
+        self.automate = QtWidgets.QPushButton("Auto reduce selected")
+        bind_icon(self.automate, "gears-solid")
         self.automate.setToolTip("Run experimental automatic reduction on the selected unstarted archives.")
         self.automate.clicked.connect(self._automate_selected)
         controls.addWidget(self.automate)
@@ -136,9 +152,10 @@ class WorkspaceView(QtWidgets.QWidget):
         controls.addWidget(self.remove)
         self.open = QtWidgets.QPushButton()
         self.open.setProperty("role", "primary")
+        bind_icon(self.open, STATUS_ICONS[Lifecycle.NOT_STARTED], on_accent=True)
         self.open.clicked.connect(self._open_selected)
         controls.addWidget(self.open)
-        layout.addLayout(controls)
+        layout.addWidget(actions)
 
     def set_entries(self, entries, *, select=None):
         target = self._selection if select is None else select
@@ -181,6 +198,8 @@ class WorkspaceView(QtWidgets.QWidget):
             stage = f"FITS saved · {entry.fits_path.name}"
         elif entry.status is Lifecycle.NOT_STARTED and entry.historical_exports:
             stage = "Historical exports"
+        if entry.archive_missing:
+            stage = f"Missing archive · {stage}" if stage else "Missing archive"
         texts = (entry.filename, "",
                  "On-off" if entry.on_off else "Frequency-switch", entry.source, stage)
         for column, value in enumerate(texts):
@@ -212,7 +231,7 @@ class WorkspaceView(QtWidgets.QWidget):
                 self.table.setItem(row, self.CALIBRATION_COLUMN, item)
             item.setText(state)
             item.setFlags(flags.ItemIsEnabled | flags.ItemIsSelectable)
-            if entry.session is None:
+            if entry.status is Lifecycle.NOT_STARTED:
                 item.setFlags(item.flags() | flags.ItemIsUserCheckable)
                 item.setCheckState(QtCore.Qt.CheckState.Checked if entry.calibrate else QtCore.Qt.CheckState.Unchecked)
                 setting = "Workspace default" if entry.calibration_override is None else "Archive override"
@@ -226,23 +245,26 @@ class WorkspaceView(QtWidgets.QWidget):
         for row, entry in enumerate(self.entries):
             self._set_calibration_cell(row, entry)
         self._selection_changed()
+        self.changed.emit()
 
     def _change_archive_calibration(self, item):
         if item.column() != self.CALIBRATION_COLUMN:
             return
         entry = self.entries[item.row()]
-        if entry.session is not None:
+        if entry.status is not Lifecycle.NOT_STARTED:
             return
         enabled = item.checkState() == QtCore.Qt.CheckState.Checked
         self.workspace.set_archive_calibration(entry, enabled)
         self._set_calibration_cell(item.row(), entry)
         self._selection_changed()
+        self.changed.emit()
 
     def _reset_archive_calibration(self):
         if entry := self._selected():
             self.workspace.set_archive_calibration(entry, None)
             self._set_calibration_cell(self.table.currentRow(), entry)
             self._selection_changed()
+            self.changed.emit()
 
     def _selected(self):
         row = self.table.currentRow()
@@ -250,20 +272,35 @@ class WorkspaceView(QtWidgets.QWidget):
 
     def _unstarted_selection(self):
         rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
-        return [self.entries[row] for row in rows if self.entries[row].session is None]
+        return [self.entries[row] for row in rows if self.entries[row].can_start]
 
     def _automate_selected(self):
         entries = self._unstarted_selection()
         if entries:
             self.automation_requested.emit(entries)
 
+    def _automate_all(self):
+        entries = [entry for entry in self.entries if entry.can_start]
+        if entries:
+            self.automation_requested.emit(entries)
+
+    def set_automation_running(self, running):
+        self._automation_running = running
+        self._update_automation_actions()
+
+    def _update_automation_actions(self):
+        self.automate.setEnabled(not self._automation_running and bool(self._unstarted_selection()))
+        self.automate_all.setEnabled(not self._automation_running and any(entry.can_start for entry in self.entries))
+
     def _selection_changed(self):
         entry = self._selected()
         self._selection = entry.id if entry else None
-        self.open.setEnabled(entry is not None)
+        missing = entry is not None and entry.session is None and entry.archive_missing
+        self.open.setEnabled(entry is not None and (entry.session is not None or
+                                                     entry.status is Lifecycle.NOT_STARTED or missing))
         self.remove.setEnabled(entry is not None)
-        self.automate.setEnabled(bool(self._unstarted_selection()))
-        uninitialized = entry is not None and entry.session is None
+        self._update_automation_actions()
+        uninitialized = entry is not None and entry.status is Lifecycle.NOT_STARTED
         self.mode.setEnabled(uninitialized)
         self.reset_calibration.setVisible(uninitialized and entry.calibration_override is not None)
         if entry is None:
@@ -273,9 +310,16 @@ class WorkspaceView(QtWidgets.QWidget):
         with QtCore.QSignalBlocker(self.mode):
             self.mode.setCurrentIndex(int(entry.on_off))
         label = "Re&try loading" if entry.load_error and entry.session is None else OPEN_LABELS[entry.status]
-        self.open.setText(label)
-        bind_icon(self.open, STATUS_ICONS[entry.status], on_accent=True)
+        if entry.status is Lifecycle.COMPLETED and entry.session is None:
+            label = "FITS saved"
+        self.open.setText("Locate archive…" if missing else label)
+        icon = "satellite-dish-solid" if missing else STATUS_ICONS[entry.status]
+        bind_icon(self.open, icon, on_accent=True)
         detail = str(entry.archive)
+        if entry.archive_missing:
+            detail += "\nArchive missing. Relocate it or remove the entry."
+        if entry.status is Lifecycle.COMPLETED and entry.session is None:
+            detail += "\nRestored from workspace history. Reset reduction to reduce this archive again."
         if entry.fits_path is not None:
             label = "Last published FITS" if entry.status is Lifecycle.IN_PROGRESS else "FITS saved to"
             detail += f"\n{label} {entry.fits_path}"
@@ -289,9 +333,10 @@ class WorkspaceView(QtWidgets.QWidget):
 
     def _change_mode(self, index):
         entry = self._selected()
-        if entry is not None and entry.session is None:
+        if entry is not None and entry.status is Lifecycle.NOT_STARTED:
             entry.on_off = bool(index)
             self._set_row(self.table.currentRow(), entry)
+            self.changed.emit()
 
     def _show_entry_menu(self, position):
         index = self.table.indexAt(position)
@@ -300,19 +345,28 @@ class WorkspaceView(QtWidgets.QWidget):
         entry = self.entries[index.row()]
         self.table.setCurrentCell(index.row(), index.column())
         menu = QtWidgets.QMenu(self.table)
-        open_action = menu.addAction(OPEN_LABELS[entry.status])
-        bind_icon(open_action, STATUS_ICONS[entry.status])
+        open_action = None
+        if entry.session is not None or entry.can_start:
+            open_action = menu.addAction(OPEN_LABELS[entry.status])
+            bind_icon(open_action, STATUS_ICONS[entry.status])
+        relocate = None
+        if entry.session is None and entry.archive_missing:
+            relocate = menu.addAction("Relocate missing archive…")
         menu.addSeparator()
         reset = menu.addAction("Reset reduction")
-        reset.setEnabled(entry.session is not None)
+        reset.setEnabled(entry.status is not Lifecycle.NOT_STARTED)
         bind_icon(reset, "rotate-left-solid")
         remove = menu.addAction("Remove from workspace")
         bind_icon(remove, "trash-can-solid")
 
         action = menu.exec(self.table.viewport().mapToGlobal(position))
         menu.deleteLater()
+        if action is None:
+            return
         if action is open_action:
             self.open_requested.emit(entry)
+        elif action is relocate:
+            self.relocate_requested.emit(entry)
         elif action is reset and reset.isEnabled():
             self.reset_requested.emit(entry)
         elif action is remove:
@@ -323,8 +377,11 @@ class WorkspaceView(QtWidgets.QWidget):
             self._open_selected()
 
     def _open_selected(self):
-        if entry := self._selected():
-            self.open_requested.emit(entry)
+        if self.open.isEnabled() and (entry := self._selected()):
+            if entry.session is None and entry.archive_missing:
+                self.relocate_requested.emit(entry)
+            else:
+                self.open_requested.emit(entry)
 
     def _remove_selected(self):
         if entry := self._selected():

@@ -6,6 +6,7 @@ from operator import index
 import numpy as np
 
 from ..ml.segmentation import SegmentationModel
+from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .review import BaselineSettings, FinalProposal, ScanProposal
 
 
@@ -25,8 +26,10 @@ class DecisionConfig:
     repair_rfi: bool = True
     use_calibration_tables: bool = False
     use_nearest_calibration: bool = False
+    edge_fraction: float = DEFAULT_EDGE_FRACTION
 
     def __post_init__(self):
+        validate_edge_fraction(self.edge_fraction)
         if self.max_tsys_k is not None and (not np.isfinite(self.max_tsys_k) or self.max_tsys_k <= 0):
             raise ValueError("Maximum Tsys must be finite and positive.")
         if not np.isfinite(self.min_span_k) or self.min_span_k < 0:
@@ -135,7 +138,9 @@ class DecisionProvider:
                 self.checkpoint()
                 continuum = row == 0
                 reason = self._support_reason(continuum, order)
-                baseline = None if reason else BaselineSettings(order, _runs(continuum, offset=1, inclusive=True))
+                baseline = None if reason else BaselineSettings(
+                    order, _runs(continuum, offset=1, inclusive=True), self.config.edge_fraction,
+                )
                 rfi = _runs(row == 1, offset=1, inclusive=True) if not reason and self.config.repair_rfi else ()
                 decisions[pair] = ScanProposal(not reason, baseline, rfi, reason, tuple(row), self.scan_model.identity)
         return tuple(decisions[pair] for pair in range(len(session.obs.mergedScans)))
@@ -154,7 +159,7 @@ class DecisionProvider:
             excluded = int(np.count_nonzero(labels == 0) - np.count_nonzero(continuum))
             order = self.config.final_order
             reason = self._support_reason(continuum, order)
-            baseline = None if reason else BaselineSettings(order, _runs(continuum))
+            baseline = None if reason else BaselineSettings(order, _runs(continuum), self.config.edge_fraction)
             rfi = _runs(labels == 1, inclusive=True) if not reason and self.config.repair_rfi else ()
             note = f"Final edits skipped: {reason}" if reason else ""
             if excluded and not reason:

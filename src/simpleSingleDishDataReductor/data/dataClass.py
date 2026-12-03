@@ -11,7 +11,10 @@ import platformdirs
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, write_fits, write_json
-from .numerics import channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels, polynomial_baseline
+from .numerics import (
+    DEFAULT_EDGE_FRACTION, channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels,
+    polynomial_baseline, validate_edge_fraction,
+)
 from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
 from .session import Polarization, ReductionSelection
@@ -24,7 +27,7 @@ class dataContainter:
                  software_path: str | None,
                  target_filename: str | None = None,
                  onOff: bool = False,
-                 load_calibration: bool = True, *, bbcs=(1, 2), calibration_cache=None):
+                 load_calibration: bool = True, *, bbcs=(1, 2), calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION):
         self.isOnOff = onOff
         self.caltabs = []
         self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
@@ -50,6 +53,7 @@ class dataContainter:
         self._accepted_baselines: dict[int, BaselineSettings] = {}
         self._clear_decision_details()
         self._final_edits = []
+        self.set_edge_fraction(edge_fraction)
         self.fitOrder = 10
         self.fitBoundsChannels = [ 
             [10, 824],
@@ -145,11 +149,16 @@ class dataContainter:
             logger.exception("Could not export final spectrum")
             return None
 
-    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None):
+    def set_edge_fraction(self, fraction):
+        validate_edge_fraction(fraction)
+        self.edge_fraction = fraction
+
+    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
         spectrum = self.obs.mergedScans[scannr].pols[bbc - 1]
         if ranges is None:
             ranges = self.fitBoundsChannels
-        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff)
+        fraction = self.edge_fraction if edge_fraction is None else edge_fraction
+        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff, edge_fraction=fraction)
 
     def calculateFitRMS(self, data):
         return fit_rms(data)
@@ -163,7 +172,9 @@ class dataContainter:
         if baseline is None:
             _, _, residuals = self.fitChebyForScan(self.actualBBC, self.fitOrder, scan_index)
         else:
-            _, _, residuals = self.fitChebyForScan(self.actualBBC, baseline.order, scan_index, baseline.bounds)
+            _, _, residuals = self.fitChebyForScan(
+                self.actualBBC, baseline.order, scan_index, baseline.bounds, edge_fraction=baseline.edge_fraction,
+            )
         return self._validated_contribution(residuals)
 
     def _validated_contribution(self, residuals):
@@ -281,7 +292,7 @@ class dataContainter:
         baseline = proposal.baseline
         if baseline is not None:
             baseline = BaselineSettings(integer_index(baseline.order),
-                                        tuple(tuple(bounds) for bounds in baseline.bounds))
+                                        tuple(tuple(bounds) for bounds in baseline.bounds), baseline.edge_fraction)
             channel_mask(raw.size, baseline.bounds, offset=1)
             if baseline.order < 0:
                 raise ValueError("Baseline order must be nonnegative.")
@@ -291,7 +302,9 @@ class dataContainter:
         try:
             edited = interpolate_channels(raw, removal)
             if proposal.accepted:
-                _, _, residuals = fit_scan_residual(edited, baseline.bounds, baseline.order, on_off=self.isOnOff)
+                _, _, residuals = fit_scan_residual(
+                    edited, baseline.bounds, baseline.order, on_off=self.isOnOff, edge_fraction=baseline.edge_fraction,
+                )
                 contribution = self._validated_contribution(residuals)
         except (ValueError, np.linalg.LinAlgError) as exc:
             raise ScanFitError(str(exc)) from exc
@@ -361,7 +374,7 @@ class dataContainter:
         trace = None
         if baseline is not None:
             baseline = BaselineSettings(integer_index(baseline.order),
-                                        tuple(tuple(interval) for interval in baseline.bounds))
+                                        tuple(tuple(interval) for interval in baseline.bounds), baseline.edge_fraction)
             trace = self._evaluate_final_baseline(self.actualBBC, edited, baseline)
             edited = edited - trace.polynomial
         factor = None if proposal.coefficient is None else float(proposal.coefficient)
@@ -495,8 +508,9 @@ class dataContainter:
     def _evaluate_final_baseline(self, bbc, spectrum, settings):
         axis = self.velTab[bbc - 1]
         mask = channel_mask(len(axis), settings.bounds, inclusive=False)
-        mask &= np.isfinite(spectrum)
-        polynomial = polynomial_baseline(axis, spectrum, mask, settings.order)
+        polynomial, mask = polynomial_baseline(
+            axis, spectrum, mask, settings.order, edge_fraction=settings.edge_fraction, return_mask=True,
+        )
         return FinalFitTrace(spectrum, mask, polynomial)
 
     def convertVelsToChannels(self, BBC, velTab):
@@ -546,7 +560,7 @@ class dataContainter:
         self._final_edits.clear()
 
     def _baseline_settings(self, bounds):
-        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds))
+        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds), self.edge_fraction)
 
     def _polarization_review(self):
         index = self.actualBBC - 1

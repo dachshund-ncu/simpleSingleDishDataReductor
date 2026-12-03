@@ -7,9 +7,24 @@ import sys
 from pathlib import Path
 from threading import Event, current_thread, main_thread
 
+from .data.numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .data.programmatic import PolarizationPlan, load_session
 from .data.review import BaselineSettings, FinalProposal, ScanProposal
 from .data.workspace import Workspace
+
+
+def parse_edge_fraction(value):
+    fraction = float(value)
+    try:
+        validate_edge_fraction(fraction)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return fraction
+
+
+def add_edge_option(parser):
+    parser.add_argument("--edge-fraction", type=parse_edge_fraction, default=DEFAULT_EDGE_FRACTION,
+                        help="fraction excluded per side from every baseline fit (default: 0.01; minimum one channel)")
 
 
 def main(argv=None):
@@ -33,6 +48,7 @@ def manual_main(argv):
     parser.add_argument("--factors", nargs=2, type=float, metavar=("LHC", "RHC"),
                         help="manual Jy/K factors, omit for K")
     parser.add_argument("--allow-grid-mismatch", action="store_true", help="allow index-wise Stokes pairing")
+    add_edge_option(parser)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     log = logging.getLogger(__name__)
@@ -45,7 +61,7 @@ def manual_main(argv):
         accepted = set(args.accept)
         if min(accepted) < 1 or max(accepted) > count:
             raise ValueError(f"Accepted pairs must be within 1–{count}.")
-        baseline = BaselineSettings(args.order, tuple(map(tuple, args.baseline)))
+        baseline = BaselineSettings(args.order, tuple(map(tuple, args.baseline)), args.edge_fraction)
         scans = tuple(
             ScanProposal(True, baseline) if pair in accepted else ScanProposal(False, reason="Excluded by input")
             for pair in range(1, count + 1)
@@ -92,12 +108,13 @@ def automatic_main(argv):
                         help="use K, local tables with coverage required, or local tables with endpoint fallback")
     parser.add_argument("--allow-grid-mismatch", action="store_true", help="allow index-wise Stokes pairing")
     parser.add_argument("--force-overwrite", action="store_true", help="atomically replace existing FITS destinations")
+    add_edge_option(parser)
     args = parser.parse_args(argv)
     try:
         policy = DecisionConfig(
             max_tsys_k=args.max_tsys_k, min_span_k=args.min_span_k,
             min_continuum_fraction=args.min_continuum_fraction, min_continuum_span=args.min_continuum_span,
-            scan_order=args.scan_order, final_order=args.final_order, repair_rfi=not args.no_rfi_repair,
+            edge_fraction=args.edge_fraction, scan_order=args.scan_order, final_order=args.final_order, repair_rfi=not args.no_rfi_repair,
             use_calibration_tables=args.calibration != "none", use_nearest_calibration=args.calibration == "endpoint",
         )
         options = AutomationOptions(tuple(args.bbcs), args.device, args.batch_size, policy,
