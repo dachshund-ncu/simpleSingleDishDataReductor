@@ -1,11 +1,14 @@
 """In-memory observation registration and lifecycle, independent of Qt."""
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
+
+from .exports import reserve_fits_destination
 
 if TYPE_CHECKING:
     from .dataClass import dataContainter
@@ -36,11 +39,14 @@ class ObservationEntry:
     stage: Stage = Stage.SCANS
     load_error: str | None = None
     export_error: str | None = None
+    automation_error: str | None = field(default=None, init=False)
     fits_destination: Path | None = None
     fits_path: Path | None = field(default=None, init=False)
     historical_exports: set[Path] = field(default_factory=set, init=False)
     calibration_warnings: dict[str, str] = field(default_factory=dict, init=False)
     grid_warning: str | None = field(default=None, init=False)
+    programmatic: bool = field(default=False, init=False)
+    programmatic_table_calibration: bool = field(default=False, init=False)
 
     @property
     def completion_warnings(self) -> tuple[str, ...]:
@@ -94,9 +100,12 @@ class ObservationEntry:
     def _clear_reduction_state(self) -> None:
         self.stage = Stage.SCANS
         self.load_error = self.export_error = None
+        self.automation_error = None
         self.fits_path = self.fits_destination = None
         self.calibration_warnings.clear()
         self.grid_warning = None
+        self.programmatic = False
+        self.programmatic_table_calibration = False
 
     def publish_fits(self, destination: Path, *, overwrite: bool) -> Path:
         """Finalize RHC and publish as one operation, keeping it editable on failure."""
@@ -123,6 +132,7 @@ class Workspace:
         self.entries: dict[UUID, ObservationEntry] = {}
         self._archives: dict[Path, UUID] = {}
         self._products: dict[Path, UUID] = {}
+        self._protected_products: set[Path] = set()
 
     def set_default_calibration(self, calibrate: bool) -> None:
         self.default_calibrate = calibrate
@@ -157,6 +167,114 @@ class Workspace:
             self._archives[archive] = entry.id
             added.append(entry)
         return added, duplicates
+
+    def reduce(self, entry: ObservationEntry, plans=None, *, provider=None, destination: Path, allow_grid_mismatch=False,
+               loader=None, checkpoint=lambda: None, progress=lambda *_: None, force_overwrite=False) -> Path:
+        """Publish and attach a new candidate. Existing sessions and files are protected."""
+        if self.entries.get(entry.id) is not entry or entry.session is not None:
+            raise ValueError("Programmatic reduction requires an uninitialized workspace entry.")
+        destination = Path(destination).absolute()
+        destination = destination.parent.resolve() / destination.name
+        checkpoint()
+        with reserve_fits_destination(destination):
+            initial = self._destination_state(destination, force_overwrite)
+
+            def before_publish():
+                checkpoint()
+                if self._destination_state(destination, force_overwrite) != initial:
+                    raise FileExistsError(f"FITS destination changed during reduction: {destination}")
+
+            return self._reduce_candidate(
+                entry, plans, provider, destination, allow_grid_mismatch, loader, checkpoint, progress,
+                before_publish=before_publish, overwrite=initial is not None,
+            )
+
+    def _destination_state(self, destination: Path, force_overwrite: bool):
+        canonical = destination.resolve()
+        owner = self.entries.get(self._products.get(canonical))
+        if (canonical in self._archives or canonical in self._protected_products
+                or (owner is not None and owner.session is not None)):
+            raise FileExistsError(f"Destination belongs to an input archive or active workspace session: {destination}")
+        try:
+            info = destination.lstat()
+        except FileNotFoundError:
+            return None
+        if not force_overwrite:
+            raise FileExistsError(f"FITS destination already exists: {destination}")
+        if not S_ISREG(info.st_mode) or destination.suffix.lower() != ".fits":
+            raise FileExistsError(f"Force overwrite requires a regular .fits file: {destination}")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def _reduce_candidate(self, entry, plans, provider, destination, allow_grid_mismatch,
+                          loader, checkpoint, progress, *, before_publish, overwrite):
+        from .programmatic import load_session, prepare_reduction
+
+        tables = provider is not None and provider.use_calibration_tables
+        checkpoint()
+        progress(0, "Loading archive")
+        session = (loader or load_session)(entry.archive, entry.on_off, tables, entry.bbcs)
+        if any(other.session is session for other in self.entries.values()):
+            raise ValueError("The loader must return an independent reduction session.")
+        mismatch = prepare_reduction(session, plans, provider=provider, allow_grid_mismatch=allow_grid_mismatch,
+                                     checkpoint=checkpoint, progress=progress)
+        session.clearStack("RHC")
+        warnings = {}
+        for pol, (factor, source) in session.saved_calibration.items():
+            if source is not None and source.method == "ENDPOINT" and source.coverage and source.epochs:
+                lower, upper = source.coverage
+                warnings[pol] = (
+                    f"{pol}: MJD {source.observation_mjd:.6f} outside table coverage "
+                    f"({lower:.6f}–{upper:.6f}). Applied {factor:g} Jy/K from MJD {source.epochs[0]:.6f}."
+                )
+        progress(95, "Publishing FITS")
+        checkpoint()
+        path = session.saveReducedDataToFits(destination=destination, overwrite=overwrite, before_publish=before_publish)
+
+        entry._clear_reduction_state()
+        entry.session = session
+        entry.programmatic = True
+        entry.programmatic_table_calibration = tables
+        entry.fits_path = entry.fits_destination = Path(path)
+        entry.stage = Stage.FINAL
+        if mismatch is not None:
+            entry.grid_warning = "LHC and RHC spectral grids differ."
+        entry.calibration_warnings.update(warnings)
+        self.record_product(entry, entry.fits_path)
+        return entry.fits_path
+
+    def automation_snapshot(self, entries, bbcs):
+        """Create a worker-owned workspace with the original destination protections."""
+        snapshot = Workspace(self.output_directory)
+        snapshot._archives = self._archives.copy()
+        snapshot._products = self._products.copy()
+        snapshot._protected_products = self._protected_products | {
+            path for path, owner in self._products.items()
+            if owner in self.entries and self.entries[owner].session is not None
+        }
+        for entry in entries:
+            if self.entries.get(entry.id) is not entry or entry.session is not None:
+                raise ValueError("Select uninitialized observations for automatic reduction.")
+            candidate = replace(entry, default_bbcs=bbcs, load_error=None, export_error=None, fits_destination=None)
+            snapshot.entries[candidate.id] = candidate
+        return snapshot
+
+    def adopt_automation(self, entry, candidate):
+        """Adopt a completed worker result on the workspace owner's thread."""
+        if (self.entries.get(entry.id) is not entry or entry.session is not None
+                or entry.archive != candidate.archive or candidate.status is not Lifecycle.COMPLETED):
+            raise ValueError("The completed result no longer matches an uninitialized workspace entry.")
+        entry._clear_reduction_state()
+        entry.session = candidate.session
+        entry.programmatic = True
+        entry.programmatic_table_calibration = candidate.programmatic_table_calibration
+        if entry.calibrate != candidate.programmatic_table_calibration:
+            entry.calibrate = candidate.programmatic_table_calibration
+            entry.calibration_override = None if entry.calibrate == self.default_calibrate else entry.calibrate
+        entry.fits_path = entry.fits_destination = candidate.fits_path
+        entry.stage = Stage.FINAL
+        entry.grid_warning = candidate.grid_warning
+        entry.calibration_warnings.update(candidate.calibration_warnings)
+        self.record_product(entry, entry.fits_path)
 
     def reset(self, entry: ObservationEntry) -> bool:
         """Discard the retained reduction while keeping its archive and output ownership."""

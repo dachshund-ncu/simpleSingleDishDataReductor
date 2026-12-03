@@ -1143,3 +1143,420 @@ def test_cli_reduction_options_take_precedence_over_legacy_ini(workspace_gui, mo
 
     monkeypatch.setattr(QApplication, "exec", inspect_window)
     __main__.main()
+
+
+@pytest.mark.parametrize("on_off", [False, True])
+def test_programmatic_workspace_review_and_correction(workspace_gui, tmp_path, monkeypatch, on_off):
+    from PyQt6.QtWidgets import QMessageBox
+
+    from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
+
+    window = workspace_gui.open()
+    entry = next(iter(window.workspace.entries.values()))
+    entry.on_off = on_off
+    first = BaselineSettings(2, ((1, 18), (42, 64)))
+    rejected = BaselineSettings(1, ((5, 6), (64, 64)))
+    labels = (0,) * 20 + (2,) + (0,) * (4096 - 21)
+    scans = (
+        ScanProposal(True, first, rfi=((20, 20),)),
+        ScanProposal(False, rejected, reason="Review line candidate", labels=labels),
+        ScanProposal(False, reason="Excluded"),
+    )
+    final = FinalProposal(rfi=((33, 38),), coefficient=2.)
+    plans = (PolarizationPlan(scans, final), PolarizationPlan(scans, FinalProposal(coefficient=3.)))
+    output = tmp_path / "programmatic.fits"
+    assert window.reduce_observation(entry, plans, destination=output, allow_grid_mismatch=True)
+    assert entry.status is Lifecycle.COMPLETED
+    product = output.read_bytes()
+    session = entry.session
+    saved_lhc = session.finalLHC.copy()
+    saved_rhc = session.finalRHC.copy()
+    rhc_review = session.polarization_reviews["RHC"]
+    assert session.polarization_reviews["LHC"].scan_rfi == {0: (((20, 20),),)}
+
+    select_row(window, 0)
+    assert window.data is session and window.finishW.isVisible()
+    window.finishW.show_lhc.click()
+    scan = window.scanStacker
+    scan.finishPol.click()
+    assert window.polEnd.isVisible()
+    np.testing.assert_array_equal(session.finalFitRes, saved_lhc)
+    window.polEnd.backToPol.click()
+    scan.nextScan.trigger()
+    assert window.actualScanNumber == 1
+    assert "Review line candidate" in scan.revision_details.text()
+    assert "Original proposal: rejected" in scan.revision_details.text()
+    assert window._scan_preview.baseline == rejected
+    xs, _ = scan.newScanFigure.segmentation_points[2].getData()
+    np.testing.assert_array_equal(xs, [21])
+    assert entry.status is Lifecycle.COMPLETED
+    assert workspace_gui.calls == [(workspace_gui.archives[0], on_off)]
+
+    window._mainWindowWidget__set_fit_order(10)
+    assert entry.status is Lifecycle.COMPLETED
+    assert window._scan_preview.baseline == rejected
+    assert "distinct finite" in workspace_gui.messages[-1]
+    corrected = BaselineSettings(2, rejected.bounds)
+    window._mainWindowWidget__set_fit_order(corrected.order)
+    scan.removeChannels.click()
+    scan.removeChannelsTab = [[21., 21.]]
+    scan.performRemoval.click()
+    assert window._scan_preview.baseline == corrected
+    scan.addToStack.click()
+    assert session.scansInStack == [0, 1]
+    assert session.scan_review_baseline(1) == corrected
+    assert not session.has_editable_final
+    assert session.final_edit_steps == ()
+    assert entry.status is Lifecycle.IN_PROGRESS
+    assert output.read_bytes() == product
+    scan.finishPol.click()
+    np.testing.assert_array_equal(session.finalFitRes, 2. * session.stack_mean())
+    np.testing.assert_array_equal(session.finalRHC, saved_rhc)
+
+    prompts = []
+    with monkeypatch.context() as patch:
+        patch.setattr(QMessageBox, "exec", lambda dialog: prompts.append(dialog.text()) or 0)
+        window.polEnd.goToNextPol.click()
+    assert prompts == [f"{output} already exists."]
+    assert entry.fits_path == output and output.read_bytes() == product
+    assert entry.status is Lifecycle.IN_PROGRESS
+
+    replacement = tmp_path / "revision.fits"
+    entry.fits_destination = replacement
+    window.polEnd.goToNextPol.click()
+    assert window.finishW.isVisible()
+    assert entry.status is Lifecycle.COMPLETED and entry.fits_path == replacement
+    assert output.read_bytes() == product
+    assert session.polarization_reviews["RHC"] is rhc_review
+    review = session.polarization_reviews["LHC"]
+    assert review.scan_overrides == {1}
+    assert review.scan_rfi[1] == (((21, 21),),)
+    assert review.accepted_baselines[1] == corrected
+    assert review.scan_proposals[1].reason == "Review line candidate"
+    assert 1 not in review.rejection_reasons
+    assert review.final_proposal == final and review.final_edits == ()
+    assert session.saved_calibration["LHC"][0] == 2.
+    np.testing.assert_array_equal(session.finalRHC, saved_rhc)
+
+
+def test_automated_review_and_table_calibration(workspace_gui, tmp_path, monkeypatch):
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.review import ModelIdentity
+
+    window = workspace_gui.open()
+    entry, failed, _ = window.workspace.entries.values()
+    original_loader = window._load_session
+    members = [
+        dict(name=name, text=f"9999 {factor - 1}\n10001 {factor + 1}", url=None, sha256=sha)
+        for name, factor, sha in [("L", 2., "a" * 64), ("R", 3., "b" * 64)]
+    ]
+    table = caltab.from_text("fixture", [6., 7.], members, "test-generation")
+
+    def load(archive, on_off, calibrate, bbcs):
+        assert calibrate
+        result = original_loader(archive, on_off, False, bbcs)
+        result.replace_calibration_tables([table])
+        return result
+
+    def labels(batch):
+        classes = np.zeros(batch.shape, dtype=int)
+        classes[0, [0, -1]] = 2
+        classes[0, 7] = 1
+        if len(batch) == 2:
+            classes[1] = 1  # Segmented, then rejected for lack of continuum.
+        return np.eye(4)[classes]
+
+    scan_id = ModelIdentity("scan", "synthetic-scan", "c" * 64, "cpu", "test")
+    final_id = ModelIdentity("final", "synthetic-final", "d" * 64, "cpu", "test")
+    final_inputs = []
+
+    def final_labels(batch):
+        classes = np.zeros(batch.shape, dtype=int)
+        classes[0, [0, -1]] = 2
+        classes[0, 7 + len(final_inputs)] = 1
+        classes[0, 11] = 3
+        final_inputs.append(batch[0].copy())
+        return np.eye(4)[classes]
+
+    provider = DecisionProvider(DecisionConfig(max_tsys_k=2., use_calibration_tables=True),
+                                scan_model=SimpleNamespace(identity=scan_id, predict=labels),
+                                final_model=SimpleNamespace(identity=final_id, predict=final_labels))
+    monkeypatch.setattr(window, "_load_session", load)
+    output = tmp_path / "table-calibrated.fits"
+    assert window.reduce_observation(entry, provider=provider, destination=output, allow_grid_mismatch=True)
+    session = entry.session
+    saved_file = output.read_bytes()
+    with fits.open(output) as hdus:
+        header = hdus[1].header
+        assert (header["CALCOEF1"], header["CALCOEF2"]) == (2., 3.)
+        assert header["CALMETH1"] == header["CALMETH2"] == "INTERP"
+        assert header["CALSHA1"] == members[0]["sha256"]
+        assert header["CALGEN2"] == "test-generation"
+        assert header["TUNIT1"] == "Jy"
+
+    # Malformed output for a different row leaves the completed session and product intact.
+    provider.scan_model = SimpleNamespace(predict=lambda batch: np.zeros(batch.shape), identity=scan_id)
+    invalid = tmp_path / "malformed.fits"
+    assert not window.reduce_observation(failed, provider=provider, destination=invalid, allow_grid_mismatch=True)
+    assert failed.status is Lifecycle.NOT_STARTED and not invalid.exists()
+    assert entry.session is session and output.read_bytes() == saved_file
+
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    scan = window.scanStacker
+    assert session.scan_proposal(0).model == scan_id
+    assert session.scan_rfi_edits(0) == (((1, 1), (4096, 4096)),)
+    np.testing.assert_array_equal(scan.newScanFigure.segmentation_points[2].getData()[0], [8])
+    scan.nextScan.trigger()
+    assert "continuum channels" in scan.revision_details.text()
+    assert session.scan_proposal(1).model == scan_id
+    scan.nextScan.trigger()
+    assert "Raw-pair Tsys" in scan.revision_details.text()
+    assert session.scan_proposal(2).labels is None
+    scan.finishPol.click()
+    assert session.final_proposal.model == final_id
+    assert session.final_proposal.labels[7] == 2
+    assert entry.status is Lifecycle.COMPLETED
+    assert [spectrum.shape for spectrum in final_inputs] == [(2048,), (2048,)]
+    figure = window.polEnd.newPolEndFig
+    axis = session.velTab[session.actualBBC - 1]
+    raw = final_inputs[0]
+    np.testing.assert_array_equal(figure.original_plot.getData()[0], axis)
+    np.testing.assert_array_equal(figure.original_plot.getData()[1], raw * 2.)
+    np.testing.assert_array_equal(figure.segmentation_points[1].getData()[0], axis[[0, -1]])
+    np.testing.assert_array_equal(figure.segmentation_points[2].getData()[0], axis[[7]])
+    np.testing.assert_array_equal(figure.segmentation_points[3].getData()[0], axis[[11]])
+    selected = np.ones(2048, dtype=bool)
+    selected[[0, 7, 11, -1]] = False
+    np.testing.assert_array_equal(figure.segmentation_points[0].getData()[0], axis[selected])
+    trace = session.final_fit_trace
+    np.testing.assert_array_equal(trace.mask, selected)
+    np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[selected])
+    np.testing.assert_array_equal(figure.fit_samples_plot.getData()[1], trace.spectrum[selected] * 2.)
+    np.testing.assert_array_equal(figure.polynomial_plot.getData()[1], trace.polynomial * 2.)
+    np.testing.assert_array_equal(figure.spectrumPlot.getData()[1], (trace.spectrum - trace.polynomial) * 2.)
+    np.testing.assert_array_equal(figure.rfi_samples_plot.getData()[0], axis[[0, -1]])
+
+    original_labels = session.final_proposal.labels
+    session.setFitOrder(1)
+    window.polEnd.fitBoundChannels = [[axis[100], axis[1100]]]
+    window.polEnd.performFit.click()
+    np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[100:1101])
+    assert session.final_proposal.labels is original_labels
+    np.testing.assert_array_equal(figure.segmentation_points[2].getData()[0], axis[[7]])
+    entry.fits_destination = tmp_path / "revised.fits"
+    window.polEnd.goToNextPol.click()
+    assert entry.status is Lifecycle.COMPLETED
+    window.workspace_back.click()
+    select_row(window, 0)
+    window.finishW.show_rhc.click()
+    scan.finishPol.click()
+    assert session.final_proposal.labels[8] == 2 and session.final_proposal.labels[7] == 0
+    rhc_axis = session.velTab[session.actualBBC - 1]
+    np.testing.assert_array_equal(figure.segmentation_points[2].getData()[0], rhc_axis[[8]])
+    np.testing.assert_array_equal(figure.original_plot.getData()[1], final_inputs[1] * 3.)
+    window.review_lhc.click()
+    scan.finishPol.click()
+    assert session.final_proposal.labels is original_labels
+    np.testing.assert_array_equal(figure.fit_samples_plot.getData()[0], axis[100:1101])
+    assert len(final_inputs) == 2  # Review never runs inference again.
+
+
+def wait_for_automation(window, app, *, limit=15):
+    from PyQt6.QtTest import QTest
+
+    deadline = monotonic() + limit
+    while window._automation_worker is not None and monotonic() < deadline:
+        app.processEvents()
+        QTest.qWait(5)
+    assert window._automation_worker is None
+
+
+def configure_automation_dialog(monkeypatch, *, batch_size=2, force_overwrite=False):
+    from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
+
+    def accept(dialog):
+        assert not dialog.force_overwrite.isChecked()
+        dialog.force_overwrite.setChecked(force_overwrite)
+        dialog.calibration.setCurrentIndex(1)
+        dialog.batch.setValue(batch_size)
+        dialog.tsys.setValue(2.)
+        dialog.allow_mismatch.setChecked(True)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(AutomationDialog, "exec", accept)
+
+
+def use_synthetic_decision_provider(monkeypatch):
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+    from simpleSingleDishDataReductor.data.review import ModelIdentity
+
+    def labels(data):
+        classes = np.zeros(data.shape, dtype=int)
+        classes[:, 0] = 2
+        classes[:, 7] = 1
+        if data.shape[0] == 2:
+            classes[1] = 1
+        return np.eye(4)[classes]
+
+    def provider(*args, **kwargs):
+        models = {stage: SimpleNamespace(
+            identity=ModelIdentity(stage, f"test-{stage}", "a" * 64, "cpu", "test"), predict=labels,
+        ) for stage in ("scan", "final")}
+        return DecisionProvider(*args, scan_model=models["scan"], final_model=models["final"], **kwargs)
+
+    monkeypatch.setattr(batch, "DecisionProvider", provider)
+
+
+def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gui, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QThread
+    from simpleSingleDishDataReductor.UI.automation_dialog import AutomationProgress
+
+    configure_automation_dialog(monkeypatch)
+    use_synthetic_decision_provider(monkeypatch)
+    window = workspace_gui.open()
+    first, blocked, last = window.workspace.entries.values()
+    blocked_file = tmp_path / "beta.fits"
+    blocked_file.write_bytes(b"prior product")
+    loader = window._load_session
+    gui_thread = QThread.currentThread()
+
+    def load(*args):
+        assert QThread.currentThread() is not gui_thread
+        return loader(*args)
+
+    monkeypatch.setattr(window, "_load_session", load)
+    observed = []
+    update = AutomationProgress.update_progress
+
+    def record(dialog, event):
+        assert QThread.currentThread() is gui_thread
+        update(dialog, event)
+        observed.append((event.entry.filename, event.outcome, dialog.observation.value(), dialog.overall.value()))
+
+    monkeypatch.setattr(AutomationProgress, "update_progress", record)
+    window.startup_view.table.selectAll()
+    window.startup_view.automate.click()
+    wait_for_automation(window, workspace_gui.app)
+
+    assert first.status is last.status is Lifecycle.COMPLETED
+    assert blocked.status is Lifecycle.NOT_STARTED
+    assert "already exists" in blocked.automation_error
+    assert blocked_file.read_bytes() == b"prior product"
+    assert window.workspace.product_owner(last.fits_path) == last.id
+    assert window.startup_view.table.item(1, 4).text().startswith("Automatic reduction failed")
+    assert [row[1] for row in observed if row[1]] == ["completed", "failed", "completed"]
+    assert any(0 < row[2] < 95 for row in observed)
+    assert [row[3] for row in observed] == sorted(row[3] for row in observed)
+    assert observed[-1][3] == 100
+
+    original = first.fits_path.read_bytes()
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    scan = window.scanStacker
+    scan.nextScan.trigger()
+    assert "continuum channels" in scan.revision_details.text()
+    assert scan.newScanFigure.segmentation_points[2].getData()[0].size == 4096
+    proposal = first.session.scan_proposal(1)
+    assert not proposal.accepted
+    scan.addToStack.click()
+    assert first.session.scansInStack == [0, 1]
+    assert not first.session.has_editable_final
+    scan.finishPol.click()
+    first.fits_destination = tmp_path / "reviewed.fits"
+    window.polEnd.goToNextPol.click()
+    assert first.status is Lifecycle.COMPLETED
+    revised = first.session.polarization_reviews["LHC"]
+    assert revised.scan_proposals[1] == proposal and revised.scan_overrides == {1}
+    assert (tmp_path / "alpha.fits").read_bytes() == original
+    assert last.status is Lifecycle.COMPLETED
+
+    window.workspace_back.click()
+    window.startup_view.table.setCurrentCell(1, 0)
+    configure_automation_dialog(monkeypatch, force_overwrite=True)
+    window.startup_view.automate.click()
+    wait_for_automation(window, workspace_gui.app)
+    assert blocked.status is Lifecycle.COMPLETED and blocked.fits_path == blocked_file
+    with fits.open(blocked_file) as hdus:
+        assert hdus[1].header["NAXIS2"] == 2048
+
+
+def test_async_automatic_cancel_keeps_completed_and_skips_later(workspace_gui, tmp_path, monkeypatch):
+    from PyQt6.QtTest import QTest
+
+    configure_automation_dialog(monkeypatch)
+    use_synthetic_decision_provider(monkeypatch)
+    window = workspace_gui.open()
+    first, second, third = window.workspace.entries.values()
+    load = window._load_session
+    reading = Event()
+    release = Event()
+
+    def slow_load(archive, *args):
+        if archive == second.archive:
+            reading.set()
+            assert release.wait(5)
+        return load(archive, *args)
+
+    monkeypatch.setattr(window, "_load_session", slow_load)
+    window.startup_view.table.selectAll()
+    window.startup_view.automate.click()
+    try:
+        deadline = monotonic() + 5
+        while not reading.is_set() and monotonic() < deadline:
+            QTest.qWait(5)
+        assert reading.is_set()
+        workspace_gui.app.processEvents()
+        assert first.status is Lifecycle.COMPLETED
+        window._automation_progress.cancel.click()
+        assert "Cancellation requested" in window._automation_progress.current.text()
+    finally:
+        release.set()
+        wait_for_automation(window, workspace_gui.app)
+    assert first.fits_path.is_file()
+    assert second.session is third.session is None
+    assert not (tmp_path / "beta.fits").exists() and not (tmp_path / "gamma.fits").exists()
+    assert "Cancelled" in window.statusBar().currentMessage()
+    assert [path for path, _ in workspace_gui.calls] == workspace_gui.archives[:2]
+
+
+@pytest.mark.parametrize("on_off", [False, True])
+def test_final_review_shows_skipped_segmentation_or_fit(workspace_gui, tmp_path, on_off):
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+    from simpleSingleDishDataReductor.data.review import ModelIdentity
+
+    window = workspace_gui.open()
+    entry = next(iter(window.workspace.entries.values()))
+    entry.on_off = on_off
+
+    def final_predict(batch):
+        assert not on_off
+        return np.broadcast_to(np.array([0., 1., 0., 0.]), (*batch.shape, 4))
+
+    provider = DecisionProvider(
+        scan_model=SimpleNamespace(identity=ModelIdentity("scan", "scan", "a" * 64, "cpu", "test"),
+                                   predict=lambda batch: np.broadcast_to([1., 0., 0., 0.], (*batch.shape, 4))),
+        final_model=SimpleNamespace(identity=ModelIdentity("final", "final", "b" * 64, "cpu", "test"),
+                                    predict=final_predict),
+    )
+    assert window.reduce_observation(entry, provider=provider, destination=tmp_path / "skipped.fits",
+                                     allow_grid_mismatch=True)
+    select_row(window, 0)
+    window.finishW.show_lhc.click()
+    window.scanStacker.finishPol.click()
+
+    editor = window.polEnd
+    assert editor.segmentation_note.isVisible()
+    reason = "disabled for on-off" if on_off else "Final edits skipped"
+    assert reason in editor.segmentation_note.text()
+    figure = editor.newPolEndFig
+    assert figure.polynomial_plot.xData is None
+    assert figure.fit_samples_plot.xData is None
+    np.testing.assert_array_equal(figure.spectrumPlot.yData, figure.original_plot.yData)
+    if on_off:
+        assert all(item.xData is None for item in figure.segmentation_points)
+    else:
+        np.testing.assert_array_equal(figure.segmentation_points[2].xData, figure.spectrumPlot.xData)

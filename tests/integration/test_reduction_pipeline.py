@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from contextlib import nullcontext
+from hashlib import sha256
 import os
 from pathlib import Path
 from tarfile import ReadError
@@ -97,6 +98,65 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         np.testing.assert_allclose(
             [table.header["VEL_BEG"], table.header["VEL_END"]], velocities[[0, -1]], atol=1e-9, rtol=0
         )
+
+
+@pytest.mark.parametrize("case,digest,rest,endpoints,tsys,rms,label", [
+    (
+        CASES[0], "c7a0ba7970d143d41739f40d0ce1ab8c0ceffa555d030f53c0fb01a80fb19eb3",
+        6668.518, (6665.334018268011, 6667.334018268011), (23.7, 24.7),
+        (0.3327627090, 0.0196468713), "CH3OH 6668",
+    ),
+    (
+        CASES[1], "975401fef652c1ed7f0295c0dd20915de87c26e1c0e39553d1d166f57f050100",
+        22235.080, (22233.935660748473, 22241.935660748473), (109., 115.3),
+        (0.0843072983, 0.1115811886), "H2O 22235",
+    ),
+])
+def test_archive_reference_products(case, digest, rest, endpoints, tsys, rms, label,
+                                    local_observation_environment):
+    archive, onoff, pairs, channels = case
+    archive = ROOT / "tests" / archive
+    with archive.open("rb") as stream:
+        assert sha256(stream.read()).hexdigest() == digest
+    reducer = dataContainter(None, str(archive), onoff, load_calibration=False, bbcs=(3, 2))
+    factors = (2., 1.25)
+    for column, pol in enumerate(("LHC", "RHC")):
+        reducer.select_polarization(pol)
+        accepted = [index for index in range(pairs) if index % 3]
+        for index in range(pairs):
+            # The first raw scan belongs to a discarded pair in both cohorts.
+            if index % 3:
+                reducer.addToStack(index)
+            else:
+                reducer.discardFromStack(index)
+        assert reducer.scansInStack == accepted
+        stack = reducer.calculateSpectrumFromStack(pol)
+        windows = np.r_[stack[20:400], stack[-400:-20]]
+        np.testing.assert_allclose(np.sqrt(np.mean(windows ** 2)), rms[column], atol=1e-9, rtol=0)
+        reducer.calibrate(lhc=column == 0, coefficient=factors[column])
+        reducer.clearStack(pol)
+
+    output = local_observation_environment / "reference.fits"
+    reducer.saveReducedDataToFits(destination=output)
+    with fits.open(output) as hdus:
+        table = hdus[1]
+        assert len(table.data) == channels
+        assert table.header["GRIDMATCH"] is True
+        assert table.header["RESTFRQ"] == rest * 1e6
+        assert table.header["MOLECULE"] == label
+        np.testing.assert_allclose(
+            [table.header["FRQ_BEG"], table.header["FRQ_END"]], endpoints, rtol=0, atol=1e-9,
+        )
+        for column, (bbc, factor, temperature, spectrum) in enumerate(
+            zip((3, 2), factors, tsys, (reducer.finalLHC, reducer.finalRHC), strict=True), start=1
+        ):
+            assert table.header[f"BBC{column}"] == table.header[f"BBCID{column}"] == bbc
+            assert table.header[f"CALCOEF{column}"] == factor
+            assert table.header[f"CALMETH{column}"] == "MANUAL"
+            assert table.header[f"TUNIT{column}"] == "Jy"
+            assert table.header[f"TSYS{column}"] == pytest.approx(temperature)
+            assert "first raw scan" in table.header.comments[f"TSYS{column}"]
+            np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1].astype(np.float32))
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
@@ -887,3 +947,185 @@ def test_mixed_mode_workspace_matches_independent_reductions(local_observation_e
         window.close()
         app.processEvents()
         sip.delete(window)
+
+
+@pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
+def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog):
+    from simpleSingleDishDataReductor.headless import main
+
+    output = local_observation_environment / "headless.fits"
+    args = [str(ROOT / "tests" / archive), str(output), "--accept", "1", str(pairs),
+            "--baseline", "10", "824", "--baseline", "1224", "2872"]
+    if onoff:
+        args.append("--onoff")
+    with caplog.at_level("INFO"):
+        assert main(args) == 0
+    assert f"Accepted 2 of {pairs}" in caplog.text
+    with fits.open(output) as hdus:
+        assert hdus[1].header["NAXIS2"] == channels
+        assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 2
+        assert hdus[1].header["TUNIT1"] == "K"
+    product = output.read_bytes()
+    assert main(args) == 1
+    assert output.read_bytes() == product
+
+
+@pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
+def test_model_driven_reference_reduction(archive, onoff, pairs, channels, local_observation_environment):
+    pytest.importorskip("torch", reason="optional ML runtime")
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+    from simpleSingleDishDataReductor.data.workspace import Lifecycle, Workspace
+
+    directory = local_observation_environment
+    provider = DecisionProvider(device="cpu", batch_size=4)
+    first = None
+    for run in range(2):
+        workspace = Workspace(directory)
+        (entry,), _ = workspace.add([ROOT / "tests" / archive], on_off=onoff, bbcs=(3, 2))
+        path = workspace.reduce(entry, provider=provider, destination=directory / f"model-{run}.fits")
+        assert entry.status is Lifecycle.COMPLETED
+        session = entry.session
+        with fits.open(path) as hdus:
+            assert hdus[1].header["NAXIS2"] == channels
+            assert hdus[1].header["TUNIT1"] == "K"
+            np.testing.assert_array_equal(hdus[1].data["Pol 1"], session.finalLHC[::-1].astype(np.float32))
+        for pol, review in session.polarization_reviews.items():
+            assert review.accepted
+            assert len(review.scan_proposals) == pairs
+            assert all(scan.reason for scan in review.scan_proposals.values() if not scan.accepted)
+            assert all(len(scan.labels) == (channels if onoff else channels * 2)
+                       for scan in review.scan_proposals.values() if scan.labels is not None)
+            assert review.scan_proposals[review.accepted[0]].model.device == "cpu"
+            if onoff:
+                assert review.final_proposal.model is None and not review.final_edits
+            else:
+                assert review.final_proposal.model.stage == "final"
+                assert len(review.final_proposal.labels) == channels
+            if first is not None:
+                saved = first.polarization_reviews[pol]
+                assert saved.scan_proposals == review.scan_proposals
+                assert saved.final_proposal == review.final_proposal
+                np.testing.assert_array_equal(review.final_unscaled, saved.final_unscaled)
+        first = session
+
+
+@pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
+def test_automatic_gui_and_cli_exact_equivalence(
+    archive, onoff, pairs, channels, local_observation_environment, monkeypatch, caplog,
+):
+    pytest.importorskip("torch", reason="optional ML runtime")
+    from time import monotonic
+
+    from PyQt6 import sip
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+
+    from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
+    from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+    from simpleSingleDishDataReductor.data.batch import output_name
+    from simpleSingleDishDataReductor.headless import main
+
+    directory = local_observation_environment
+    gui_dir = directory / "gui"
+    gui_dir.mkdir()
+    app = QApplication.instance() or QApplication([])
+    archive_path = ROOT / "tests" / archive
+    window = mainWindowWidget(
+        preferences=BbcPreferences(directory / "preferences.ini"), output_directory=gui_dir,
+        is_on_off=onoff, calibrate=False,
+    )
+
+    def accept(dialog):
+        dialog.lhc.setValue(3)
+        dialog.rhc.setValue(2)
+        dialog.calibration.setCurrentIndex(1)
+        dialog.batch.setValue(4)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(AutomationDialog, "exec", accept)
+    try:
+        window.add_archives([archive_path])
+        window.startup_view.automate.click()
+        deadline = monotonic() + 15
+        while window._automation_worker is not None and monotonic() < deadline:
+            app.processEvents()
+            QTest.qWait(5)
+        assert window._automation_worker is None
+        entry, = window.workspace.entries.values()
+        assert entry.fits_path == gui_dir / output_name(archive_path)
+        assert len(entry.session.polarization_reviews["LHC"].decisions) == pairs
+        window.startup_view.open.click()
+        assert window.finishW.isVisible() and window.data is entry.session
+        gui_product = entry.fits_path
+    finally:
+        if window._automation_worker is not None:
+            window._automation_worker.cancelled.set()
+            window._automation_worker.wait(15000)
+            app.processEvents()
+        window.close()
+        sip.delete(window)
+
+    cli_dir = directory / "cli"
+    failed_input = directory / "missing.tar.bz2"
+    args = ["auto", str(failed_input), str(archive_path), "--output-dir", str(cli_dir),
+            "--bbcs", "3", "2", "--device", "cpu", "--batch-size", "4", "--calibration", "none"]
+    if onoff:
+        args.append("--onoff")
+    with caplog.at_level("INFO"):
+        assert main(args) == 3
+    assert "Completed 1, failed 1" in caplog.text
+    assert "Publishing FITS" in caplog.text
+    assert failed_input.name in caplog.text
+    cli_product = cli_dir / output_name(archive_path)
+    with fits.open(cli_product) as cli_hdus, fits.open(gui_product) as gui_hdus:
+        assert cli_hdus[1].header == gui_hdus[1].header
+        assert cli_hdus[1].header["NAXIS2"] == channels
+        for column in ("Pol 1", "Pol 2"):
+            np.testing.assert_array_equal(cli_hdus[1].data[column], gui_hdus[1].data[column])
+    published = cli_product.read_bytes()
+    assert main(args) == 1
+    assert cli_product.read_bytes() == published
+    if not onoff:
+        inode = cli_product.stat().st_ino
+        assert main([*args, "--force-overwrite"]) == 3  # The missing input still fails.
+        assert cli_product.stat().st_ino != inode
+        assert cli_product.read_bytes() == published
+
+
+def test_cepa_checkpoint_shoulder_predictions_are_distinct_from_the_fit_mask(local_observation_environment):
+    pytest.importorskip("torch", reason="optional ML runtime")
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import load_session, prepare_reduction
+    from simpleSingleDishDataReductor.ml.segmentation import SegmentationModel
+
+    class RecordingFinalModel:
+        def __init__(self):
+            self.model = SegmentationModel("final", device="cpu", batch_size=4)
+            self.identity = self.model.identity
+            self.raw_labels = []
+
+        def predict(self, spectra):
+            probabilities = self.model.predict(spectra)
+            self.raw_labels.append(np.argmax(probabilities[0], axis=-1))
+            return probabilities
+
+    archive = ROOT / "tests" / "sample_data/cepa_20220208.tar.bz2"
+    session = load_session(archive, False, False, (3, 2))
+    final = RecordingFinalModel()
+    prepare_reduction(session, provider=DecisionProvider(device="cpu", batch_size=4, final_model=final),
+                      allow_grid_mismatch=True)
+    session.clearStack("RHC")
+    for pol, raw in zip(("LHC", "RHC"), final.raw_labels, strict=True):
+        review = session.polarization_reviews[pol]
+        np.testing.assert_array_equal(review.final_proposal.labels, np.array([0, 2, 1, 3])[raw])
+        trace = review.final_fit_trace
+        assert not np.any(trace.mask & (raw != 0))
+        np.testing.assert_array_equal(review.final_unscaled, trace.spectrum - trace.polynomial)
+    lhs = session.polarization_reviews["LHC"]
+    shoulders = [1032, 1033, 1034, 1038, 1039, 1040]
+    assert np.min(lhs.mean[shoulders]) > 24.
+    np.testing.assert_array_equal(np.asarray(lhs.final_proposal.labels)[shoulders], np.zeros(6))
+    assert not lhs.final_fit_trace.mask[shoulders].any()
+    assert abs(lhs.final_fit_trace.polynomial[1037]) < 0.1

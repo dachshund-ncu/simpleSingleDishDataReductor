@@ -35,6 +35,7 @@ class WorkspaceView(QtWidgets.QWidget):
     remove_requested = QtCore.pyqtSignal(object)
     reset_requested = QtCore.pyqtSignal(object)
     add_requested = QtCore.pyqtSignal()
+    automation_requested = QtCore.pyqtSignal(object)
 
     def __init__(self, workspace):
         super().__init__()
@@ -91,7 +92,7 @@ class WorkspaceView(QtWidgets.QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.table.setWordWrap(True)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
@@ -125,6 +126,10 @@ class WorkspaceView(QtWidgets.QWidget):
         controls.addWidget(self.mode_label)
         controls.addWidget(self.mode)
         controls.addStretch()
+        self.automate = QtWidgets.QPushButton("Automatic reduction…")
+        self.automate.setToolTip("Run experimental automatic reduction on the selected unstarted archives.")
+        self.automate.clicked.connect(self._automate_selected)
+        controls.addWidget(self.automate)
         self.remove = QtWidgets.QPushButton("&Remove entry")
         bind_icon(self.remove, "trash-can-solid")
         self.remove.clicked.connect(self._remove_selected)
@@ -139,6 +144,7 @@ class WorkspaceView(QtWidgets.QWidget):
         target = self._selection if select is None else select
         self.entries = list(entries)
         with QtCore.QSignalBlocker(self.table):
+            self.table.clearSelection()
             self.table.clearContents()
             self.table.setRowCount(len(self.entries))
             for row, entry in enumerate(self.entries):
@@ -159,7 +165,9 @@ class WorkspaceView(QtWidgets.QWidget):
 
     def _set_row(self, row, entry):
         stage = entry.stage_label
-        if entry.load_error:
+        if entry.automation_error:
+            stage = "Automatic reduction failed · Retry available"
+        elif entry.load_error:
             stage = ("Load failed · Retry available" if entry.session is None
                      else f"{stage} · Reload failed")
         elif entry.export_error:
@@ -240,11 +248,21 @@ class WorkspaceView(QtWidgets.QWidget):
         row = self.table.currentRow()
         return self.entries[row] if 0 <= row < len(self.entries) else None
 
+    def _unstarted_selection(self):
+        rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
+        return [self.entries[row] for row in rows if self.entries[row].session is None]
+
+    def _automate_selected(self):
+        entries = self._unstarted_selection()
+        if entries:
+            self.automation_requested.emit(entries)
+
     def _selection_changed(self):
         entry = self._selected()
         self._selection = entry.id if entry else None
         self.open.setEnabled(entry is not None)
         self.remove.setEnabled(entry is not None)
+        self.automate.setEnabled(bool(self._unstarted_selection()))
         uninitialized = entry is not None and entry.session is None
         self.mode.setEnabled(uninitialized)
         self.reset_calibration.setVisible(uninitialized and entry.calibration_override is not None)
@@ -265,7 +283,7 @@ class WorkspaceView(QtWidgets.QWidget):
             detail += "".join(f"\nHistorical export: {path}" for path in sorted(entry.historical_exports))
         if entry.completion_warnings:
             detail += "\n" + "\n".join(entry.completion_warnings)
-        if error := entry.load_error or entry.export_error:
+        if error := entry.automation_error or entry.load_error or entry.export_error:
             detail += f"\n{error}"
         self.detail.setText(detail)
 

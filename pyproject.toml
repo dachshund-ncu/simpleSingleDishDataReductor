@@ -22,6 +22,9 @@ dependencies = [
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git@401ff26360ce2358d5ebc1b7147a6e92bcafdb09"
 ]
 
+[project.optional-dependencies]
+ml = ["torch>=2.6,<3"]
+
 [dependency-groups]
 dev = ["pytest"]
 

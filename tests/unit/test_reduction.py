@@ -5,6 +5,7 @@ import pytest
 
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.caltabClass import caltab
+from simpleSingleDishDataReductor.data.numerics import channel_mask, fit_scan_residual
 
 
 def reduction():
@@ -128,14 +129,16 @@ def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
         np.testing.assert_array_equal(hdus[1].data["Pol 2"], (np.arange(7.) + 2)[::-1])
 
 
-def test_export_with_different_bbc_grids(tmp_path, monkeypatch):
+@pytest.mark.parametrize("onoff", [False, True])
+def test_export_with_different_bbc_grids(tmp_path, monkeypatch, onoff):
     from astropy.io import fits
 
     monkeypatch.chdir(tmp_path)
     data = reduction()
-    data.isOnOff = True
+    data.isOnOff = onoff
+    half_span = 2 if onoff else 1
     data.obs.scans = [SimpleNamespace(
-        rest=[100., 200.], vlsr=[0., 0.], bw=[4., 4.], NNch=7,
+        rest=[100., 200.], vlsr=[0., 0.], bw=[4., 4.], NNch=7 if onoff else 14, bbcnr=[91, 17],
         sourcename="synthetic", isotime="2020-01-01T00:00:00",
         rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
         tsys=[1000., 2000.],
@@ -145,6 +148,7 @@ def test_export_with_different_bbc_grids(tmp_path, monkeypatch):
     data.velTab = data._dataContainter__generateVelTab()
     data.finalLHC = np.arange(7.)
     data.finalRHC = np.arange(7.) ** 2
+    data.actualBBC = 1  # Current selection is independent of the saved LHC slot.
     data.saveReducedDataToFits()
     with fits.open(next(tmp_path.glob("*.fits"))) as hdus:
         table = hdus[1]
@@ -152,19 +156,22 @@ def test_export_with_different_bbc_grids(tmp_path, monkeypatch):
         history = str(table.header["HISTORY"])
         assert "LHC reference grid" in history
         assert "No spectral alignment or resampling" in history
+        assert "Stokes I and V use index-wise pairing" in history
         assert table.header["RESTFRQ"] == 200e6
-        assert table.header["FRQ_BEG"] == 198.
-        assert table.header["FRQ_END"] == 202.
+        assert table.header["FRQ_BEG"] == 200. - half_span
+        assert table.header["FRQ_END"] == 200. + half_span
         assert table.header["VEL_BEG"] == table.header["VEL_MAX1"]
         assert table.header["VEL_END"] == table.header["VEL_MIN1"]
         for column, bbc, rest, spectrum in ((1, 2, 200., data.finalLHC), (2, 1, 100., data.finalRHC)):
             assert table.header[f"BBC{column}"] == bbc
+            assert table.header[f"BBCID{column}"] == (17 if bbc == 2 else 91)
+            assert "slot" in table.header.comments[f"BBC{column}"]
             assert table.header[f"FREQ{column}"] == rest * 1e6
-            assert table.header[f"FRQ_MIN{column}"] == rest - 2
-            assert table.header[f"FRQ_MAX{column}"] == rest + 2
+            assert table.header[f"FRQ_MIN{column}"] == rest - half_span
+            assert table.header[f"FRQ_MAX{column}"] == rest + half_span
             np.testing.assert_allclose(
                 [table.header[f"VEL_MIN{column}"], table.header[f"VEL_MAX{column}"]],
-                np.array([-1., 1.]) * 299792.458 * 2 / rest, rtol=0, atol=1e-9,
+                np.array([-1., 1.]) * 299792.458 * half_span / rest, rtol=0, atol=1e-9,
             )
             np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1])
 
@@ -691,3 +698,136 @@ def test_applied_calibration_fits_round_trip(tmp_path, monkeypatch, mjd, method,
     data.calibrate(False, 9.)
     data.saveReducedDataToFits()
     verify(12., "second-generation")
+
+
+@pytest.mark.parametrize("ranges, offset, inclusive", [
+    ([(1, 1), (3, 4), (7, 7)], 1, True),
+    ([(0, 0), (2, 3), (6, 6)], 0, True),
+    ([(0, 1), (2, 4), (6, 7)], 0, False),
+])
+def test_exact_channel_selection(ranges, offset, inclusive):
+    mask = channel_mask(7, ranges, offset=offset, inclusive=inclusive)
+    np.testing.assert_array_equal(np.flatnonzero(mask), [0, 2, 3, 6])
+
+
+def test_scan_baseline_and_rfi_singletons_on_selected_slot():
+    data = reduction()
+    data.isOnOff = True
+    baseline = 3. + .5 * np.arange(1., 8.)
+    spectrum = baseline + [0., 0., 9., 7., 0., 0., 0.]
+    pair = SimpleNamespace(pols=np.array([np.zeros(7), spectrum]))
+    data.obs.mergedScans[0] = pair
+    with pytest.raises(ValueError, match="outside the selection"):
+        data.remove_channels(2, 0, [(1, 7)])
+    np.testing.assert_array_equal(pair.pols[1], spectrum)
+    # The flagged run touches the first edge, and another touches the last.
+    data.remove_channels(2, 0, [(1, 1), (3, 3), (7, 7)])
+    np.testing.assert_array_equal(pair.pols[0], np.zeros(7))
+    expected = baseline + [.5, 0., 3.5, 7., 0., 0., -.5]
+    np.testing.assert_array_equal(pair.pols[1], expected)
+    _, fitted, residual = fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
+    np.testing.assert_allclose(fitted, baseline, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(residual, [0., 0., 9., 7., 0., 0., 0.], atol=1e-12, rtol=0)
+
+
+def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
+    data = compatible_pair()
+    data.bbcs_used = [1, 2]
+    data.velTab[1] += 1
+    data.finalLHC = np.zeros(7)
+    data.finalRHC = np.zeros(7)
+    data.finalLHC[3] = data.finalRHC[2] = 4.
+    assert data.velTab[0, 3] == data.velTab[1, 2]
+    assert data.final_grid_differences()[0] == 1
+    intensity, circular, _, _ = data.getFinalPols()
+    np.testing.assert_array_equal(intensity, [0, 0, 2, 2, 0, 0, 0])
+    np.testing.assert_array_equal(circular, [0, 0, 4, -4, 0, 0, 0])
+
+
+@pytest.mark.parametrize("rest, label", [
+    (6030.747, "exOH 6031"),
+    (6035.092, "exOH 6035"),
+    (6668.518, "CH3OH 6668"),
+    (22235.080, "H2O 22235"),
+    (6034., None),
+    (6100., None),
+    (7000., None),
+    (42., None),
+])
+def test_fits_observation_metadata(rest, label):
+    from astropy.io.fits import Header
+
+    from simpleSingleDishDataReductor.data.exports import add_spectral_header, primary_hdu
+
+    first = SimpleNamespace(
+        rest=[rest, 100.], vlsr=[0., 0.], bbcnr=[17, 81],
+        sourcename="synthetic", isotime="2020-01-01T00:00:00",
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+        tsys=[12000., np.nan],
+    )
+    obs = SimpleNamespace(scans=[first, SimpleNamespace(tsys=[19000., 20000.])])
+    header = Header()
+    grid = np.array([[0., 1.], [2., 3.]])
+    add_spectral_header(header, obs, [1, 2], grid, grid, dict(LHC=None, RHC=None), False)
+    assert header["MOLECULE"] == label
+    assert header["TSYS1"] == 12.
+    assert header["TSYS2"] is None
+    assert "first raw scan" in header.comments["TSYS1"]
+    assert header["INSTRUME"] == "MYLOVE"
+    assert header["OBSERVER"] is None
+    for key in ("DOPP_VSU", "DOPP_VOB", "DOPP_VTO"):
+        assert header[key] is None
+    assert primary_hdu().header["SOFTWARE"] == "simpleSingleDishDataReductor"
+
+
+def test_float32_fits_overflow_preserves_product_and_working_spectrum(tmp_path):
+    data = compatible_pair()
+    data.finalLHC = np.zeros(7)
+    data.finalRHC = np.zeros(7)
+    data.bbcs_used = [2, 1]
+    data.finalFitRes = np.full(7, 1e40)
+    path = tmp_path / "existing.fits"
+    path.write_bytes(b"previous FITS product")
+    with pytest.raises(ValueError, match="FITS column range"):
+        data.clearStack("RHC", export=True, destination=path)
+    assert path.read_bytes() == b"previous FITS product"
+    np.testing.assert_array_equal(data.finalFitRes, np.full(7, 1e40))
+    np.testing.assert_array_equal(data.finalRHC, np.zeros(7))
+
+
+def test_rank_deficient_final_fit_preserves_calibrated_draft():
+    data = reduction()
+    data.velTab[1] = 100. + np.arange(7.) * 1e-8
+    data.fitOrder = 2
+    raw = np.arange(7.)
+    data.finalFitRes = raw
+    data.calibrate(coefficient=2.)
+    with pytest.raises(ValueError, match="rank deficient"):
+        data.fitChebyToFinalSpec(2, [(0, 7)])
+    np.testing.assert_array_equal(data.finalFitRes, 2 * raw)
+    assert data.applied_coefficients == dict(LHC=2., RHC=None)
+    np.testing.assert_array_equal(data.uncalibrate(), raw)
+
+
+def test_missing_factor_then_unity_and_undo_preserve_saved_other_polarization():
+    data = compatible_pair()
+    raw = np.arange(7.)
+    data.finalFitRes = raw
+    data.calibrate(coefficient=2.)
+    data.clearStack("LHC")
+    data.select_polarization("RHC")
+    data.finalFitRes = raw + 5.
+    data.calCoeffRHC = None
+    with pytest.raises(ValueError, match="finite and positive"):
+        data.calibrate(lhc=False)
+    assert data.applied_coefficients == dict(LHC=2., RHC=None)
+    with pytest.raises(ValueError, match="nonempty stack"):
+        data.calculateSpectrumFromStack("RHC")
+    np.testing.assert_array_equal(data.finalFitRes, raw + 5.)
+    for _ in range(2):
+        np.testing.assert_array_equal(data.calibrate(lhc=False, coefficient=1.), raw + 5.)
+        assert data.applied_coefficients["RHC"] == 1.
+    np.testing.assert_array_equal(data.uncalibrate(lhc=False), raw + 5.)
+    assert data.applied_coefficients == dict(LHC=2., RHC=None)
+    assert data.saved_calibration["LHC"][0] == 2.
+    np.testing.assert_array_equal(data.finalLHC, 2 * raw)

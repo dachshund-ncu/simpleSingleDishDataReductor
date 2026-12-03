@@ -8,6 +8,7 @@ from math import isfinite
 from PyQt6 import QtCore, QtWidgets, QtGui
 from .ui_elements.customButton import custom_button
 from .moreEfficentFigureTemplate import templateFigurePG
+from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_widget import Panel
 from .icons import bind_icon
@@ -84,6 +85,11 @@ class polEndWidget(QtWidgets.QWidget):
         self.context_label = QtWidgets.QLabel()
         self.context_label.setObjectName("reductionContext")
         self.vboxLeftWidget.addWidget(self.context_label)
+        self.segmentation_note = QtWidgets.QLabel()
+        self.segmentation_note.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.segmentation_note.setWordWrap(True)
+        self.segmentation_note.hide()
+        self.vboxLeftWidget.addWidget(self.segmentation_note)
         # buttons placing
         self.vboxLeftWidget.addWidget(self.goToNextPol)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
@@ -249,7 +255,16 @@ class polEndFigurePG(templateFigurePG):
 
     def __setUpNewFigure(self):
         self.pSpec = self.add_themed_plot()
-        self.spectrumPlot = self.curve(self.pSpec, [0, 1], "spectrum", name="specPlot")
+        self.original_plot = self.curve(self.pSpec, [], "muted")
+        self.spectrumPlot = self.curve(self.pSpec, [0, 1], "spectrum")
+        self.polynomial_plot = self.curve(self.pSpec, [], "fit", width=2)
+        self.segmentation_points = [
+            self.point_curve(self.pSpec, [], role, size=4) for _, role in SEGMENTATION_STYLES
+        ]
+        self.fit_samples_plot = self.point_curve(self.pSpec, [], "fit", symbol="x", size=8)
+        self.rfi_samples_plot = self.point_curve(self.pSpec, [], "removal", symbol="d", size=8)
+        self.add_legend(self.pSpec, offset=(-12, 12))
+        self.pSpec.legend.hide()
         self.pSpec.setMouseEnabled(x=False, y=False)
         self.pSpec.setLabel(axis='bottom', text="Velocity (km/s)")
         # -
@@ -262,10 +277,42 @@ class polEndFigurePG(templateFigurePG):
 
     def plotSpectrum(self, x, y):
         self.spectrumPlot.setData(x,y)
-        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot])
+        self.autoRangeSpectrumPlot()
     
     def autoRangeSpectrumPlot(self):
-        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot])
+        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot, self.original_plot, self.polynomial_plot,
+                                                      self.fit_samples_plot])
+
+    def set_final_review(self, axis, original, labels, trace, scale, result, rfi_mask):
+        if original is None:
+            self.original_plot.setData([], [])
+        else:
+            original = original * scale
+            self.original_plot.setData(axis, original)
+        set_segmentation_points(self.segmentation_points, axis, original, labels)
+        self.rfi_samples_plot.setData(axis[rfi_mask], result[rfi_mask])
+        if trace is None:
+            self.polynomial_plot.setData([], [])
+            self.fit_samples_plot.setData([], [])
+        else:
+            self.polynomial_plot.setData(axis, trace.polynomial * scale)
+            self.fit_samples_plot.setData(axis[trace.mask], trace.spectrum[trace.mask] * scale)
+
+        legend = self.pSpec.legend
+        legend.clear()
+        has_rfi = bool(rfi_mask.any())
+        legend.setVisible(original is not None or trace is not None or has_rfi)
+        legend.addItem(self.spectrumPlot, "Current spectrum")
+        if original is not None:
+            legend.addItem(self.original_plot, "Original stack")
+        if labels is not None:
+            for item, (name, _) in zip(self.segmentation_points, SEGMENTATION_STYLES, strict=True):
+                legend.addItem(item, f"Predicted {name.lower()}")
+        if trace is not None:
+            legend.addItem(self.fit_samples_plot, "Samples used in last fit")
+            legend.addItem(self.polynomial_plot, "Last fitted polynomial")
+        if has_rfi:
+            legend.addItem(self.rfi_samples_plot, "Applied RFI channels")
 
     def plotSpecWOAutoRange(self, x,y):
         self.spectrumPlot.setData(x,y)

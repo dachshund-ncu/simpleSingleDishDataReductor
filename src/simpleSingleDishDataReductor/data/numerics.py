@@ -5,6 +5,10 @@ from operator import index
 import numpy as np
 
 
+class BaselineSupportError(ValueError):
+    """Selected samples cannot support the requested polynomial."""
+
+
 def channel_mask(size, ranges, *, offset=0, inclusive=True):
     """Build the union of validated integer ranges in array index order."""
     mask = np.zeros(size, dtype=bool)
@@ -41,13 +45,16 @@ def polynomial_baseline(axis, spectrum, mask, order):
         raise ValueError("The baseline fit order must be nonnegative.")
     samples = mask & np.isfinite(spectrum)
     if np.unique(axis[samples]).size <= order:
-        raise ValueError(f"Baseline order {order} needs at least {order + 1} distinct finite samples.")
-    coefficients, _, rank, _, _ = np.polyfit(axis[samples], spectrum[samples], order, full=True)
+        raise BaselineSupportError(f"Baseline order {order} needs at least {order + 1} distinct finite samples.")
+    try:
+        coefficients, _, rank, _, _ = np.polyfit(axis[samples], spectrum[samples], order, full=True)
+    except np.linalg.LinAlgError as exc:
+        raise BaselineSupportError(f"Baseline order {order} could not be solved on the selected samples.") from exc
     if rank != order + 1:
-        raise ValueError(f"Baseline order {order} is rank deficient on the selected samples.")
+        raise BaselineSupportError(f"Baseline order {order} is rank deficient on the selected samples.")
     baseline = np.polyval(coefficients, axis)
     if not np.isfinite(baseline).all():
-        raise ValueError("The fitted baseline is nonfinite.")
+        raise BaselineSupportError("The fitted baseline is nonfinite.")
     return baseline
 
 

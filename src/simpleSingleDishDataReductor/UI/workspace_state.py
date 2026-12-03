@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..data.review import BaselineSettings
 from ..data.workspace import Stage
 
 
@@ -14,6 +15,7 @@ class ScanPreview:
     rms: float
     stack: np.ndarray
     snr: float
+    baseline: BaselineSettings | None = None
 
 
 @dataclass

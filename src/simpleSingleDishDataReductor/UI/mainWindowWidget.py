@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QMenuBar
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
 from .about import AboutDialog
+from .automation_dialog import AutomationDialog, AutomationProgress, AutomationWorker
 from .appearance import APP_NAME, apply_theme, university_branding
 from .moreEfficentFigureTemplate import templateFigurePG
 from .calibrationUpdate import CalibrationUpdate
@@ -32,6 +33,7 @@ import functools as fctls
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.numerics import channel_mask
 from simpleSingleDishDataReductor.data.exports import observation_stem
+from simpleSingleDishDataReductor.data.review import BaselineSettings
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
 from .icons import bind_icon, refresh_icon
 from .workspace_state import ScanPreview, ViewState, restore_fields, restore_ranges, save_fields, save_ranges
@@ -84,6 +86,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.active_entry = None
         self._view_states: dict[UUID, ViewState] = {}
         self._loading = False
+        self._automation_worker = None
+        self._close_after_automation = False
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
         self.theme = self.preferences.load_theme()
@@ -110,6 +114,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.add_archives([*initial, *target_filenames], open_single=True)
 
     def closeEvent(self, event):
+        if self._automation_worker is not None:
+            self._close_after_automation = True
+            self._automation_progress.reject()
+            event.ignore()
+            return
         if self._loading:
             event.ignore()
             return
@@ -173,6 +182,77 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         )
 
     def _initialize_entry(self, entry, **options):
+        return self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
+
+    def reduce_observation(self, entry, plans=None, *, provider=None, destination, allow_grid_mismatch=False):
+        """Run supplied decisions for a workspace row and make it available for Review."""
+        if self._loading or self._close_after_refresh:
+            return False
+        succeeded = self._run_with_loading(entry, lambda: self.workspace.reduce(
+            entry, plans, provider=provider, destination=destination, allow_grid_mismatch=allow_grid_mismatch,
+            loader=self._load_session,
+        ), action="reduce")
+        if self.active_entry is None:
+            self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
+        return succeeded
+
+    @QtCore.pyqtSlot(object)
+    def _start_automation(self, entries):
+        if self._loading or self._close_after_refresh or self.active_entry is not None:
+            return
+        dialog = AutomationDialog(self, entries, self.workspace.output_directory)
+        accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+        if accepted:
+            options = dialog.options
+        dialog.deleteLater()
+        if not accepted:
+            return
+
+        snapshot = self.workspace.automation_snapshot(entries, options.bbcs)
+        self._automation_entries = {entry.archive: entry for entry in entries}
+        self._automation_progress = AutomationProgress(self)
+        worker = AutomationWorker(snapshot, options, self._load_session, self)
+        self._automation_worker = worker
+        self._loading = True
+        self._automation_progress.cancel_requested.connect(worker.cancelled.set)
+        worker.progress.connect(self._automation_update)
+        worker.finished.connect(self._automation_finished)
+        self._automation_progress.show()
+        worker.start()
+
+    @QtCore.pyqtSlot(object)
+    def _automation_update(self, update):
+        self._automation_progress.update_progress(update)
+        entry = self._automation_entries[update.entry.archive]
+        if update.outcome == "completed":
+            self.workspace.adopt_automation(entry, update.entry)
+        elif update.outcome == "failed":
+            entry.automation_error = update.message
+        if update.outcome is not None:
+            self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
+
+    @QtCore.pyqtSlot()
+    def _automation_finished(self):
+        worker = self._automation_worker
+        self._automation_worker = None
+        self._loading = False
+        self._automation_progress.done(QtWidgets.QDialog.DialogCode.Accepted)
+        self._automation_progress.deleteLater()
+        self._automation_entries.clear()
+        worker.deleteLater()
+        if worker.result is None:
+            self.display_message(f"Automatic reduction failed. {worker.error}")
+        else:
+            result = worker.result
+            summary = f"Automatic reduction · {result.completed} completed · {result.failed} failed"
+            if result.cancelled:
+                summary += " · Cancelled"
+            self.statusBar().showMessage(summary)
+        if self._close_after_automation:
+            self._close_after_automation = False
+            self.close()
+
+    def _run_with_loading(self, entry, operation, *, action="load"):
         self._loading = True
         self.export_error_label.hide()
         self.export_error_label.clear()
@@ -184,10 +264,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
             QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-            entry.initialize(self._load_session, **options)
+            operation()
         except Exception as exc:
-            logger.exception("Could not load observation %s", entry.archive)
-            error = f"Could not load {entry.filename}: {exc}"
+            logger.exception("Could not %s observation %s", action, entry.archive)
+            error = f"Could not {action} {entry.filename}: {exc}"
         else:
             return True
         finally:
@@ -221,7 +301,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.active_entry = entry
         self.data = entry.session
         self.target_filename = str(entry.archive)
-        self.calibrate = entry.calibrate
+        self.calibrate = entry.programmatic_table_calibration if entry.programmatic else entry.calibrate
         self.__initialize_data_reduction_parameters()
         self.startup_view.hide()
         self.scanStacker.set_revision_mode(False)
@@ -373,6 +453,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
 
     def _remove_entry(self, entry):
+        if self._loading or self._close_after_refresh:
+            return
         if entry.session is not None and not self._confirm(
                 "Remove observation", f"Remove {entry.filename} and discard its retained session?"):
             return
@@ -639,6 +721,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.startup_view.open_requested.connect(self.enter_observation)
         self.startup_view.remove_requested.connect(self._remove_entry)
         self.startup_view.reset_requested.connect(self._reset_entry)
+        self.startup_view.automation_requested.connect(self._start_automation)
         self.layout.addWidget(self.startup_view, 1, 0)
         self.scanStacker = scanStackingWidget()
         self.scanStacker.hide()
@@ -934,15 +1017,22 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         visible = self.scanStacker.selectedChannelRanges(bounds, len(x_data))
         return np.where(channel_mask(len(x_data), visible, offset=1), 0, 1)
 
-    def __plotScanNo(self, scanNumber, fit=None, *, preview=None):
+    def __plotScanNo(self, scanNumber, fit=None, *, preview=None, baseline=None):
         """Draw a scan from the active session, or rebind its retained preview."""
         if self.data is None or not 0 <= scanNumber < len(self.data.obs.mergedScans):
             return
         raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
         if preview is None:
+            if baseline is None and fit is None and self._revision_view:
+                baseline = self.data.scan_review_baseline(scanNumber)
+            if baseline is not None and self.scanStacker.fitDone:
+                self.scanStacker.setBoundChannels(baseline.bounds)
             try:
                 if fit is None:
-                    fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
+                    if baseline is None:
+                        fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
+                    else:
+                        fit = self.data.fitChebyForScan(self.actualBBC, baseline.order, scanNumber, baseline.bounds)
                 rms = self.data.calculateFitRMS(raw - fit[1])
             except (ValueError, np.linalg.LinAlgError) as exc:
                 self.statusBar().showMessage(str(exc))
@@ -950,10 +1040,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             else:
                 self.statusBar().clearMessage()
             stack = self.data.stack_mean()
-            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack))
+            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack), baseline)
         self._scan_preview = preview
         residual = None if preview.fit is None else preview.fit[2]
-        self._draw_scan_spectra(raw, self.data.fitBoundsChannels, preview.fit, residual, preview.stack)
+        bounds = self.data.fitBoundsChannels if preview.baseline is None else preview.baseline.bounds
+        labels = self.data.scan_segmentation(scanNumber) if self._revision_view else None
+        self._draw_scan_spectra(raw, bounds, preview.fit, residual, preview.stack, labels=labels)
         self._draw_scan_diagnostics(scanNumber, self.actualBBC)
         self.scanStacker.finishPol.setEnabled(bool(preview.stack.size))
         self.scanStacker.updateDataPlots()
@@ -962,7 +1054,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self._revision_view:
             self._update_context()
 
-    def _draw_scan_spectra(self, raw, bounds, fit, residual, stack):
+    def _draw_scan_spectra(self, raw, bounds, fit, residual, stack, *, labels=None):
         channels = np.arange(1, raw.size + 1, dtype=float)
         categories = self.__getCategoriesFromBounds(bounds, channels)
         figure = self.scanStacker.newScanFigure
@@ -970,6 +1062,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         series = self.__scan_plot_series(keys, categories, raw)
         for plots in (figure.fullYScanPlots, figure.zoomedYScanPlots):
             self.__draw_scan_series(plots, channels, series)
+        figure.set_segmentation(channels, raw, labels)
 
         for curve in (figure.fitChebyPlot, figure.fitChebyPlotShadow):
             if fit is None:
@@ -1076,7 +1169,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if not self.scanStacker.isVisible():
             return
         try:
-            self.data.addToStack(self.actualScanNumber)
+            baseline = self._scan_preview.baseline if self._scan_preview is not None else None
+            self.data.addToStack(self.actualScanNumber, baseline=baseline)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
@@ -1215,12 +1309,61 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             message += f" Applied {coefficient:g} Jy/K from MJD {source.epochs[0]:.6f}."
         return message
 
-    def __show_final_spectrum(self):
+    def __show_final_spectrum(self, *, autorange=True):
         pol = 'LHC' if self.lhcReduction else 'RHC'
         coefficient = self.data.applied_coefficients[pol]
         available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
-        self.polEnd.plotSpectrum(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
+        axis = self.data.velTab[self.actualBBC - 1]
+        result = self.data.finalFitRes
         self.polEnd.context_label.setText(f"{pol} · BBC {self.actualBBC}")
+        proposal = self.data.final_proposal
+        original, labels, notes = None, None, []
+        if self.data.original_final_input is not None:
+            original_bbc, spectrum = self.data.original_final_input
+            if original_bbc == self.actualBBC:
+                original, labels = spectrum, proposal.labels
+            else:
+                notes.append(f"Original segmentation belongs to BBC {original_bbc}.")
+        if proposal is not None and proposal.reason:
+            notes.append(proposal.reason)
+        elif proposal is not None and proposal.labels is None:
+            notes.append("This final proposal has no segmentation labels.")
+        trace = self.data.final_fit_trace
+        if proposal is not None and trace is None and not proposal.reason:
+            notes.append("No final baseline fit applied.")
+        if notes:
+            self.polEnd.segmentation_note.setText("\n".join(notes))
+        self.polEnd.segmentation_note.setVisible(bool(notes))
+        rfi = [interval for edit in self.data.final_edit_steps if not isinstance(edit, BaselineSettings)
+               for interval in edit]
+        self.polEnd.newPolEndFig.set_final_review(
+            axis, original, labels, trace, 1. if coefficient is None else coefficient,
+            result, channel_mask(len(axis), rfi),
+        )
+        if autorange:
+            self.polEnd.plotSpectrum(axis, result)
+        else:
+            self.polEnd.plotSpectrumWOAutoRange(axis, result)
+        detail = ""
+        if proposal is not None:
+            proposed = ([proposal.rfi] if proposal.rfi else []) + ([proposal.baseline] if proposal.baseline else [])
+            lines = []
+            for title, edits in (("Original final proposal", proposed),
+                                 ("Current final edits", self.data.final_edit_steps)):
+                lines.append(title if edits else f"{title} · No spectral edits")
+                for edit in edits:
+                    if isinstance(edit, BaselineSettings):
+                        lines.append(f"Baseline order {edit.order}, zero-based half-open ranges {edit.bounds}")
+                    else:
+                        lines.append(f"RFI removal, zero-based inclusive ranges {edit}")
+            factor = "K" if proposal.coefficient is None else f"{proposal.coefficient:g} Jy/K"
+            lines.append(f"Original calibration · {factor}")
+            if proposal.reason:
+                lines.append(proposal.reason)
+            if proposal.model is not None:
+                lines.append(f"Model · {proposal.model.checkpoint} ({proposal.model.device})")
+            detail = "\n".join(lines)
+        self.polEnd.context_label.setToolTip(detail)
         self.polEnd.setFluxLabel(coefficient)
         source = self.data.applied_provenance[pol]
         self.polEnd.plotUsedCalCoeff(self.data.obs.mjd, coefficient)
@@ -1315,24 +1458,32 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.polEnd.setZoomMode()
 
     @QtCore.pyqtSlot()
-    def __fitAndPlot(self):
+    def __fitAndPlot(self, *, order=None):
         if self.data is None:
             return
         selection = self.scanStacker.fitBoundsChannels
-        bounds = self.__scan_channel_ranges(selection) if selection else self.data.fitBoundsChannels
+        retained = self._scan_preview.baseline if self._scan_preview is not None else None
+        bounds = self.__scan_channel_ranges(selection) if selection else (
+            self.data.fitBoundsChannels if retained is None else [list(interval) for interval in retained.bounds]
+        )
         if not bounds:
             self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
             self.scanStacker.setFitDone()
             return
+        order = self.data.fitOrder if order is None else order
         try:
-            fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, self.actualScanNumber, bounds)
+            fit = self.data.fitChebyForScan(self.actualBBC, order, self.actualScanNumber, bounds)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
+        self.data.setFitOrder(order)
         self.data.set_scan_fit_bounds(bounds)
         self.scanStacker.setBoundChannels(bounds)
         self.scanStacker.setFitDone()
-        self.__plotScanNo(self.actualScanNumber, fit)
+        baseline = None
+        if self._revision_view and self.active_entry.programmatic:
+            baseline = BaselineSettings(order, tuple(map(tuple, bounds)))
+        self.__plotScanNo(self.actualScanNumber, fit, baseline=baseline)
 
     def __scan_channel_ranges(self, selection):
         scan = self.data.obs.mergedScans[self.actualScanNumber]
@@ -1351,7 +1502,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         self.scanStacker.setRemoveDone()
         self.__show_scan_decisions()
-        self.__plotScanNo(self.actualScanNumber)
+        baseline = self._scan_preview.baseline if self._scan_preview is not None else None
+        self.__plotScanNo(self.actualScanNumber, baseline=baseline)
 
     @QtCore.pyqtSlot()
     def __cancelRemoval(self):
@@ -1359,7 +1511,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.data.cancel_removal(self.actualBBC, self.actualScanNumber)
         self.scanStacker.setRemoveDone()
         self.__show_scan_decisions()
-        self.__plotScanNo(self.actualScanNumber)
+        baseline = self._scan_preview.baseline if self._scan_preview is not None else None
+        self.__plotScanNo(self.actualScanNumber, baseline=baseline)
 
     @QtCore.pyqtSlot()
     def __fitToFinalSpectum(self):
@@ -1394,9 +1547,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.display_message(str(exc))
             return
         self.polEnd.setRemoveDone()
-        self.polEnd.plotSpectrumWOAutoRange(self.data.velTab[self.actualBBC-1], self.data.finalFitRes)
-        if self._revision_view:
-            self._update_context()
+        self.__show_final_spectrum(autorange=False)
 
     @QtCore.pyqtSlot()
     def __cancelChangesOnFinalSpectrum(self):
@@ -1434,7 +1585,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if is_archive or (owner is not None and owner != self.active_entry.id):
                 self.display_message(f"{destination} belongs to another workspace product or archive. "
                                      "Choose a different destination.")
-            elif format_name == "FITS" and owner == self.active_entry.id and self._revision_view:
+            elif (format_name == "FITS" and owner == self.active_entry.id and self._revision_view
+                  and not self.active_entry.programmatic):
                 return destination, True
             elif destination.exists() or destination.is_symlink():
                 buttons = QtWidgets.QMessageBox.StandardButton
@@ -1664,9 +1816,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __changeFitOrder(self):
         if self.data is None: return
-        self.data.setFitOrder(self.orderChanger.getValue())
+        order = self.orderChanger.getValue()
         self.orderChanger.setVisible(False)
-        self.__plotScanNo(self.actualScanNumber)
+        if self._revision_view and self.active_entry.programmatic:
+            self.__fitAndPlot(order=order)
+        else:
+            self.data.setFitOrder(order)
+            self.__plotScanNo(self.actualScanNumber)
 
     @QtCore.pyqtSlot()
     def __showFitOrderWidget(self):
@@ -1759,8 +1915,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.polEnd.setDefaultRange()
     def __set_fit_order(self, order: int) -> None:
         if self.data is not None:
-            self.data.setFitOrder(order)
-            self.__updatePlotAfterFitOrderChange()
+            if self._revision_view and self.active_entry.programmatic and self.scanStacker.isVisible():
+                self.__fitAndPlot(order=order)
+            else:
+                self.data.setFitOrder(order)
+                self.__updatePlotAfterFitOrderChange()
             if self._revision_view:
                 self._update_context()
 
@@ -1880,10 +2039,32 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.scanStacker.context_label.setText(
                 f"{self.data.selection.polarization} · BBC {self.actualBBC}"
             )
-            self.scanStacker.setLabel(self.mode, self.data.fitOrder, round(rms,3), self.actualScanNumber+1, len(self.data.obs.mergedScans), round(snr,3), tsys, self.actualBBC)
+            baseline = self._scan_preview.baseline
+            order = self.data.fitOrder if baseline is None else baseline.order
+            self.scanStacker.setLabel(self.mode, order, round(rms,3), self.actualScanNumber+1, len(self.data.obs.mergedScans), round(snr,3), tsys, self.actualBBC)
             if self._revision_view:
                 decision = SCAN_DECISIONS[self.data.scans_proceed[self.actualScanNumber]]
-                self.scanStacker.revision_details.setText(f"{decision} · {len(self.data.scansInStack)} accepted")
+                details = [f"{decision} · {len(self.data.scansInStack)} accepted"]
+                reason = self.data.scan_rejection_reason(self.actualScanNumber)
+                if reason:
+                    details.append(reason)
+                proposal = self.data.scan_proposal(self.actualScanNumber)
+                if proposal is not None:
+                    original = "accepted" if proposal.accepted else "rejected"
+                    details.append(f"Original proposal: {original}")
+                    if proposal.reason and proposal.reason != reason:
+                        details.append(proposal.reason)
+                    if self.data.scan_was_overridden(self.actualScanNumber):
+                        details.append("Edited in review")
+                self.scanStacker.revision_details.setText("\n".join(details))
+                bounds = self.data.fitBoundsChannels if baseline is None else baseline.bounds
+                rfi = self.data.scan_rfi_edits(self.actualScanNumber)
+                self.scanStacker.revision_details.setToolTip(
+                    f"Preview continuum (one-based inclusive): {bounds}\n"
+                    f"Applied scan RFI (one-based inclusive): {rfi or 'None'}"
+                    + (f"\nModel · {proposal.model.checkpoint} ({proposal.model.device})"
+                       if proposal is not None and proposal.model is not None else "")
+                )
 
     @QtCore.pyqtSlot()
     def toggle_on_off(self):

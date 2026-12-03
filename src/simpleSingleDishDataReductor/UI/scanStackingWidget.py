@@ -165,6 +165,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.nextScan.setToolTip("Next scan (Right)")
         self.vboxLeftWidget.addWidget(self.scanTbar)
         self.revision_details = QtWidgets.QLabel()
+        self.revision_details.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.revision_details.setWordWrap(True)
         self.revision_details.hide()
         self.vboxLeftWidget.addWidget(self.revision_details)

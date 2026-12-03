@@ -13,6 +13,54 @@ class BaselineSettings:
     bounds: tuple[tuple[int, int], ...]
 
 
+ChannelRanges = tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class ModelIdentity:
+    stage: str
+    checkpoint: str
+    sha256: str
+    device: str
+    runtime: str
+
+
+class ScanFitError(ValueError):
+    """A proposed scan cannot produce a valid stack contribution."""
+
+
+@dataclass(frozen=True)
+class ScanProposal:
+    """Input decision for one merged scan. Ranges are one-based inclusive."""
+
+    accepted: bool
+    baseline: BaselineSettings | None = None
+    rfi: ChannelRanges = ()
+    reason: str = ""
+    labels: tuple[int, ...] | None = None
+    model: ModelIdentity | None = None
+
+
+@dataclass(frozen=True)
+class FinalProposal:
+    """Final RFI (zero-based inclusive), baseline (half-open), then calibration."""
+
+    baseline: BaselineSettings | None = None
+    rfi: ChannelRanges = ()
+    coefficient: float | None = None
+    calibration: CalibrationProvenance | None = None
+    labels: tuple[int, ...] | None = None
+    model: ModelIdentity | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class FinalFitTrace:
+    spectrum: np.ndarray
+    mask: np.ndarray
+    polynomial: np.ndarray
+
+
 @dataclass(frozen=True)
 class PolarizationReview:
     bbc: int
@@ -27,6 +75,15 @@ class PolarizationReview:
 
     final_unscaled: np.ndarray
     final_bounds: tuple[tuple[int, int], ...]
+    scan_rfi: dict[int, tuple[ChannelRanges, ...]]
+    rejection_reasons: dict[int, str]
+    proposal_bbc: int | None
+    scan_proposals: dict[int, ScanProposal]
+    scan_overrides: frozenset[int]
+    final_proposal: FinalProposal | None
+    final_edits: tuple[BaselineSettings | ChannelRanges, ...]
+    original_final_input: tuple[int, np.ndarray] | None
+    final_fit_trace: FinalFitTrace | None
 
 
 @dataclass(frozen=True)

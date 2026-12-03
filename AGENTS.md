@@ -91,3 +91,13 @@
 - For performance changes, measure the affected stage and record the input, mode, dependency versions and timing method. The audit found decompression, parsing and per-scan processing dominated its two sample runs. Interactive redraw costs need separate measurements.
 
 - Prefer the explicit session selection operations for new callers. Keep the compatibility methods usable for existing scripts. If a plot and its diagnostics need the same calculation, pass the result within the refresh. Cross-refresh reuse requires explicit invalidation when the input spectrum, BBC, fit order, fit bounds or stack membership changes.
+
+
+## Automated reduction integration
+
+The technical and scientific audit of the legacy automated
+reductor is located in `docs/automation_audit/`.
+
+Consult these documents when implementing automated reduction.
+SSDDR is the sole target application; the legacy application
+will be discontinued.

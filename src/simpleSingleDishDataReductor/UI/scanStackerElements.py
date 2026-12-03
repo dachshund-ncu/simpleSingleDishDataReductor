@@ -1,4 +1,5 @@
 from .moreEfficentFigureTemplate import templateFigurePG
+from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 import pyqtgraph as pg
 from PyQt6 import QtGui
 from PyQt6 import QtCore
@@ -27,6 +28,10 @@ class newScanStackingFigure(templateFigurePG):
         roles = {"continuum": "continuum", "emission": "emission", "rfi": "muted", "edge": "blue"}
         self.fullYScanPlots = {key: self.curve(self.pTop, [], role) for key, role in roles.items()}
         self.zoomedYScanPlots = {key: self.curve(self.pZoom, [], role) for key, role in roles.items()}
+        self.segmentation_points = [
+            self.point_curve(self.pZoom, [], role, size=4)
+            for _, role in SEGMENTATION_STYLES
+        ]
         self.fitChebyPlotShadow = self.curve(self.pZoom, [], "view", width=4)
         self.fitChebyPlot = self.curve(self.pZoom, [], "fit", width=2)
         # --
@@ -41,6 +46,10 @@ class newScanStackingFigure(templateFigurePG):
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.pTop.setCursor(cursor)
         self.pZoom.setCursor(cursor)
+
+    def set_segmentation(self, channels, spectrum, labels):
+        """Overlay proposed classifications while keeping fit-mask colors visible."""
+        set_segmentation_points(self.segmentation_points, channels, spectrum, labels)
 
     def __makeCrossHair(self):
         self.xTopCross = self.marker(self.pTop, 0.0, "cursor")

@@ -1,6 +1,20 @@
 """Light/dark color pairs for the reducer's PyQtGraph items."""
 
+import numpy as np
+
 from .appearance import COLORS
+
+SEGMENTATION_STYLES = (("Continuum", "continuum"), ("RFI", "muted"), ("Emission", "emission"), ("Edge", "blue"))
+
+
+def set_segmentation_points(points, axis, spectrum, labels):
+    categories = None if labels is None else np.asarray(labels)
+    for code, item in enumerate(points):
+        if categories is None:
+            item.setData([], [])
+        else:
+            selected = categories == code
+            item.setData(axis[selected], spectrum[selected])
 
 # The blue, coral and green pairs use RT4SV++ single-spectrum colors.
 PLOT_COLORS = {

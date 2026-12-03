@@ -1,0 +1,382 @@
+from pathlib import Path
+from types import SimpleNamespace
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from simpleSingleDishDataReductor.data.dataClass import dataContainter
+from simpleSingleDishDataReductor.data.numerics import channel_mask
+from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan
+from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
+from simpleSingleDishDataReductor.data.workspace import Lifecycle, Workspace
+
+
+SCAN_BASELINE = BaselineSettings(1, ((1, 4), (13, 16)))
+FINAL_BASELINE = BaselineSettings(1, ((0, 2), (6, 8)))
+
+
+@pytest.fixture
+def candidate(monkeypatch, tmp_path):
+    def read(_filename, _on_off):
+        x = np.arange(16.)
+        pairs = []
+        for pair in range(3):
+            values = np.array([3 + 0.5 * x + (pair + bbc + 1) * np.sin(x)
+                               for bbc in range(4)])
+            values[:, 5] += 20
+            pairs.append(SimpleNamespace(pols=values, backupPols=values.copy(), mjd=60000.))
+        first = SimpleNamespace(
+            sourcename="synthetic", isotime="2023-02-25T00:00:00", mjd=60000.,
+            NNch=16, rest=[6668.518] * 4, bw=[4.] * 4, vlsr=[0.] * 4,
+            bbcnr=[71, 23, 42, 84], tsys=[22000.] * 4, AZ=1., EL=2.,
+            rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
+        )
+        return SimpleNamespace(scans=[first] * 6, mergedScans=pairs, mjd=60000.)
+
+    monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", read)
+    return tmp_path / "synthetic.tar.bz2"
+
+
+def plans():
+    labels = [0] * 16
+    labels[5] = 1
+    scans = (
+        ScanProposal(True, SCAN_BASELINE, ((6, 6),), labels=labels),
+        ScanProposal(False, SCAN_BASELINE, reason="RFI in line"),
+        ScanProposal(True, BaselineSettings(2, ((1, 4), (13, 16)))),
+    )
+    return tuple(
+        PolarizationPlan(scans, FinalProposal(FINAL_BASELINE, ((4, 4),), coefficient))
+        for coefficient in (1., 2.)
+    )
+
+
+@pytest.mark.parametrize("on_off", [False, True])
+def test_programmatic_and_manual_paths_match(candidate, tmp_path, on_off):
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=on_off, bbcs=(3, 2))
+    decisions = plans()
+    program_path = workspace.reduce(entry, decisions, destination=tmp_path / "program.fits")
+    program = entry.session
+    manual = dataContainter(None, str(candidate), on_off, load_calibration=False, bbcs=(3, 2))
+    for pol, plan in zip(("LHC", "RHC"), decisions, strict=True):
+        manual.select_polarization(pol)
+        for scan_index, scan in enumerate(plan.scans):
+            if scan.accepted:
+                manual.remove_channels(manual.actualBBC, scan_index, scan.rfi)
+                manual.setFitOrder(scan.baseline.order)
+                manual.set_scan_fit_bounds(scan.baseline.bounds)
+                manual.addToStack(scan_index)
+            else:
+                manual.discardFromStack(scan_index)
+        manual.calculateSpectrumFromStack(pol)
+        manual.removeChansOnFinalSpectrum(plan.final.rfi)
+        manual.setFitOrder(plan.final.baseline.order)
+        manual.fitChebyToFinalSpec(manual.actualBBC, plan.final.baseline.bounds)
+        manual.calibrate(pol == "LHC", plan.final.coefficient)
+        manual.clearStack(pol)
+        review = program.polarization_reviews[pol]
+        reference = manual.polarization_reviews[pol]
+        assert review.decisions == reference.decisions == ("ADDED", "DISCARDED", "ADDED")
+        assert review.accepted == reference.accepted == (0, 2)
+        assert review.accepted_baselines == reference.accepted_baselines
+        assert review.scan_rfi == reference.scan_rfi == {0: (((6, 6),),)}
+        assert review.final_edits == reference.final_edits == (((4, 4),), FINAL_BASELINE)
+        assert review.rejection_reasons == {1: "RFI in line"}
+        assert review.final_proposal == plan.final
+        assert review.scan_proposals[0].labels[5] == 1
+        assert not review.scan_overrides
+        raw_mask = channel_mask(16, review.scan_rfi[0][0], offset=1)
+        np.testing.assert_array_equal(np.flatnonzero(raw_mask), [5])
+        fit_mask = channel_mask(16, review.accepted_baselines[0].bounds, offset=1)
+        np.testing.assert_array_equal(np.flatnonzero(fit_mask), [0, 1, 2, 3, 12, 13, 14, 15])
+        np.testing.assert_array_equal(review.edited_scans[0], reference.edited_scans[0])
+        np.testing.assert_array_equal(review.residuals, reference.residuals)
+        np.testing.assert_array_equal(review.mean, reference.mean)
+        np.testing.assert_array_equal(review.final_unscaled, reference.final_unscaled)
+        np.testing.assert_array_equal(getattr(program, f"final{pol}"), getattr(manual, f"final{pol}"))
+    decisions[0].scans[0].labels[5] = 3
+    assert program.polarization_reviews["LHC"].scan_proposals[0].labels[5] == 1
+    assert entry.status is Lifecycle.COMPLETED
+    assert workspace.product_owner(program_path) == entry.id
+    assert program.saved_calibration == manual.saved_calibration
+    manual_path = manual.saveReducedDataToFits(destination=tmp_path / "manual.fits", overwrite=False)
+    with fits.open(program_path) as actual, fits.open(manual_path) as expected:
+        assert actual[1].header == expected[1].header
+        for column in ("Pol 1", "Pol 2"):
+            np.testing.assert_array_equal(actual[1].data[column], expected[1].data[column])
+
+
+def test_failed_stages_and_publication_keep_prior_state(candidate, tmp_path):
+    session = dataContainter(None, str(candidate), True, load_calibration=False)
+    session.apply_scan_proposal(0, plans()[0].scans[0])
+    session.calculateSpectrumFromStack("LHC")
+    spectrum = session.finalFitRes.copy()
+    raw = session.obs.mergedScans[1].pols.copy()
+    with pytest.raises(ValueError, match="distinct finite"):
+        session.apply_scan_proposal(1, ScanProposal(True, BaselineSettings(2, ((1, 1),)), ((6, 6),)))
+    with pytest.raises(ValueError, match="Segmentation"):
+        session.apply_scan_proposal(1, ScanProposal(False, labels=(0,)))
+    assert session.scan_proposal(1) is None
+    np.testing.assert_array_equal(session.obs.mergedScans[1].pols, raw)
+    with pytest.raises(ValueError, match="finite and positive"):
+        session.apply_final_proposal(FinalProposal(FINAL_BASELINE, ((4, 4),), 0.))
+    assert session.scansInStack == [0] and session.final_edit_steps == ()
+    np.testing.assert_array_equal(session.finalFitRes, spectrum)
+
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 2))
+    output = tmp_path / "product.fits"
+    output.write_bytes(b"prior publication")
+    with pytest.raises(FileExistsError):
+        workspace.reduce(entry, plans(), destination=output)
+    assert output.read_bytes() == b"prior publication"
+    assert entry.status is Lifecycle.NOT_STARTED
+    assert workspace.product_owner(output) is None
+    original = workspace.reduce(entry, plans(), destination=tmp_path / "valid.fits")
+    original_session = entry.session
+    with pytest.raises(ValueError, match="uninitialized"):
+        workspace.reduce(entry, plans(), destination=original)
+    assert entry.session is original_session and entry.fits_path == original
+
+
+def test_headless_help_imports_without_qt():
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+sys.modules["PyQt6"] = None
+from simpleSingleDishDataReductor.headless import main
+main(["--help"])
+"""],
+        capture_output=True, text=True, cwd=Path(__file__).parents[2], check=True,
+    )
+    assert "--allow-grid-mismatch" in result.stdout
+
+
+def test_shared_bbc_starts_each_polarization_with_its_own_scan_samples(candidate, tmp_path):
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 3))
+    left = plans()[0]
+    right = PolarizationPlan((
+        ScanProposal(True, SCAN_BASELINE),
+        ScanProposal(False, reason="Excluded"),
+        ScanProposal(False, reason="Excluded"),
+    ), FinalProposal(coefficient=1.))
+    workspace.reduce(entry, (left, right), destination=tmp_path / "shared.fits")
+    reducer = entry.session
+    saved_left = reducer.polarization_reviews["LHC"]
+    saved_right = reducer.polarization_reviews["RHC"]
+    assert saved_left.scan_rfi == {0: (((6, 6),),)}
+    assert saved_right.edited_scans == saved_right.scan_rfi == {}
+    reducer.open_revision("RHC")
+    pair = reducer.obs.mergedScans[0]
+    np.testing.assert_array_equal(pair.pols[2], pair.backupPols[2])
+    _, _, clean = reducer.fitChebyForScan(3, SCAN_BASELINE.order, 0, SCAN_BASELINE.bounds)
+    np.testing.assert_array_equal(saved_right.residuals[0], clean)
+    reducer.open_revision("LHC")
+    np.testing.assert_array_equal(pair.pols[2], saved_left.edited_scans[0])
+    assert not reducer.revised_polarizations
+
+
+def test_programmatic_grid_policy_requires_explicit_opt_in(candidate, tmp_path):
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=False, bbcs=(3, 2))
+
+    def load(archive, on_off, calibrate, bbcs):
+        session = dataContainter(None, str(archive), on_off, load_calibration=calibrate, bbcs=bbcs)
+        session.freqTab[1] += 0.1
+        return session
+
+    destination = tmp_path / "mismatch.fits"
+    with pytest.raises(ValueError, match="Explicitly allow index-wise pairing"):
+        workspace.reduce(entry, plans(), destination=destination, loader=load)
+    assert entry.status is Lifecycle.NOT_STARTED
+    assert not destination.exists()
+    workspace.reduce(entry, plans(), destination=destination, loader=load, allow_grid_mismatch=True)
+    assert entry.completion_warnings == ("LHC and RHC spectral grids differ.",)
+    with fits.open(destination) as hdus:
+        assert hdus[1].header["GRIDMATCH"] is False
+
+
+def test_cancellation_after_serialization_keeps_fits_unpublished(candidate, tmp_path):
+    from simpleSingleDishDataReductor.data.batch import ReductionCancelled
+
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 2))
+    destination = tmp_path / "cancelled.fits"
+    staging = []
+    publishing = False
+
+    def progress(_percent, message):
+        nonlocal publishing
+        publishing = message == "Publishing FITS"
+
+    def checkpoint():
+        if publishing:
+            staged = list(tmp_path.glob("*/cancelled.fits"))
+            if staged:
+                with fits.open(staged[0]) as hdus:
+                    assert hdus[1].header["NAXIS2"] == 16
+                staging.extend(staged)
+                raise ReductionCancelled
+
+    with pytest.raises(ReductionCancelled):
+        workspace.reduce(entry, plans(), destination=destination, progress=progress, checkpoint=checkpoint)
+    assert entry.status is Lifecycle.NOT_STARTED
+    assert workspace.product_owner(destination) is None
+    assert not destination.exists()
+    assert len(staging) == 1 and not staging[0].exists()
+
+
+def test_historical_fits_destination_and_force_policy(candidate, tmp_path):
+    workspace = Workspace(tmp_path)
+    (entry, other), _ = workspace.add([candidate, tmp_path / "other.tar.bz2"], on_off=True, bbcs=(3, 2))
+    output = tmp_path / "history.fits"
+    workspace.reduce(entry, plans(), destination=output)
+    snapshot = workspace.automation_snapshot([other], (3, 2))
+    (other_candidate,) = snapshot.entries.values()
+    with pytest.raises(FileExistsError, match="active workspace session"):
+        snapshot.reduce(other_candidate, plans(), destination=output, force_overwrite=True)
+    workspace.reset(entry)
+    assert workspace.product_owner(output) == entry.id
+    output.unlink()
+    assert workspace.reduce(entry, plans(), destination=output) == output
+    workspace.reset(entry)
+    with pytest.raises(FileExistsError, match="already exists"):
+        workspace.reduce(entry, plans(), destination=output)
+
+    inode = output.stat().st_ino
+    assert workspace.reduce(entry, plans(), destination=output, force_overwrite=True) == output
+    assert output.stat().st_ino != inode
+    candidate.write_bytes(b"raw input")
+    alias = tmp_path / "raw-link.fits"
+    alias.symlink_to(candidate)
+    with pytest.raises(FileExistsError, match="input archive"):
+        workspace.reduce(other, plans(), destination=alias, force_overwrite=True)
+    assert candidate.read_bytes() == b"raw input"
+
+
+def test_force_overwrite_cancel_after_serialization_preserves_prior_file(candidate, tmp_path):
+    from simpleSingleDishDataReductor.data.batch import ReductionCancelled
+
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 2))
+    output = tmp_path / "existing.fits"
+    fits.PrimaryHDU(np.array([42.])).writeto(output)
+    prior = output.read_bytes()
+
+    def cancel():
+        if list(tmp_path.glob("*/existing.fits")):
+            raise ReductionCancelled
+
+    with pytest.raises(ReductionCancelled):
+        workspace.reduce(entry, plans(), destination=output, force_overwrite=True, checkpoint=cancel)
+    assert output.read_bytes() == prior
+    assert entry.status is Lifecycle.NOT_STARTED
+    assert not list(tmp_path.glob(".ssddr-*.lock"))
+
+
+def test_foreign_update_during_forced_reduction_is_preserved(candidate, tmp_path):
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 2))
+    output = tmp_path / "conflict.fits"
+    output.write_bytes(b"previous output")
+
+    def progress(_percent, message):
+        if message == "Publishing FITS":
+            output.write_bytes(b"updated by another writer")
+
+    with pytest.raises(FileExistsError, match="changed during reduction"):
+        workspace.reduce(entry, plans(), destination=output, force_overwrite=True, progress=progress)
+    assert output.read_bytes() == b"updated by another writer"
+    assert entry.session is None
+
+
+def test_concurrent_forced_destination_is_reserved(candidate, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first = Workspace(tmp_path)
+    second = Workspace(tmp_path)
+    (a,), _ = first.add([candidate], on_off=True, bbcs=(3, 2))
+    (b,), _ = second.add([candidate], on_off=True, bbcs=(3, 2))
+    output = tmp_path / "same.fits"
+    locked, release = Event(), Event()
+
+    def load(archive, on_off, calibrate, bbcs):
+        locked.set()
+        assert release.wait(5)
+        return dataContainter(None, str(archive), on_off, load_calibration=calibrate, bbcs=bbcs)
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(first.reduce, a, plans(), destination=output, force_overwrite=True, loader=load)
+        try:
+            assert locked.wait(5)
+            with pytest.raises(FileExistsError, match="reserved by another reduction"):
+                second.reduce(b, plans(), destination=output, force_overwrite=True)
+        finally:
+            release.set()
+        assert job.result(5) == output
+    assert b.session is None and not list(tmp_path.glob(".ssddr-*.lock"))
+
+
+def test_final_fit_insufficient_distinct_samples_is_skipped(candidate, tmp_path):
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([candidate], on_off=False, bbcs=(3, 2))
+
+    def load(archive, on_off, calibrate, bbcs):
+        session = dataContainter(None, str(archive), on_off, load_calibration=calibrate, bbcs=bbcs)
+        session.velTab[:] = 1.
+        return session
+
+    def labels(batch):
+        return np.broadcast_to([1., 0., 0., 0.], (*batch.shape, 4))
+
+    model = SimpleNamespace(predict=labels, identity=None)
+    provider = DecisionProvider(DecisionConfig(scan_order=1, final_order=2), scan_model=model, final_model=model)
+    workspace.reduce(entry, provider=provider, loader=load, destination=tmp_path / "skip.fits")
+    for record in entry.session.polarization_reviews.values():
+        assert record.final_proposal.labels == (0,) * 8
+        assert "Final edits skipped" in record.final_proposal.reason
+        assert "distinct finite samples" in record.final_proposal.reason
+        assert record.final_fit_trace is None
+        np.testing.assert_array_equal(record.final_unscaled, record.mean)
+
+
+def test_force_overwrite_does_not_replace_an_earlier_queued_output(candidate, tmp_path, monkeypatch):
+    from threading import Event
+
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+
+    model = SimpleNamespace(
+        predict=lambda spectra: np.broadcast_to([1., 0., 0., 0.], (*spectra.shape, 4)), identity=None,
+    )
+    monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
+        *args, scan_model=model, **kwargs,
+    ))
+    workspace = Workspace(tmp_path)
+    (first, second), _ = workspace.add(
+        [candidate, candidate.parent / "other" / candidate.name], on_off=True, bbcs=(3, 2),
+    )
+    events = []
+    first_product = []
+
+    def report(event):
+        if event.outcome == "completed":
+            first_product.append(event.entry.fits_path.read_bytes())
+            workspace.remove(event.entry)  # The CLI releases successful sessions.
+        if event.outcome:
+            events.append(event)
+
+    result = batch.run_batch(workspace, batch.AutomationOptions(force_overwrite=True),
+                             cancelled=Event(), report=report)
+    assert (result.completed, result.failed) == (1, 1)
+    assert events[0].entry is first and events[1].entry is second
+    assert "completed batch output" in events[1].message
+    assert first.fits_path.read_bytes() == first_product[0]

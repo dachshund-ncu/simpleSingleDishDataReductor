@@ -2,14 +2,42 @@
 
 import json
 import os
+from contextlib import contextmanager
+from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 from astropy.io import fits
+
+
+# Rest-frequency settings used by the locked reader and RT4 sample headers.
+TRANSITION_LABELS = {
+    6030.747: "exOH 6031",
+    6035.092: "exOH 6035",
+    6668.518: "CH3OH 6668",
+    22235.080: "H2O 22235",
+}
 
 
 def observation_stem(obs) -> str:
     return f"{obs.scans[0].sourcename}_{str(round(obs.mjd, 3)).replace('.', '')}"
+
+
+@contextmanager
+def reserve_fits_destination(destination: Path):
+    """Reserve a destination across independent workspaces and processes."""
+    digest = sha256(os.fsencode(os.path.normcase(destination.name))).hexdigest()
+    reservation = destination.parent.resolve() / f".ssddr-{digest}.lock"
+    try:
+        reservation.mkdir()
+    except FileExistsError as exc:
+        raise FileExistsError(f"FITS destination is reserved by another reduction: {destination}") from exc
+    try:
+        yield
+    finally:
+        reservation.rmdir()
 
 
 def publish(filename: str | Path, write, *, overwrite=True) -> str:
@@ -34,24 +62,36 @@ def write_json(filename: str | Path, payload: list | dict, *, overwrite=True) ->
 
 
 def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches,
-               provenance=None, *, destination=None, overwrite=True) -> str:
+               provenance=None, *, destination=None, overwrite=True, before_publish=None) -> str:
     unit = 'K' if coefficients['LHC'] is None else 'Jy'
-    columns = [
-        fits.Column(name=f'Pol {index}', format='E', unit=unit, array=spectrum[::-1])
-        for index, spectrum in enumerate(spectra, start=1)
-    ]
+    columns = []
+    for index, spectrum in enumerate(spectra, start=1):
+        with np.errstate(over='ignore'):
+            samples = spectrum[::-1].astype(np.float32)
+        if not np.isfinite(samples).all():
+            raise ValueError(f"Polarization {index} exceeds the finite FITS column range.")
+        columns.append(fits.Column(name=f'Pol {index}', format='E', unit=unit, array=samples))
     table = fits.BinTableHDU.from_columns(columns)
     add_spectral_header(table.header, obs, bbcs, frequency_grids, velocity_grids, coefficients, matches, provenance)
     with fits.HDUList([primary_hdu(), table]) as hdus:
+        def write(path):
+            hdus.writeto(path)
+            if before_publish is not None:
+                before_publish()
+
         return publish(destination if destination is not None else observation_stem(obs) + '.fits',
-                       hdus.writeto, overwrite=overwrite)
+                       write, overwrite=overwrite)
 
 
 def primary_hdu():
     hdr = fits.Header()
     hdr['ORIGIN']   = ('TCfA    '             , "Torun Centre for Astronomy" )
-    hdr['SOFTWARE'] = ('MYLOVE  '             , "16k channel Autocorrelator Spectrometer")
-    hdr['VERSION']  = ('1.0  '             , "Software release version.")
+    hdr['SOFTWARE'] = ('simpleSingleDishDataReductor', 'Reduction software')
+    try:
+        release = version("simpleSingleDishDataReductor")
+    except PackageNotFoundError:
+        release = None
+    hdr['VERSION'] = (release, 'Reduction software release')
     hdr['AUTHOR']   = ('Michal Durjasz (TCfA)', "Software author.")
     hdr['CONTACT']  = ('md@astro.umk.pl'    , "Contact to software author.")
     primaryHDU = fits.PrimaryHDU(header=hdr)
@@ -63,7 +103,7 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
     hdr['INSTRUME'] = ('MYLOVE')
     hdr['TELESCOP'] = ('RT4     ')
     hdr['ORIGIN'] = ('TRAO    ')
-    hdr['OBSERVER'] = ('Michal Durjasz')
+    hdr['OBSERVER'] = (None, 'Observer unavailable in reader metadata')
     hdr['OBJECT'] = (fscan.sourcename, 'Name of the observed object')
     hdr['EQUINOX'] = (2000.0, 'Equinox of celestial coordinate system')
     strRA, strDEC = format_coordinates(fscan)
@@ -78,6 +118,7 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
     if not matches:
         hdr.add_history('Shared spectral coordinates use the LHC reference grid.')
         hdr.add_history('No spectral alignment or resampling was performed.')
+        hdr.add_history('Stokes I and V use index-wise pairing on these grids.')
     hdr['FREQ'] = (rest * 1e6, 'Rest frequency in Hz')
     hdr['FRQ_BEG'] = (frequencies[0], 'Frequency of first FITS row [MHz]')
     hdr['FRQ_MID'] = ((frequencies[0] + frequencies[-1]) / 2, 'Center frequency [MHz]')
@@ -86,31 +127,27 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
     hdr['VEL_BEG'] = (velocities[0], 'Radio LSR velocity of first FITS row [km/s]')
     hdr['VEL_END'] = (velocities[-1], 'Radio LSR velocity of last FITS row [km/s]')
     hdr['VSYS'] = (float(fscan.vlsr[bbc_index]), 'System velocity in km/s.')
-    hdr['DOPP_VSU'] = (0.0, 'Suns velocity')
-    hdr['DOPP_VOB'] = (0.0, 'Observers velocity.')
-    hdr['DOPP_VTO'] = (0.0, 'Finall Doppler velocity for source')
+    # The legacy Doppler components have no verified mapping to the reader.
+    for key in ('DOPP_VSU', 'DOPP_VOB', 'DOPP_VTO'):
+        hdr[key] = (None, 'Legacy field, Doppler component unavailable')
     hdr['RESTFRQ'] = rest * 1e6
-    # --------------- UWAGI MOLEKUŁY ---------
-    if rest < 6034.0:
-        hdr['MOLECULE'] = 'exOH 6031'
-    elif rest > 6034.0 and rest < 6100.0:
-        hdr['MOLECULE'] = 'exOH 6035'
-    elif rest > 6100.0 and rest < 7000.0:
-        hdr['MOLECULE'] = 'CH3OH 6668'
-    elif rest > 7000.0 and rest < 13000.0:
-        hdr['MOLECULE'] = 'CH3OH 12178'
-    else:
-        hdr['MOLECULE'] = 'H20 22235'
-    # -------------------------------------------------
+    hdr['MOLECULE'] = (TRANSITION_LABELS.get(rest), 'Nominal transition for LHC rest setting')
     hdr['TIME'] = fscan.isotime,
     hdr['AZ'] = round(fscan.AZ,4)
     hdr['Z'] = round(90.0 - fscan.EL,4)
     hdr['SCAN_TYP'] = 'FINAL   '
+    hardware_ids = getattr(fscan, 'bbcnr', ())
     for column, (pol, bbc) in enumerate(zip(('LHC', 'RHC'), bbcs), start=1):
         index = bbc - 1
         frequency = frequency_grids[index]
         velocity = velocity_grids[index]
-        hdr[f'BBC{column}'] = (bbc, f'{pol} converter number (one-based)')
+        hdr[f'BBC{column}'] = (bbc, f'{pol} BBC slot (one-based)')
+        hardware_id = int(hardware_ids[index]) if index < len(hardware_ids) else None
+        hdr[f'BBCID{column}'] = (hardware_id, f'{pol} hardware BBC ID from first raw scan')
+        temperature = float(fscan.tsys[index]) / 1000.0
+        hdr[f'TSYS{column}'] = (
+            temperature if np.isfinite(temperature) else None, f'{pol} reader Tsys, first raw scan [K]'
+        )
         hdr[f'FREQ{column}'] = (float(fscan.rest[index]) * 1e6, f'{pol} rest frequency [Hz]')
         hdr[f'FRQ_MIN{column}'] = (float(frequency.min()), f'{pol} minimum frequency [MHz]')
         hdr[f'FRQ_MAX{column}'] = (float(frequency.max()), f'{pol} maximum frequency [MHz]')
@@ -129,9 +166,6 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
             hdr[f'CALOBS{column}'] = (source.observation_mjd, 'Observation epoch used [MJD]')
             hdr[f'CALMJD{column}A'] = (source.epochs[0], 'Lower calibration epoch [MJD]')
             hdr[f'CALMJD{column}B'] = (source.epochs[1], 'Upper calibration epoch [MJD]')
-
-    hdr['TSYS1'] = (float(fscan.tsys[bbcs[0]-1]) / 1000.0, 'Measured Tsys pol 1')
-    hdr['TSYS2'] = (float(fscan.tsys[bbcs[1]-1]) / 1000.0, 'Measured Tsys pol 2')
 
 
 def format_coordinates(fscan):
