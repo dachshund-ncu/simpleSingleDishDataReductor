@@ -95,9 +95,14 @@
 
 ## Automated reduction integration
 
-The technical and scientific audit of the legacy automated
-reductor is located in `docs/automation_audit/`.
-
-Consult these documents when implementing automated reduction.
-SSDDR is the sole target application; the legacy application
-will be discontinued.
+- `ml/factory/` contains the shipped ONNX models, versioned manifest and attribution.
+  `ml/bundles.py` validates and publishes both models together under the platformdirs
+  user data directory. Keep the previous selection available for rollback and resolve
+  a snapshot once per automatic batch. Accept local artifacts through `BundleManager.install()`.
+- Use the standard CPU ONNX Runtime with the versioned NumPy preprocessing in
+  `ml/segmentation.py`. Treat manifest labels as model indices and translate
+  them to SSDDR class IDs before writing proposals. Keep model and bundle identity
+  with in-memory reviews. Keep inference initialization outside the manual reduction path.
+- Use the export contract and its reference inference for backend verification.
+  Keep scientific numerical regression tests driven by explicit decisions.
+  The reports in `docs/automation_audit/` document the historical implementation.

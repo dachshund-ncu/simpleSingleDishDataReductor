@@ -1,1 +1,1 @@
-"""Optional experimental spectral segmentation models."""
+"""CPU spectral segmentation and model bundle deployment."""

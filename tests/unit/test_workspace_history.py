@@ -25,10 +25,13 @@ def test_restore_observations_and_products(tmp_path):
     deleted.fits_path.unlink()
     interrupted.session.revised_polarizations.add("LHC")
     interrupted.fits_destination = output / "pending.fits"
-    options = AutomationOptions(bbcs=(2, 1), device="cuda:1", batch_size=12, force_overwrite=True)
+    options = AutomationOptions(bbcs=(2, 1), batch_size=12, force_overwrite=True)
     history = WorkspaceHistory(tmp_path / "workspaces.json")
     record = history.save(WorkspaceRecord.new(), workspace_settings(workspace, True, options))
-    restored, mode, restored_options = history.load()[0].restore(tmp_path)
+    # An obsolete device value in schema 1 must not discard the other settings.
+    old_record = history.load()[0]
+    old_record.settings["automation"]["device"] = "cuda:1"
+    restored, mode, restored_options = old_record.restore(tmp_path)
     assert record.id == history.load()[0].id
     assert (restored.output_directory, restored.default_calibrate, mode, restored_options) == (
         output, False, True, options,

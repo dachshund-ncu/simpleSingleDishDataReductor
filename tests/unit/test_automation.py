@@ -1,14 +1,10 @@
 from types import SimpleNamespace
-import sys
 
 import numpy as np
 import pytest
 
 from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider, translate_probabilities
 from simpleSingleDishDataReductor.data.programmatic import NoAcceptedScans, prepare_reduction
-from simpleSingleDishDataReductor.data.review import ModelIdentity
-from simpleSingleDishDataReductor.ml import segmentation
-from simpleSingleDishDataReductor.ml.segmentation import SegmentationModel
 
 
 def test_label_mapping_and_exact_scan_mask_boundaries():
@@ -37,7 +33,7 @@ def test_label_mapping_and_exact_scan_mask_boundaries():
 def test_invalid_probabilities_are_explicit(failure):
     probabilities = np.full((2, 8, 4), 0.25)
     if failure == "shape":
-        probabilities = probabilities[:, :, :3]
+        probabilities = probabilities[:, :, :2]
     elif failure == "nan":
         probabilities[0, 0, 0] = np.nan
     elif failure == "negative":
@@ -94,44 +90,6 @@ def test_empty_cohort_exposes_all_rejection_reasons():
         prepare_reduction(EmptySession(), provider=DecisionProvider(DecisionConfig(max_tsys_k=70)))
     assert failure.value.polarization == "LHC"
     assert not failure.value.decisions[0].accepted
-
-
-def test_missing_torch_has_actionable_error(monkeypatch):
-    monkeypatch.setitem(sys.modules, "torch", None)
-    with pytest.raises(RuntimeError, match="installed PyTorch"):
-        SegmentationModel("scan")
-
-
-@pytest.mark.parametrize("stage,channels", [("scan", 4096), ("final", 2048)])
-def test_checkpoints_cpu_batches(stage, channels):
-    pytest.importorskip("torch", reason="optional ML runtime")
-    spectra = np.vstack((np.zeros(channels), np.random.default_rng(42).normal(size=(2, channels))))
-    model = SegmentationModel(stage, device="cpu", batch_size=2)
-    assert isinstance(model.identity, ModelIdentity)
-    probabilities = model.predict(spectra)
-    labels = translate_probabilities(probabilities, spectra.shape)
-    np.testing.assert_array_equal(labels[0], np.zeros(channels))
-    model.batch_size = 1
-    sequential = model.predict(spectra)
-    np.testing.assert_allclose(sequential, probabilities, rtol=2e-5, atol=1e-6)
-    np.testing.assert_array_equal(translate_probabilities(sequential, spectra.shape), labels)
-    with pytest.raises(ValueError, match="finite"):
-        model.predict([[1e300, 0.]])
-    with pytest.raises(ValueError, match="matrix"):
-        model.predict(np.zeros(4))
-
-
-@pytest.mark.parametrize("present", [False, True])
-def test_checkpoint_missing_or_modified(tmp_path, monkeypatch, present):
-    pytest.importorskip("torch", reason="optional ML runtime")
-    monkeypatch.setattr(segmentation, "files", lambda _: tmp_path)
-    if present:
-        (tmp_path / segmentation.CHECKPOINTS["scan"][0]).write_bytes(b"modified")
-        with pytest.raises(ValueError, match="Checksum mismatch"):
-            SegmentationModel("scan")
-    else:
-        with pytest.raises(RuntimeError, match="Could not read the scan checkpoint"):
-            SegmentationModel("scan")
 
 
 def test_final_polynomial_preserves_narrow_emission_and_excludes_prediction_holes():

@@ -883,6 +883,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addAction(self.changeOrderAction)
         self.edge_fraction_action = self.advanced_menu.addAction("Baseline edge exclusion…")
         self.edge_fraction_action.triggered.connect(self.__set_edge_exclusion)
+        self.advanced_menu.addAction("Model bundles…", self._show_model_bundles)
         # Submenus for BBC
         self.changeBbcLhc = self.advanced_menu.addMenu("BBC for LHC")
         self.changeBbcRhc = self.advanced_menu.addMenu("BBC for RHC")
@@ -908,6 +909,15 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addAction(self.download_caltabs_a)
         self.advanced_menu.addSeparator()
         self.advanced_menu.addAction(self.save_scans_to_json_a)
+
+    def _show_model_bundles(self):
+        if self._loading:
+            return
+        from .model_bundles_dialog import ModelBundlesDialog
+
+        dialog = ModelBundlesDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
 
     def __declare_file_menu(self) -> None:
@@ -1443,7 +1453,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             factor = "K" if proposal.coefficient is None else f"{proposal.coefficient:g} Jy/K"
             lines.append(f"Original calibration · {factor}")
             if proposal.model is not None:
-                lines.append(f"Model · {proposal.model.checkpoint} ({proposal.model.device})")
+                lines.append(f"Model · {proposal.model.describe()}")
         self.polEnd.context_label.setToolTip("\n".join(lines))
         self.polEnd.setFluxLabel(coefficient)
         source = self.data.applied_provenance[pol]
@@ -2162,7 +2172,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                     f"Preview continuum (one-based inclusive): {bounds}\n"
                     f"Edge exclusion: {fraction:.3%} per side (minimum one channel)\n"
                     f"Applied scan RFI (one-based inclusive): {rfi or 'None'}"
-                    + (f"\nModel · {proposal.model.checkpoint} ({proposal.model.device})"
+                    + (f"\nModel · {proposal.model.describe()}"
                        if proposal is not None and proposal.model is not None else "")
                 )
 

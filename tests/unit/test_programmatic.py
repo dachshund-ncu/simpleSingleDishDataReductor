@@ -389,7 +389,7 @@ def test_force_overwrite_does_not_replace_an_earlier_queued_output(candidate, tm
         predict=lambda spectra: np.broadcast_to([1., 0., 0., 0.], (*spectra.shape, 4)), identity=None,
     )
     monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
-        *args, scan_model=model, **kwargs,
+        *args, scan_model=model, final_model=model, **kwargs,
     ))
     workspace = Workspace(tmp_path)
     (first, second), _ = workspace.add(

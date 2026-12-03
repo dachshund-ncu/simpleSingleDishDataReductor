@@ -2024,3 +2024,44 @@ def test_recent_workspace_history_removal_can_start_empty(workspace_gui, tmp_pat
     empty = workspace_gui.open([], history=history)
     assert not empty.workspace.entries and history.load() == []
     assert product.is_file() and all(Path(archive).is_file() for archive in workspace_gui.archives)
+
+
+def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
+    import json
+    from importlib.resources import files
+
+    from PyQt6.QtWidgets import QFileDialog
+
+    from simpleSingleDishDataReductor.UI.model_bundles_dialog import ModelBundlesDialog
+    from simpleSingleDishDataReductor.ml import bundles
+
+    open_window = workspace_gui.open
+    window = open_window(paths=[])
+    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "data")
+    source = tmp_path / "bundle"
+    source.mkdir()
+    for entry in files("simpleSingleDishDataReductor.ml").joinpath("factory").iterdir():
+        (source / entry.name).write_bytes(entry.read_bytes())
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["model_version"] = "2.0"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(source))
+    visited = []
+
+    def interact(dialog):
+        assert "Factory model bundle" in dialog.summary.text()
+        assert not dialog.rollback.isEnabled()
+        dialog._install_directory()
+        assert "User-installed model bundle" in dialog.summary.text()
+        assert "Version 2.0" in dialog.summary.text()
+        dialog.restore.click()
+        assert "Factory model bundle" in dialog.summary.text()
+        dialog.rollback.click()
+        assert "Version 2.0" in dialog.summary.text()
+        visited.append(True)
+
+    monkeypatch.setattr(ModelBundlesDialog, "exec", interact)
+    action = next(item for item in window.advanced_menu.actions() if item.text() == "Model bundles…")
+    action.trigger()
+    assert visited

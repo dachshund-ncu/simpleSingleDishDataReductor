@@ -87,6 +87,11 @@ Alternatively, install the package using pip:
 python -m pip install .
 ```
 
+Both installations include CPU ONNX Runtime and the factory models. Automatic
+reduction uses packaged models offline. Raw archive processing still uses the
+reader's existing astronomy reference data, so offline reductions need those
+files available in the local cache.
+
 The installed application can be launched with:
 
 ```bash
@@ -200,6 +205,45 @@ Use **Return to scan edit** from a polarization summary to revise scan decisions
 Use **Finish LHC** or **Finish RHC** to reopen the corresponding polarization summary.
 
 During RHC reduction, **Return to LHC** allows the operator to revise the preceding polarization. The application requests confirmation before discarding existing RHC work. The previous completed LHC result remains available until the revised spectrum is confirmed.
+
+## Automatic reduction and model bundles
+
+Select observations in the workspace and choose **Automatic reduction**. The
+headless interface runs the same workflow.
+
+```sh
+python -m simpleSingleDishDataReductor.headless auto observation.tar.bz2 --output-dir ./reduced
+```
+
+Frequency-switch reductions use the scan and final models. On-off reductions
+use scan segmentation and the existing averaged spectrum. Automation is
+experimental. Review the labels, effective fit masks and model provenance in
+the retained scan and final-spectrum views before scientific use.
+
+Open **Advanced → Model bundles…** to see the active version, install a local
+folder or ZIP, roll back to the previous model bundle, or restore factory
+models. The headless commands manage the same installation.
+
+```sh
+python -m simpleSingleDishDataReductor.headless models status
+python -m simpleSingleDishDataReductor.headless models install /path/to/bundle.zip
+python -m simpleSingleDishDataReductor.headless models rollback
+python -m simpleSingleDishDataReductor.headless models restore-factory
+```
+
+Place `manifest.json`, `scan_annotator.onnx` and `final_scan_annotator.onnx` at
+the top level of the directory or ZIP. The models must be self-contained. Model
+version is independent of the application release. New manifests declare
+`schema_version: 1`, `inference_compatibility_version: 1` and
+`preprocessing.version: 1` for each model, as shown in the factory manifest.
+The original training export is accepted when it matches the version 1 contract.
+SSDDR validates the files and runs both models before committing a replacement.
+Preprocessing runs inside SSDDR. Any Python files supplied in the bundle are ignored.
+
+SSDDR stores the active override and one previous selection in
+`models/bundles-v1.zip` under the platformdirs `ssddr` user data directory.
+Each batch keeps the models it started with. Completed reviews keep the
+recorded model versions and checksums for their lifetime in memory.
 
 ## Flux calibration
 

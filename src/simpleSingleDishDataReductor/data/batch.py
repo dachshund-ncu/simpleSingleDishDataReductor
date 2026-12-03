@@ -11,7 +11,6 @@ from .workspace import ObservationEntry
 @dataclass(frozen=True)
 class AutomationOptions:
     bbcs: tuple[int, int] = (3, 2)
-    device: str = "cpu"
     batch_size: int = 32
     policy: DecisionConfig = DecisionConfig()
     allow_grid_mismatch: bool = False
@@ -21,10 +20,6 @@ class AutomationOptions:
     def __post_init__(self):
         if self.batch_size < 1:
             raise ValueError("Inference batch size must be positive.")
-        if self.device not in ("cpu", "cuda") and not (
-            self.device.startswith("cuda:") and self.device[5:].isascii() and self.device[5:].isdigit()
-        ):
-            raise ValueError("Device must be cpu, cuda or cuda:N.")
 
 
 class ReductionCancelled(Exception):
@@ -76,8 +71,16 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         session.set_edge_fraction(options.policy.edge_fraction)
         return session
 
-    provider = DecisionProvider(options.policy, device=options.device,
-                                batch_size=options.batch_size, checkpoint=checkpoint)
+    provider = DecisionProvider(options.policy, batch_size=options.batch_size, checkpoint=checkpoint)
+    bundle = model_error = None
+    if entries:
+        try:
+            checkpoint()
+            bundle = provider.prepare_models()
+        except ReductionCancelled:
+            return BatchResult(completed, failed, True)
+        except Exception as exc:
+            model_error = str(exc) or type(exc).__name__
     for number, entry in enumerate(entries, start=1):
         if cancelled.is_set():
             return BatchResult(completed, failed, True)
@@ -92,7 +95,12 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             replace(options.policy, use_calibration_tables=entry.calibrate, use_nearest_calibration=False)
             if options.inherit_calibration else options.policy
         )
-        progress(0, "Starting reduction")
+        if model_error is not None:
+            failed += 1
+            progress(100, model_error, "failed")
+            continue
+        message = f"Starting reduction · model bundle {bundle.identity.version}" if bundle else "Starting reduction"
+        progress(0, message)
         try:
             destination = workspace.output_directory / output_name(entry.archive)
             canonical = destination.resolve()

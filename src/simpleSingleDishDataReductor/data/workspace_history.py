@@ -75,12 +75,11 @@ def _automation(value):
                 return None
             if default is None and setting is not None and type(setting) not in (int, float):
                 return None
-        device = value["device"]
         batch_size = value["batch_size"]
-        if not isinstance(device, str) or type(batch_size) is not int:
+        if type(batch_size) is not int:
             return None
         return AutomationOptions(
-            _bbcs(value["bbcs"], (3, 2)), device, batch_size, DecisionConfig(**policy),
+            _bbcs(value["bbcs"], (3, 2)), batch_size, DecisionConfig(**policy),
             _bool(value.get("allow_grid_mismatch"), False),
             _bool(value.get("inherit_calibration"), False),
             _bool(value.get("force_overwrite"), False),

@@ -224,6 +224,9 @@ class Workspace:
 
         tables = provider is not None and provider.use_calibration_tables
         checkpoint()
+        prepare_models = getattr(provider, "prepare_models", None)
+        if prepare_models is not None:
+            prepare_models()
         progress(0, "Loading archive")
         session = (loader or load_session)(entry.archive, entry.on_off, tables, entry.bbcs)
         if any(other.session is session for other in self.entries.values()):

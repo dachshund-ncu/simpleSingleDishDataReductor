@@ -51,12 +51,6 @@ class AutomationDialog(QtWidgets.QDialog):
                 2 + int(defaults.use_nearest_calibration) if defaults.use_calibration_tables else 1
             )
         form.addRow("Calibration", self.calibration)
-        self.device = QtWidgets.QComboBox()
-        self.device.addItems(["cpu", "cuda"])
-        self.device.setEditable(True)
-        self.device.setCurrentText(options.device)
-        self.device.setToolTip("Use cpu, cuda, or cuda:N to select a CUDA device by index.")
-        form.addRow("Inference device", self.device)
         self.batch = integer("Spectra per batch", 1, 4096, options.batch_size)
         self.tsys = decimal("Maximum pair Tsys (K)", 1e6, defaults.max_tsys_k or 0)
         self.tsys.setSpecialValueText("No limit")
@@ -91,7 +85,6 @@ class AutomationDialog(QtWidgets.QDialog):
 
     def accept(self):
         calibration = self.calibration.currentIndex()
-        device = self.device.currentText().strip()
         try:
             policy = DecisionConfig(
                 max_tsys_k=self.tsys.value() or None, min_span_k=self.min_span.value(),
@@ -102,7 +95,7 @@ class AutomationDialog(QtWidgets.QDialog):
                 use_nearest_calibration=calibration == 3, edge_fraction=round(self.edge_percent.value() / 100, 5),
             )
             self.options = AutomationOptions(
-                (self.lhc.value(), self.rhc.value()), device, self.batch.value(), policy,
+                (self.lhc.value(), self.rhc.value()), self.batch.value(), policy,
                 self.allow_mismatch.isChecked(), inherit_calibration=calibration == 0,
                 force_overwrite=self.force_overwrite.isChecked(),
             )

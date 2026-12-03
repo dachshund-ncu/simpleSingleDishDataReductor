@@ -38,6 +38,7 @@ def local_observation_environment(tmp_path, monkeypatch):
             pytest.skip("Offline observation requires these cached Astropy URLs: " + ", ".join(missing))
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
         yield tmp_path
 
 
@@ -999,12 +1000,11 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
 
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
 def test_model_driven_reference_reduction(archive, onoff, pairs, channels, local_observation_environment):
-    pytest.importorskip("torch", reason="optional ML runtime")
     from simpleSingleDishDataReductor.data.automation import DecisionProvider
     from simpleSingleDishDataReductor.data.workspace import Lifecycle, Workspace
 
     directory = local_observation_environment
-    provider = DecisionProvider(device="cpu", batch_size=4)
+    provider = DecisionProvider(batch_size=4)
     first = None
     for run in range(2):
         workspace = Workspace(directory)
@@ -1022,11 +1022,15 @@ def test_model_driven_reference_reduction(archive, onoff, pairs, channels, local
             assert all(scan.reason for scan in review.scan_proposals.values() if not scan.accepted)
             assert all(len(scan.labels) == (channels if onoff else channels * 2)
                        for scan in review.scan_proposals.values() if scan.labels is not None)
-            assert review.scan_proposals[review.accepted[0]].model.device == "cpu"
+            scan_identity = review.scan_proposals[review.accepted[0]].model
+            assert scan_identity.device == "cpu"
+            assert scan_identity.bundle_version == "0.1.0"
+            assert len(scan_identity.sha256) == 64
             if onoff:
                 assert review.final_proposal.model is None and not review.final_edits
             else:
                 assert review.final_proposal.model.stage == "final"
+                assert review.final_proposal.model.bundle_sha256 == scan_identity.bundle_sha256
                 assert len(review.final_proposal.labels) == channels
             if first is not None:
                 saved = first.polarization_reviews[pol]
@@ -1040,7 +1044,6 @@ def test_model_driven_reference_reduction(archive, onoff, pairs, channels, local
 def test_automatic_gui_and_cli_exact_equivalence(
     archive, onoff, pairs, channels, local_observation_environment, monkeypatch, caplog,
 ):
-    pytest.importorskip("torch", reason="optional ML runtime")
     from time import monotonic
 
     from PyQt6 import sip
@@ -1104,7 +1107,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
     cli_dir = directory / "cli"
     failed_input = directory / "missing.tar.bz2"
     args = ["auto", str(failed_input), str(archive_path), "--output-dir", str(cli_dir),
-            "--bbcs", "3", "2", "--device", "cpu", "--batch-size", "4", "--calibration", "none",
+            "--bbcs", "3", "2", "--batch-size", "4", "--calibration", "none",
             "--edge-fraction", ".025"]
     if onoff:
         args.append("--onoff")
@@ -1129,38 +1132,49 @@ def test_automatic_gui_and_cli_exact_equivalence(
         assert cli_product.read_bytes() == published
 
 
-def test_cepa_checkpoint_shoulder_predictions_are_distinct_from_the_fit_mask(local_observation_environment):
-    pytest.importorskip("torch", reason="optional ML runtime")
-    from simpleSingleDishDataReductor.data.automation import DecisionProvider
-    from simpleSingleDishDataReductor.data.programmatic import load_session, prepare_reduction
-    from simpleSingleDishDataReductor.ml.segmentation import SegmentationModel
+def test_batch_pins_bundle_and_completed_review_survives_swaps(local_observation_environment):
+    import json
+    from importlib.resources import files
 
-    class RecordingFinalModel:
-        def __init__(self):
-            self.model = SegmentationModel("final", device="cpu", batch_size=4)
-            self.identity = self.model.identity
-            self.raw_labels = []
+    from simpleSingleDishDataReductor.data.batch import AutomationOptions, run_batch
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+    from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
-        def predict(self, spectra):
-            probabilities = self.model.predict(spectra)
-            self.raw_labels.append(np.argmax(probabilities[0], axis=-1))
-            return probabilities
+    manager = BundleManager()
+    factory = manager.load()
+    directory = local_observation_environment
+    source = directory / "candidate"
+    source.mkdir()
+    resources = files("simpleSingleDishDataReductor.ml").joinpath("factory")
+    for item in resources.iterdir():
+        (source / item.name).write_bytes(item.read_bytes())
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["model_version"] = "2.0"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    workspace = Workspace(directory)
+    (first, second), _ = workspace.add(
+        [ROOT / "tests" / CASES[0][0], ROOT / "tests/sample_data/cepa_20220208.tar.bz2"],
+        on_off=False, bbcs=(3, 2),
+    )
 
-    archive = ROOT / "tests" / "sample_data/cepa_20220208.tar.bz2"
-    session = load_session(archive, False, False, (3, 2))
-    final = RecordingFinalModel()
-    prepare_reduction(session, provider=DecisionProvider(device="cpu", batch_size=4, final_model=final),
-                      allow_grid_mismatch=True)
-    session.clearStack("RHC")
-    for pol, raw in zip(("LHC", "RHC"), final.raw_labels, strict=True):
-        review = session.polarization_reviews[pol]
-        np.testing.assert_array_equal(review.final_proposal.labels, np.array([0, 2, 1, 3])[raw])
-        trace = review.final_fit_trace
-        assert not np.any(trace.mask & (raw != 0))
-        np.testing.assert_array_equal(review.final_unscaled, trace.spectrum - trace.polynomial)
-    lhs = session.polarization_reviews["LHC"]
-    shoulders = [1032, 1033, 1034, 1038, 1039, 1040]
-    assert np.min(lhs.mean[shoulders]) > 24.
-    np.testing.assert_array_equal(np.asarray(lhs.final_proposal.labels)[shoulders], np.zeros(6))
-    assert not lhs.final_fit_trace.mask[shoulders].any()
-    assert abs(lhs.final_fit_trace.polynomial[1037]) < 0.1
+    def report(update):
+        if update.entry is first and update.outcome == "completed":
+            manager.install(source)
+
+    result = run_batch(workspace, AutomationOptions(allow_grid_mismatch=True), cancelled=Event(), report=report)
+    assert (result.completed, result.failed) == (2, 0)
+    assert manager.load().identity.version == "2.0"
+    for entry in (first, second):
+        for review in entry.session.polarization_reviews.values():
+            assert review.final_proposal.model == factory.final.identity
+            assert all(p.model in (None, factory.scan.identity) for p in review.scan_proposals.values())
+            assert review.final_fit_trace is not None
+            raw_labels = np.asarray(review.final_proposal.labels)
+            assert not np.any(review.final_fit_trace.mask & (raw_labels != 0))
+            np.testing.assert_array_equal(review.final_unscaled,
+                                          review.final_fit_trace.spectrum - review.final_fit_trace.polynomial)
+    manager.restore_factory()
+    manager.rollback()
+    assert manager.load().identity.version == "2.0"
+    assert first.session.polarization_reviews["LHC"].final_proposal.model == factory.final.identity

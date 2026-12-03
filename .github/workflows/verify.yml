@@ -36,14 +36,22 @@ jobs:
         shell: bash
         run: |
           smoke="$(mktemp -d)"
-          uv venv --python "${{ matrix.python }}" "$smoke/venv"
+          UV_PROJECT_ENVIRONMENT="$smoke/venv" uv sync --offline --locked --no-dev --no-install-project --python "${{ matrix.python }}"
           uv pip install --offline --no-deps --python "$smoke/venv/bin/python" dist/*.whl
+          sdist=("$PWD"/dist/*.tar.gz)
           cd "$smoke"
           env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/ssddr --help
           env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/python -m simpleSingleDishDataReductor --help
-          venv/bin/python - <<'PY'
+          XDG_DATA_HOME="$smoke/data" venv/bin/python - "${sdist[0]}" <<'PY'
           from importlib.metadata import distribution
           from importlib.resources import files
+          from importlib.util import find_spec
+          import sys
+          from tarfile import open as open_tar
+
+          import numpy as np
+
+          from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
           package = files("simpleSingleDishDataReductor")
           assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
@@ -59,4 +67,14 @@ jobs:
               entry.name == "ssddr" and entry.group == "gui_scripts"
               for entry in distribution("simpleSingleDishDataReductor").entry_points
           )
+          factory = package.joinpath("ml", "factory")
+          with open_tar(sys.argv[1]) as archive:
+              for name in ("manifest.json", "scan_annotator.onnx", "final_scan_annotator.onnx",
+                           "LICENSE.txt", "ATTRIBUTION.md"):
+                  [member] = [item for item in archive.getmembers() if item.name.endswith("/ml/factory/" + name)]
+                  assert archive.extractfile(member).read() == factory.joinpath(name).read_bytes()
+          assert all(find_spec(name) is None for name in ("torch", "tensorflow", "nvidia"))
+          bundle = BundleManager().load()
+          for model, channels, classes in ((bundle.scan, 4096, 4), (bundle.final, 2048, 3)):
+              assert model.predict(np.zeros((2, channels))).shape == (2, channels, classes)
           PY

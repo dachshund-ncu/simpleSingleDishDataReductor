@@ -25,10 +25,17 @@ ChannelRanges = tuple[tuple[int, int], ...]
 @dataclass(frozen=True)
 class ModelIdentity:
     stage: str
-    checkpoint: str
+    filename: str
     sha256: str
     device: str
     runtime: str
+    bundle_version: str | None = None
+    bundle_sha256: str | None = None
+
+    def describe(self):
+        bundle = (f"\nBundle {self.bundle_version} · SHA-256 {self.bundle_sha256}"
+                  if self.bundle_version else "")
+        return f"{self.filename} · {self.runtime} ({self.device})\nSHA-256 {self.sha256}{bundle}"
 
 
 class ScanFitError(ValueError):

@@ -31,6 +31,8 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "auto":
         return automatic_main(args[1:])
+    if args and args[0] == "models":
+        return models_main(args[1:])
     return manual_main(args)
 
 
@@ -95,7 +97,6 @@ def automatic_main(argv):
     parser.add_argument("--onoff", action="store_true", help="use on-off mode for these inputs")
     parser.add_argument("--bbcs", nargs=2, type=int, choices=range(1, 5), default=(3, 2),
                         metavar=("LHC", "RHC"))
-    parser.add_argument("--device", default="cpu", help="cpu, cuda or cuda:N")
     parser.add_argument("--batch-size", type=int, default=32, help="spectra per inference batch")
     parser.add_argument("--max-tsys-k", type=float)
     parser.add_argument("--min-span-k", type=float, default=defaults.min_span_k)
@@ -117,7 +118,7 @@ def automatic_main(argv):
             edge_fraction=args.edge_fraction, scan_order=args.scan_order, final_order=args.final_order, repair_rfi=not args.no_rfi_repair,
             use_calibration_tables=args.calibration != "none", use_nearest_calibration=args.calibration == "endpoint",
         )
-        options = AutomationOptions(tuple(args.bbcs), args.device, args.batch_size, policy,
+        options = AutomationOptions(tuple(args.bbcs), args.batch_size, policy,
                                     args.allow_grid_mismatch, force_overwrite=args.force_overwrite)
         args.output_dir.mkdir(parents=True, exist_ok=True)
     except (OSError, ValueError) as exc:
@@ -154,6 +155,38 @@ def automatic_main(argv):
         return 130
     if result.failed:
         return 3 if result.completed else 1
+    return 0
+
+
+def models_main(argv):
+    from .ml.bundles import BundleManager
+
+    parser = argparse.ArgumentParser(
+        prog=f"{Path(sys.argv[0]).name} models", description="Manage local spectral segmentation model bundles."
+    )
+    commands = parser.add_subparsers(dest="action")
+    commands.add_parser("status", help="show the active and previous model bundles")
+    install = commands.add_parser("install", help="validate and activate a local model bundle")
+    install.add_argument("source", type=Path, help="directory or ZIP with bundle files at the root")
+    commands.add_parser("rollback", help="reactivate the previous bundle")
+    commands.add_parser("restore-factory", help="activate the bundled factory models")
+    args = parser.parse_args(argv)
+    manager = BundleManager()
+    try:
+        if args.action == "install":
+            manager.install(args.source)
+        elif args.action == "rollback":
+            manager.rollback()
+        elif args.action == "restore-factory":
+            manager.restore_factory()
+        status = manager.status()
+    except (OSError, ValueError) as exc:
+        print(f"Model bundles · {exc}", file=sys.stderr)
+        return 1
+    print("Factory model bundle" if status.factory else "User-installed model bundle")
+    print(status.active.describe())
+    if status.previous is not None:
+        print(f"Previous bundle · {status.previous.version} · SHA-256 {status.previous.manifest_sha256}")
     return 0
 
 
