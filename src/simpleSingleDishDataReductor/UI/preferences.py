@@ -17,6 +17,7 @@ SCHEMA_VERSION = 1
 BBC_KEYS = ("BBC/LHC", "BBC/RHC")
 THEME_KEY = "Appearance/theme"
 GEOMETRY_KEY = "Appearance/windowGeometry"
+CALIBRATION_UPDATES_KEY = "Calibration/automaticTableUpdates"
 
 
 def _bbc(value):
@@ -33,8 +34,16 @@ def _geometry(value):
     return value if isinstance(value, QByteArray) and not value.isEmpty() else None
 
 
+def _boolean(value):
+    if type(value) is bool:
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.casefold())
+    return None
+
+
 VALIDATORS = dict.fromkeys(BBC_KEYS, _bbc)
-VALIDATORS.update({THEME_KEY: _theme, GEOMETRY_KEY: _geometry})
+VALIDATORS.update({THEME_KEY: _theme, GEOMETRY_KEY: _geometry, CALIBRATION_UPDATES_KEY: _boolean})
 
 
 def _open_settings(path):
@@ -98,6 +107,14 @@ class BbcPreferences:
         if _theme(theme) is None:
             raise ValueError("Invalid appearance theme")
         return self._save(THEME_KEY, theme)
+
+    def load_calibration_updates(self) -> bool:
+        return self._value(CALIBRATION_UPDATES_KEY) is not False
+
+    def save_calibration_updates(self, enabled: bool) -> bool:
+        if type(enabled) is not bool:
+            raise ValueError("Invalid automatic calibration table update preference")
+        return self._save(CALIBRATION_UPDATES_KEY, enabled)
 
     def load_window_geometry(self) -> QByteArray:
         return self._value(GEOMETRY_KEY) or QByteArray()

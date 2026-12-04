@@ -184,7 +184,7 @@ def test_mutable_array_isolation(synthetic_sessions):
 
 def save_fits(reducer):
     reducer.saveReducedDataToFits()
-    return Path(exports.observation_stem(reducer.obs) + ".fits")
+    return Path(exports.fits_filename(reducer.obs))
 
 
 def _reduce(construct, spec, factor, checkpoint=lambda: None):

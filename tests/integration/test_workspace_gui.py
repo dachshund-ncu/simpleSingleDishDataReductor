@@ -669,6 +669,7 @@ def test_same_source_output_collision_and_close_confirmation(workspace_gui, monk
     first, second, _ = window.workspace.entries.values()
     select_row(window, 0)
     finish_observation(window)
+    assert first.fits_path.name == "Same source_600000000.fits"
     original = first.fits_path.read_bytes()
     window.workspace_back.click()
     select_row(window, 1)
@@ -1000,7 +1001,8 @@ def test_workspace_calibration_overrides_loading_and_isolation(workspace_gui, mo
     assert not gui.calls and not reads and not prompts
 
     select_row(window, 0)
-    assert not window.calibrate and not window.download_caltabs_a.isEnabled()
+    assert not window.calibrate
+    assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
     accept_and_summarize(window)
     assert window.data.applied_coefficients["LHC"] is None
     assert window.polEnd.setManualCal.isEnabled()
@@ -1617,14 +1619,16 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
     use_synthetic_decision_provider(monkeypatch)
     window = workspace_gui.open()
     first, blocked, last = window.workspace.entries.values()
-    blocked_file = tmp_path / "beta.fits"
+    blocked_file = tmp_path / "Same source_600010000.fits"
     blocked_file.write_bytes(b"prior product")
     loader = window._load_session
     gui_thread = QThread.currentThread()
 
     def load(*args):
         assert QThread.currentThread() is not gui_thread
-        return loader(*args)
+        session = loader(*args)
+        session.obs.mjd += (first.archive, blocked.archive, last.archive).index(args[0])
+        return session
 
     monkeypatch.setattr(window, "_load_session", load)
     observed = []
@@ -1651,7 +1655,9 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
     assert [row[3] for row in observed] == sorted(row[3] for row in observed)
     assert observed[-1][3] == 100
 
-    original = first.fits_path.read_bytes()
+    assert first.fits_path.name == "Same source_600000000.fits"
+    original_path = first.fits_path
+    original = original_path.read_bytes()
     select_row(window, 0)
     window.finishW.show_lhc.click()
     scan = window.scanStacker
@@ -1669,7 +1675,7 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
     assert first.status is Lifecycle.COMPLETED
     revised = first.session.polarization_reviews["LHC"]
     assert revised.scan_proposals[1] == proposal and revised.scan_overrides == {1}
-    assert (tmp_path / "alpha.fits").read_bytes() == original
+    assert original_path.read_bytes() == original
     assert last.status is Lifecycle.COMPLETED
 
     window.workspace_back.click()
@@ -1826,6 +1832,15 @@ def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monk
     window.add_archives(more)
     more[1].unlink()
     second, missing = tuple(window.workspace.entries.values())[-2:]
+    load = window._load_session
+
+    def load_distinct_epoch(archive, *args):
+        session = load(archive, *args)
+        if archive == second.archive:
+            session.obs.mjd += 1
+        return session
+
+    monkeypatch.setattr(window, "_load_session", load_distinct_epoch)
     view = window.startup_view
     view.table.clearSelection()
     assert not view.automate.isEnabled()
@@ -1877,7 +1892,7 @@ def test_async_automatic_cancel_keeps_completed_and_skips_later(workspace_gui, t
         wait_for_automation(window, workspace_gui.app)
     assert first.fits_path.is_file()
     assert second.session is third.session is None
-    assert not (tmp_path / "beta.fits").exists() and not (tmp_path / "gamma.fits").exists()
+    assert list(tmp_path.glob("*.fits")) == [first.fits_path]
     assert "Cancelled" in window.statusBar().currentMessage()
     assert [path for path, _ in workspace_gui.calls] == workspace_gui.archives[:2]
 
@@ -2081,6 +2096,11 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
                                                          publish_model, model_http, theme):
     import json
 
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QHelpEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLabel, QToolTip
+
     from simpleSingleDishDataReductor.ml import bundles, repository
 
     published = publish_model()
@@ -2094,17 +2114,48 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
     select_row(window, 0)
     session = window.data
+    bar = window.statusBar()
+    indicator = QLabel("Existing status indicator")
+    bar.addPermanentWidget(indicator)
+    status = "Existing calibration status"
+    bar.showMessage(status)
+
+    def layout():
+        workspace_gui.app.processEvents()
+        return window.minimumSize(), window.minimumSizeHint(), bar.geometry(), indicator.geometry()
+
+    wide = window.width()
+    window.resize(window.minimumSizeHint().width(), window.height())
+    narrow_layout = layout()
     window.check_model_updates()
     dialog = window._model_dialog
     wait_for_model_operation(dialog)
     assert not dialog.isVisible()
     assert window._model_notice.isVisible()
-    assert "0.11.0" in window._model_notice.text()
+    assert window._model_notice.text() == "Model update available"
+    assert "0.11.0" in window._model_notice.toolTip()
+    assert layout() == narrow_layout
+
+    window.resize(wide, window.height())
+    wide_layout = layout()
+    window._notify_model_update(None)
+    assert layout() == wide_layout
+    window._notify_model_update(dialog.latest)
+    assert layout() == wide_layout
+    assert bar.currentMessage() == status
+    menu = window.menuBar()
+    location = menu.actionGeometry(window._model_notice)
+    assert location.isValid() and menu.rect().contains(location)
+    assert not location.intersects(menu.cornerWidget().geometry())
     assert not window._model_notice.icon().isNull()
     assert window.data is session
     assert [url for url, _ in model_http.calls] == [catalog_url]
 
-    window._model_notice.click()
+    point = location.center()
+    workspace_gui.app.sendEvent(menu, QHelpEvent(QEvent.Type.ToolTip, point, menu.mapToGlobal(point)))
+    assert "0.11.0" in QToolTip.text()
+    QToolTip.hideText()
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=location.center())
     assert dialog.isVisible() and not dialog.isModal()
     assert "0.11.0" in dialog.remote_summary.text()
     assert "2026-12-03" in dialog.remote_summary.text()
@@ -2118,7 +2169,7 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     dialog.close()
     window.check_model_updates()
     wait_for_model_operation(dialog)
-    assert not window._model_notice.isVisible()
+    assert window._model_notice.isVisible()
     window._show_model_bundles()
 
     downloading = Event()
@@ -2148,6 +2199,7 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     assert "Remote model bundle" in dialog.summary.text()
     assert "Version 0.11.0" in dialog.summary.text()
     assert not dialog.download.isEnabled()
+    assert not window._model_notice.isVisible()
     dialog.check.click()
     wait_for_model_operation(dialog)
     assert dialog.feedback.text() == "No model updates are available."
@@ -2197,3 +2249,256 @@ def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, tm
     wait_for_model_operation(dialog)
     assert "Could not check for model updates" in dialog.feedback.text()
     assert "Check your connection" in dialog.feedback.text()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_manual_caltab_import_adopts_snapshot_without_changing_results(workspace_gui, tmp_path, monkeypatch, theme):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFileDialog
+
+    from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+
+    monkeypatch.setattr("requests.get", lambda *a, **kw: pytest.fail("Manual import must stay offline"))
+    window = workspace_gui.open(calibrate=True)
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    first, second, third = window.workspace.entries.values()
+    select_row(window, 0)
+    finish_observation(window, manual=True)
+    assert first.status is Lifecycle.COMPLETED
+    product = first.fits_path.read_bytes()
+    saved = first.session.saved_calibration.copy()
+    window.workspace_back.click()
+    select_row(window, 1)
+    accept_and_summarize(window)
+    window.polEnd.setManualCal.click()
+    window.calCoeffChanger.setText(2.)
+    window.calCoeffChanger.apply.click()
+    session = second.session
+    applied = session.applied_provenance["LHC"]
+    decisions = session.scans_proceed.copy()
+    spectrum = window.polEnd.newPolEndFig.spectrumPlot.yData.copy()
+
+    band = tmp_path / "import" / "CALTAB_M"
+    band.mkdir(parents=True)
+    (band / "CALTAB_L1").write_text("9999 4\n10001 6\n")
+    (band / "CALTAB_R1").write_text("9998 6\n10002 8\n")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(band))
+    cache = CalibrationCache()
+    prompts = []
+
+    def confirm(title, message):
+        assert title == "Load caltabs manually"
+        assert not cache.path.exists()
+        assert "LHC CALTAB_L1   MJD 59999.000000–60001.000000" in message
+        assert "RHC CALTAB_R1   MJD 59998.000000–60002.000000" in message
+        prompts.append(message)
+        return len(prompts) == 2
+
+    monkeypatch.setattr(window, "_confirm", confirm)
+    action = window.load_caltabs_a
+    assert action in window.advanced_menu.actions()
+    assert action.text() == "Load caltabs manually…" and action.isEnabled()
+    action.trigger()
+    assert window._calibration_worker is None and not cache.path.exists()
+    action.trigger()
+    deadline = monotonic() + 5
+    while window._calibration_worker is not None and monotonic() < deadline:
+        workspace_gui.app.processEvents()
+        QTest.qWait(5)
+    assert window._calibration_worker is None
+    assert session.available_calibration["LHC"][0] == 5.
+    assert session.applied_provenance["LHC"] == applied
+    assert session.scans_proceed == decisions
+    np.testing.assert_array_equal(window.polEnd.newPolEndFig.spectrumPlot.yData, spectrum)
+    assert first.session.saved_calibration == saved
+    assert first.fits_path.read_bytes() == product
+    window.workspace_back.click()
+    select_row(window, 2)
+    assert third.session.caltabs[0].coefficient(60000, False) == 7.
+    monkeypatch.setattr(window, "_confirm", lambda *args: True)
+
+
+def wait_for_calibration_update(window, app):
+    from PyQt6.QtTest import QTest
+
+    deadline = monotonic() + 5
+    while window._calibration_worker is not None and monotonic() < deadline:
+        app.processEvents()
+        QTest.qWait(5)
+    assert window._calibration_worker is None
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_download_caltabs_from_workspace(workspace_gui, monkeypatch, model_http, empty):
+    from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+
+    gui = workspace_gui
+    window = gui.open([] if empty else gui.archives, calibrate=True)
+    assert window.data is None and not gui.calls
+    assert bool(window.workspace.entries) != empty
+    cache = CalibrationCache()
+    for _, _, urls in cache._configured_bands():
+        for url in urls:
+            model_http.responses[url] = b"9999 4\n10001 6\n"
+    monkeypatch.setattr("requests.get", model_http.get)
+    assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
+    window.download_caltabs_a.trigger()
+    assert not window.download_caltabs_a.isEnabled() and not window.load_caltabs_a.isEnabled()
+    wait_for_calibration_update(window, gui.app)
+
+    assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
+    assert window.data is None and "future observations" in window.statusBar().currentMessage()
+    assert len(model_http.calls) == 4
+    if empty:
+        window.add_archives(gui.archives)
+    select_row(window, 0)
+    assert window.data.caltabs[0].coefficient(60000, True) == 5.
+    assert len(model_http.calls) == 4
+
+
+def test_import_caltabs_from_empty_workspace(workspace_gui, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog
+
+    gui = workspace_gui
+    window = gui.open([], calibrate=True)
+    band = tmp_path / "CALTAB_M"
+    band.mkdir()
+    for name in ("CALTAB_L1", "CALTAB_R1"):
+        (band / name).write_text("9999 6\n10001 8\n")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(band))
+    monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("Manual imports must stay offline"))
+    assert window.load_caltabs_a.isEnabled()
+    window.load_caltabs_a.trigger()
+    assert not window.download_caltabs_a.isEnabled() and not window.load_caltabs_a.isEnabled()
+    wait_for_calibration_update(window, gui.app)
+
+    assert window.data is None and "future observations" in window.statusBar().currentMessage()
+    window.add_archives(gui.archives)
+    select_row(window, 0)
+    assert window.data.caltabs[0].coefficient(60000, False) == 7.
+
+
+def test_completed_reduction_can_update_global_caltabs(workspace_gui, monkeypatch, model_http):
+    from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+
+    gui = workspace_gui
+    window = gui.open(calibrate=False)
+    select_row(window, 0)
+    finish_observation(window, manual=True)
+    entry = window.active_entry
+    session = entry.session
+    saved = session.saved_calibration.copy()
+    product = entry.fits_path.read_bytes()
+    cache = CalibrationCache()
+    for _, _, urls in cache._configured_bands():
+        for url in urls:
+            model_http.responses[url] = b"9999 4\n10001 6\n"
+    monkeypatch.setattr("requests.get", model_http.get)
+    assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
+    window.download_caltabs_a.trigger()
+    wait_for_calibration_update(window, gui.app)
+
+    assert cache.load() and not session.caltabs
+    assert entry.status is Lifecycle.COMPLETED
+    assert session.saved_calibration == saved
+    assert entry.fits_path.read_bytes() == product
+
+
+def test_daily_caltab_updates_use_new_snapshots_only_for_new_sessions(workspace_gui, monkeypatch, model_http):
+    from datetime import datetime, timedelta, timezone
+
+    gui = workspace_gui
+    window = gui.open([], calibrate=True)
+    cache = window._calibration_cache
+    now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    cache.clock = lambda: now
+    urls = [url for _, _, pair in cache._configured_bands() for url in pair]
+    started, release = Event(), Event()
+
+    def first_download():
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Test did not release the transfer")
+        return model_http.response(b"9999 4\n10001 6\n")
+
+    model_http.responses.update(dict.fromkeys(urls, b"9999 4\n10001 6\n"))
+    model_http.responses[urls[0]] = first_download
+    monkeypatch.setattr("requests.get", model_http.get)
+    window.statusBar().showMessage("Existing status")
+    window.start_calibration_updates()
+    try:
+        gui.app.processEvents()
+        assert started.wait(3)
+        assert window._calibration_session is None
+        assert not window.download_caltabs_a.isEnabled() and not window.load_caltabs_a.isEnabled()
+        assert window.statusBar().currentMessage() == "Existing status"
+    finally:
+        release.set()
+        wait_for_calibration_update(window, gui.app)
+
+    assert window._calibration_timer.isActive()
+    assert window._calibration_timer.interval() == 24 * 60 * 60 * 1000
+    assert cache.freshness() == (now, now)
+    window._show_calibration_freshness()
+    assert "2026-12-04 00:00 UTC" in window._calibration_updated_a.text()
+    window.add_archives(gui.archives)
+    select_row(window, 0)
+    accept_and_summarize(window)
+    session = window.data
+    snapshot = session.caltabs
+    window.polEnd.useCalibrations.click()
+    assert session.applied_coefficients["LHC"] == 5.
+
+    now += timedelta(days=1)
+    model_http.responses.update(dict.fromkeys(urls, b"9999 8\n10001 10\n"))
+    window._calibration_timer.timeout.emit()
+    wait_for_calibration_update(window, gui.app)
+    assert session.caltabs is snapshot
+    assert session.applied_coefficients["LHC"] == 5.
+    assert cache.freshness() == (now, now)
+    window.workspace_back.click()
+    select_row(window, 1)
+    assert window.data.caltabs[0].coefficient(60000, True) == 9.
+    assert not gui.messages
+
+
+def test_offline_daily_caltab_check_retries_and_respects_preference(workspace_gui, monkeypatch, model_http, caplog):
+    from datetime import datetime, timedelta, timezone
+    import requests
+
+    gui = workspace_gui
+    window = gui.open([], calibrate=False)
+    cache = window._calibration_cache
+    now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    cache.clock = lambda: now
+    urls = [url for _, _, pair in cache._configured_bands() for url in pair]
+    model_http.responses.update(dict.fromkeys(urls, requests.ConnectionError("offline")))
+    monkeypatch.setattr("requests.get", model_http.get)
+
+    window.start_calibration_updates()
+    gui.app.processEvents()
+    wait_for_calibration_update(window, gui.app)
+    assert cache.freshness() == (None, None)
+    assert "offline" in caplog.text and not gui.messages
+    assert not window.statusBar().currentMessage()
+    assert window._calibration_timer.interval() == 60 * 60 * 1000
+
+    now += timedelta(hours=1)
+    model_http.responses.update(dict.fromkeys(urls, b"9999 4\n10001 6\n"))
+    window._calibration_timer.timeout.emit()
+    wait_for_calibration_update(window, gui.app)
+    assert cache.freshness() == (now, now)
+    assert not window.workspace.default_calibrate  # The update is independent of --nocal.
+
+    window.auto_caltabs_a.trigger()
+    assert not window._calibration_timer.isActive()
+    assert not window.preferences.load_calibration_updates()
+    window.start_calibration_updates()
+    gui.app.processEvents()
+    assert not window._calibration_timer.isActive()
+    now += timedelta(minutes=5)
+    window.download_caltabs_a.trigger()
+    wait_for_calibration_update(window, gui.app)
+    assert cache.freshness() == (now, now - timedelta(minutes=5))
+    assert "cache updated" in window.statusBar().currentMessage()
+    assert not window._calibration_timer.isActive()

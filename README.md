@@ -274,9 +274,13 @@ Calibration coefficients are determined as follows:
 - Outside the available coverage, the application displays a warning and identifies the nearest available calibration epoch and coefficient.
 - Manual coefficients can be applied independently for each polarization.
 
-Use **Advanced → Download caltabs** to refresh calibration tables in the background.
+SSDDR checks the calibration server at startup when the last successful check is at least 24 hours old, or when no usable cache exists. While SSDDR is open, it checks daily and retries failed checks after one hour. **Advanced → Calibration update settings** shows the last successful remote check and table update in UTC and lets you turn scheduled checks off. This preference is independent of per-observation automatic calibration and `--nocal`. Scheduled updates apply to newly opened observations. Existing sessions retain their calibration snapshots.
 
-Previously downloaded tables remain available for offline reduction. Failed downloads do not invalidate an existing calibration dataset or modify working spectra.
+Use **Advanced → Download caltabs** to refresh calibration tables in the background. Downloads and local imports are available from the workspace, including when it is empty, and from all reduction views.
+
+For an offline update, choose **Advanced → Load caltabs manually…** from the workspace or a reduction. Select a directory containing `CALTAB_M` and/or `CALTAB_X` subdirectories, or select one of those band directories directly. Every supplied band must contain both `CALTAB_L1` and `CALTAB_R1` in the existing table format. Each data row starts with MJD minus 50000 and the Jy/K coefficient. Review each table’s MJD coverage before confirming. The import replaces the supplied bands and retains other valid cached bands.
+
+Downloaded and imported tables remain available for offline reduction. Failed updates preserve the existing cache and working spectra.
 
 After refreshing the tables, use **Use calibrations** to explicitly replace an applied calibration coefficient in the final-spectrum editor.
 
@@ -317,7 +321,7 @@ Calibration tables are stored as a validated dataset in `caltabs/dataset-v1.json
 
 Finishing the initial RHC summary publishes that observation's FITS file immediately. Finishing the last revised polarization publishes the revised product to the previously selected destination by default. If validation or publication fails, the observation stays in progress and the previous FITS remains available. Correct the issue, choose a different FITS destination if needed, or retry from the summary.
 
-The default location is the directory where the application was launched. The default FITS name is derived from the source name and observation MJD. **Choose FITS destination…** lets you select another filename or directory. The application protects paths already published for other workspace observations. A revision may replace its own FITS file. For an existing file without a workspace owner, the application asks you to choose a different destination, explicitly replace the file, or cancel. The same collision policy applies to JSON exports.
+The default location is the directory where the application was launched. Manual and automatic reduction, including CLI batches, default to `<source_name>_<MJD_without_decimal_separator>.fits`. The observation MJD is rounded to four decimal places for the filename, including trailing zeros. For example, source `cepa` at MJD 60112.2 produces `cepa_601122000.fits`. **Choose FITS destination…** lets you select another filename or directory. The application protects paths already published for other workspace observations. A revision may replace its own FITS file. For an existing file without a workspace owner, the application asks you to choose a different destination, explicitly replace the file, or cancel. The same collision policy applies to JSON exports.
 
 FITS products include polarization-specific spectral metadata, BBC identifiers, physical units, applied calibration coefficients and calibration provenance.
 

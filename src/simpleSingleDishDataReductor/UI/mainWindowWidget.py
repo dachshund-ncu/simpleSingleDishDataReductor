@@ -25,14 +25,17 @@ from .extended_inormation_widget import ObservationPropertiesDialog
 from .help_dialog import HelpDialog
 import numpy as np
 import logging
+from datetime import timedelta
+from math import ceil
 from pathlib import Path
 from uuid import UUID
 
 from astropy.io.fits import VerifyError
 import functools as fctls
+from simpleSingleDishDataReductor.data.calibration_cache import CHECK_INTERVAL, RETRY_INTERVAL, CalibrationCache
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.numerics import channel_mask, effective_fit_mask
-from simpleSingleDishDataReductor.data.exports import observation_stem
+from simpleSingleDishDataReductor.data.exports import fits_filename, observation_stem
 from simpleSingleDishDataReductor.data.review import BaselineSettings
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
 from .icons import bind_icon, refresh_icon
@@ -96,13 +99,18 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._close_after_automation = False
         self._model_dialog = None
         self._model_notice = None
-        self._notified_model_versions = set()
         self._close_after_model_operation = False
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
         self.theme = self.preferences.load_theme()
         apply_theme(self.theme)
         self._calibration_worker = None
+        sources = Path(self.software_path) / "caltabPaths.ini" if self.software_path is not None else None
+        self._calibration_cache = CalibrationCache(sources=sources)
+        self._calibration_import_open = False
+        self._calibration_timer = QtCore.QTimer(self)
+        self._calibration_timer.setSingleShot(True)
+        self._calibration_timer.timeout.connect(self._check_calibration_updates)
         self._calibration_session = None
         self._close_after_refresh = False
 
@@ -187,6 +195,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.statusBar().showMessage("Closing when the model operation finishes…")
             event.ignore()
             return
+        self._calibration_timer.stop()
         self._save_workspace()
         self.preferences.save_window_geometry(self.saveGeometry())
         event.accept()
@@ -238,7 +247,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def _initialize_entry(self, entry, **options):
         return self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
 
-    def reduce_observation(self, entry, plans=None, *, provider=None, destination, allow_grid_mismatch=False):
+    def reduce_observation(self, entry, plans=None, *, provider=None, destination=None, allow_grid_mismatch=False):
         """Run supplied decisions for a workspace row and make it available for Review."""
         if self._loading or self._close_after_refresh:
             return False
@@ -561,7 +570,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.save_scans_to_json_a.setEnabled(editing)
         self.show_advanced_informations_a.setEnabled(entry is not None)
         self.is_on_off_action.setEnabled(entry is None or (in_progress and not self._revision_view))
-        self.download_caltabs_a.setEnabled(editing and self.calibrate and self._calibration_worker is None)
         for shortcut in self.edit_shortcuts:
             shortcut.setEnabled(editing)
         for shortcut in (self.shrtNextScan, self.shrtPrevScan):
@@ -912,11 +920,24 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addAction(self.is_on_off_action)
         self.advanced_menu.addSeparator()
         self.download_caltabs_a = QtGui.QAction("Download caltabs", self)
+        self.load_caltabs_a = QtGui.QAction("Load caltabs manually…", self)
         self.save_scans_to_json_a = QtGui.QAction("Save scans to json", self)
         self.show_advanced_informations_a = QtGui.QAction("Observation properties", self)
 
         self.advanced_menu.addAction(self.show_advanced_informations_a)
         self.advanced_menu.addAction(self.download_caltabs_a)
+        self.advanced_menu.addAction(self.load_caltabs_a)
+        calibration_menu = self.advanced_menu.addMenu("Calibration update settings")
+        self.auto_caltabs_a = calibration_menu.addAction("Automatically check for calibration table updates")
+        self.auto_caltabs_a.setCheckable(True)
+        self.auto_caltabs_a.setChecked(self.preferences.load_calibration_updates())
+        self.auto_caltabs_a.toggled.connect(self._set_calibration_updates)
+        calibration_menu.addSeparator()
+        self._calibration_checked_a = calibration_menu.addAction("")
+        self._calibration_updated_a = calibration_menu.addAction("")
+        self._calibration_checked_a.setEnabled(False)
+        self._calibration_updated_a.setEnabled(False)
+        calibration_menu.aboutToShow.connect(self._show_calibration_freshness)
         self.advanced_menu.addSeparator()
         self.advanced_menu.addAction(self.save_scans_to_json_a)
 
@@ -934,21 +955,24 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self._model_bundles().check_for_updates()
 
     def _notify_model_update(self, release):
-        if self._model_notice is not None and (
-                release is None or self._model_notice.property("modelVersion") != release.version):
-            self._model_notice.hide()
-        if (release is None or self._model_dialog.isVisible() or self._close_after_model_operation
-                or release.version in self._notified_model_versions):
+        if release is None or self._close_after_model_operation:
+            if self._model_notice is not None:
+                self._model_notice.setVisible(False)
             return
         if self._model_notice is None:
-            self._model_notice = QtWidgets.QPushButton()
+            self._model_notice = self.menuBar().addAction("Model update available", self._show_model_bundles)
             bind_icon(self._model_notice, "robot-solid")
-            self._model_notice.clicked.connect(self._show_model_bundles)
-            self.statusBar().addPermanentWidget(self._model_notice)
-        self._notified_model_versions.add(release.version)
-        self._model_notice.setProperty("modelVersion", release.version)
-        self._model_notice.setText(f"Segmentation model update available ({release.version})")
-        self._model_notice.show()
+            self.menuBar().installEventFilter(self)
+        self._model_notice.setToolTip(f"Model update available\nSegmentation model version {release.version}")
+        self._model_notice.setVisible(True)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Type.ToolTip and watched is self.menuBar():
+            if self._model_notice is not None and watched.actionAt(event.pos()) is self._model_notice:
+                QtWidgets.QToolTip.showText(event.globalPos(), self._model_notice.toolTip(), watched,
+                                            watched.actionGeometry(self._model_notice))
+                return True
+        return super().eventFilter(watched, event)
 
     def _model_operation_finished(self):
         if self._close_after_model_operation:
@@ -957,8 +981,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def _show_model_bundles(self):
         if self._loading:
             return
-        if self._model_notice is not None:
-            self._model_notice.hide()
         dialog = self._model_bundles()
         if not dialog.busy:
             dialog.refresh()
@@ -1105,6 +1127,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.shrtAutoRedMode.activated.connect(self.__shrtAutoWrapper)
         self.setDefaultRangeOnPolEndShrt.activated.connect(self.__setAutoRangeOnPolEndPlot)
         self.download_caltabs_a.triggered.connect(self.download_caltabs)
+        self.load_caltabs_a.triggered.connect(self.load_caltabs_manually)
         self.save_scans_to_json_a.triggered.connect(self.__save_scans_to_json)
         self.show_advanced_informations_a.triggered.connect(self.__show_advanced_information_widget)
         self.polEnd.save_to_json_btn.clicked.connect(self.__save_final_spectrum_to_json)
@@ -1712,7 +1735,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__show_final_spectrum(autorange=False)
 
     def _default_fits_path(self):
-        return self.workspace.output_directory / (observation_stem(self.data.obs) + ".fits")
+        return self.workspace.output_directory / fits_filename(self.data.obs)
 
     def _choose_destination(self, initial, format_name):
         extension = format_name.lower()
@@ -2109,37 +2132,118 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 figure.setTotalFluxDiscarded(index)
 
 
+    def _show_calibration_freshness(self):
+        checked, updated = self._calibration_cache.freshness()
+        for action, label, date in ((self._calibration_checked_a, "Last successful remote check", checked),
+                                    (self._calibration_updated_a, "Last table update", updated)):
+            display = date.strftime("%Y-%m-%d %H:%M UTC") if date else "Unknown"
+            action.setText(f"{label}: {display}")
+
+    def _set_calibration_updates(self, enabled):
+        if not self.preferences.save_calibration_updates(enabled):
+            self.statusBar().showMessage("Could not save calibration update preference.")
+        if enabled:
+            self.start_calibration_updates()
+        else:
+            self._calibration_timer.stop()
+
+    def start_calibration_updates(self):
+        self._schedule_calibration_check(timedelta(0))
+
+    def _schedule_calibration_check(self, delay):
+        if self.auto_caltabs_a.isChecked() and self.isVisible() and not self._close_after_refresh:
+            self._calibration_timer.start(ceil(delay.total_seconds() * 1000))
+
+    def _check_calibration_updates(self):
+        if (not self.auto_caltabs_a.isChecked() or not self.isVisible()
+                or self._close_after_refresh or self._close_after_model_operation):
+            return
+        if self._loading or self._calibration_worker is not None or self._calibration_import_open:
+            self._schedule_calibration_check(timedelta(minutes=1))
+            return
+        self._start_calibration_update(CalibrationUpdate(self._calibration_cache, self, automatic=True), None)
+
     @QtCore.pyqtSlot()
     def download_caltabs(self):
-        entry = self.active_entry
-        if (not self.calibrate or entry is None or (entry.status is Lifecycle.COMPLETED and not self._revision_view)
-                or self._calibration_worker is not None):
+        if self._calibration_worker is not None or self._calibration_import_open:
             return
-        self._calibration_session = self.data
-        worker = CalibrationUpdate(self.data._calibration_service(), self)
+        cache, session = self._calibration_update_target()
+        self._start_calibration_update(CalibrationUpdate(cache, self), session)
+
+    def _calibration_update_target(self):
+        entry = self.active_entry
+        session = entry.session if entry is not None and entry.status is Lifecycle.IN_PROGRESS else None
+        cache = self.data._calibration_service() if self.data is not None else self._calibration_cache
+        return cache, session
+
+    @QtCore.pyqtSlot()
+    def load_caltabs_manually(self):
+        if self._calibration_worker is not None or self._calibration_import_open:
+            return
+        self._calibration_import_open = True
+        try:
+            self._prepare_caltab_import()
+        finally:
+            self._calibration_import_open = False
+
+    def _prepare_caltab_import(self):
+        cache, session = self._calibration_update_target()
+        directory = QtWidgets.QFileDialog.getExistingDirectory(self, "Select calibration table directory")
+        if not directory:
+            return
+        try:
+            prepared = cache.prepare_import(directory)
+        except (OSError, ValueError) as exc:
+            self.display_message(f"Calibration import failed. {exc}")
+            return
+        lines = []
+        for band in prepared["bands"]:
+            low, high = band["bounds_ghz"]
+            lines.append(f"{band['label']} ({low:g}–{high:g} GHz)")
+            for pol, member in zip(("LHC", "RHC"), band["tables"], strict=True):
+                first, last = member["coverage_mjd"]
+                lines.append(f"{pol} {member['name']}   MJD {first:.6f}–{last:.6f}")
+            lines.append("")
+        lines.append("Import these calibration tables?")
+        if self._confirm("Load caltabs manually", "\n".join(lines)):
+            self._start_calibration_update(CalibrationUpdate(cache, self, prepared_import=prepared), session)
+
+    def _start_calibration_update(self, worker, session):
+        self._calibration_session = session
         self._calibration_worker = worker
         worker.completed.connect(self.__calibration_updated)
         worker.finished.connect(self.__calibration_update_finished)
         self.download_caltabs_a.setEnabled(False)
-        self.statusBar().showMessage("Updating calibration tables…")
+        self.load_caltabs_a.setEnabled(False)
+        if not worker.automatic:
+            self.statusBar().showMessage("Updating calibration tables…")
         worker.start()
 
     @QtCore.pyqtSlot(object, str)
     def __calibration_updated(self, tables, error):
-        if self._close_after_refresh or self._calibration_session is None:
-            return
+        manual = self._calibration_worker.prepared_import is not None
+        if not manual and tables is not None:
+            self._schedule_calibration_check(CHECK_INTERVAL)
         session = self._calibration_session
-        entry = next((entry for entry in self.workspace.entries.values() if entry.session is session), None)
+        if self._close_after_refresh:
+            return
+        if manual and tables is None:
+            self.display_message(f"Calibration import failed. {error}")
+            return
+        entry = None
+        if session is not None:
+            entry = next((entry for entry in self.workspace.entries.values() if entry.session is session), None)
         if tables is None:
-            availability = ("Existing calibration tables remain available."
-                            if session.caltabs else "Automatic calibration is unavailable.")
-            message = f"Calibration update failed. {error} {availability}"
+            message = f"Calibration update failed. {error}"
+            if session is not None:
+                message += (" Existing calibration tables remain available." if session.caltabs
+                            else " Automatic calibration is unavailable.")
             if entry is not None and entry is not self.active_entry:
                 self._view_states[entry.id].status_message = message
             if self.active_entry is None or self.active_entry is entry:
                 self.statusBar().showMessage(message)
             return
-        if entry is None or (entry.status is Lifecycle.COMPLETED and entry.session.revision_polarization is None):
+        if entry is None or entry.status is not Lifecycle.IN_PROGRESS:
             self.statusBar().showMessage("Calibration cache updated for future observations.")
             return
         session.replace_calibration_tables(tables)
@@ -2173,10 +2277,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def __calibration_update_finished(self):
-        self._calibration_worker.deleteLater()
+        worker = self._calibration_worker
         self._calibration_worker = None
         self._calibration_session = None
-        self._update_context()
+        if worker.automatic:
+            self._schedule_calibration_check(worker.next_check or RETRY_INTERVAL)
+        worker.deleteLater()
+        self.download_caltabs_a.setEnabled(True)
+        self.load_caltabs_a.setEnabled(True)
         if self._close_after_refresh:
             self.close()
 

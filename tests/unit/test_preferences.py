@@ -158,3 +158,14 @@ def test_damage_inside_lazily_parsed_section_is_backed_up(tmp_path, damage):
     assert backup.read_bytes() == original
     assert BbcPreferences(path).load() == (4, 2)
     assert list(tmp_path.glob("preferences.ini.corrupt-*")) == [backup]
+
+
+def test_calibration_update_preference_defaults_and_persists(tmp_path):
+    path = tmp_path / "preferences.ini"
+    path.write_text("[Calibration]\nautomaticTableUpdates=invalid\n")
+    preferences = BbcPreferences(path)
+    assert preferences.load_calibration_updates()
+    assert preferences.save_calibration_updates(False)
+    assert not BbcPreferences(path).load_calibration_updates()
+    assert preferences.save_calibration_updates(True)
+    assert BbcPreferences(path).load_calibration_updates()

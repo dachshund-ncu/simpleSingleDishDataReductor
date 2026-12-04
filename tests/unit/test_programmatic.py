@@ -269,10 +269,12 @@ def test_historical_fits_destination_and_force_policy(candidate, tmp_path):
     workspace.reduce(entry, plans(), destination=output)
     snapshot = workspace.automation_snapshot([other], (3, 2))
     (other_candidate,) = snapshot.entries.values()
-    with pytest.raises(FileExistsError, match="active workspace session"):
+    with pytest.raises(FileExistsError, match="another workspace session"):
         snapshot.reduce(other_candidate, plans(), destination=output, force_overwrite=True)
     workspace.reset(entry)
     assert workspace.product_owner(output) == entry.id
+    with pytest.raises(FileExistsError, match="another workspace session"):
+        workspace.reduce(other, plans(), destination=output, force_overwrite=True)
     output.unlink()
     assert workspace.reduce(entry, plans(), destination=output) == output
     workspace.reset(entry)
@@ -411,3 +413,29 @@ def test_force_overwrite_does_not_replace_an_earlier_queued_output(candidate, tm
     assert events[0].entry is first and events[1].entry is second
     assert "completed batch output" in events[1].message
     assert first.fits_path.read_bytes() == first_product[0]
+
+
+def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkeypatch):
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+    from simpleSingleDishDataReductor.headless import main
+
+    archive = candidate.with_name("unrelated-archive-name.tar.bz2")
+    automatic = tmp_path / "workspace"
+    automatic.mkdir()
+    workspace = Workspace(automatic)
+    (entry,), _ = workspace.add([archive], on_off=True, bbcs=(3, 2))
+    automatic_path = workspace.reduce(entry, plans())
+
+    monkeypatch.chdir(tmp_path)
+    manual_path = entry.session.saveReducedDataToFits()
+    model = SimpleNamespace(
+        predict=lambda spectra: np.broadcast_to([1., 0., 0., 0.], (*spectra.shape, 4)), identity=None,
+    )
+    monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
+        *args, scan_model=model, final_model=model, **kwargs,
+    ))
+    cli = tmp_path / "cli"
+    assert main(["auto", str(archive), "--onoff", "--output-dir", str(cli)]) == 0
+    assert manual_path == automatic_path.name == "synthetic_600000000.fits"
+    assert [path.name for path in cli.glob("*.fits")] == [manual_path]

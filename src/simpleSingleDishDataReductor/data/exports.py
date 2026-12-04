@@ -25,6 +25,13 @@ def observation_stem(obs) -> str:
     return f"{obs.scans[0].sourcename}_{str(round(obs.mjd, 3)).replace('.', '')}"
 
 
+def fits_filename(obs) -> str:
+    """Name a FITS product using the observation epoch rounded to four places."""
+    epoch = format(obs.mjd, ".4f").replace(".", "")
+    source = str(obs.scans[0].sourcename).translate(str.maketrans("/\\:\0", "____"))
+    return f"{source}_{epoch}.fits"
+
+
 @contextmanager
 def reserve_fits_destination(destination: Path):
     """Reserve a destination across independent workspaces and processes."""
@@ -79,7 +86,7 @@ def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients
             if before_publish is not None:
                 before_publish()
 
-        return publish(destination if destination is not None else observation_stem(obs) + '.fits',
+        return publish(destination if destination is not None else fits_filename(obs),
                        write, overwrite=overwrite)
 
 

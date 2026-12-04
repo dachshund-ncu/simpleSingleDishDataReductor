@@ -8,7 +8,7 @@ from stat import S_ISREG
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from .exports import reserve_fits_destination
+from .exports import fits_filename, reserve_fits_destination
 
 if TYPE_CHECKING:
     from .dataClass import dataContainter
@@ -181,33 +181,56 @@ class Workspace:
             added.append(entry)
         return added, duplicates
 
-    def reduce(self, entry: ObservationEntry, plans=None, *, provider=None, destination: Path, allow_grid_mismatch=False,
-               loader=None, checkpoint=lambda: None, progress=lambda *_: None, force_overwrite=False) -> Path:
+    def reduce(self, entry: ObservationEntry, plans=None, *, provider=None, destination: Path | None = None,
+               allow_grid_mismatch=False, loader=None, checkpoint=lambda: None, progress=lambda *_: None,
+               force_overwrite=False, batch_destinations=()) -> Path:
         """Publish and attach a new candidate. Existing sessions and files are protected."""
         if self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED:
             raise ValueError("Programmatic reduction requires an uninitialized workspace entry.")
+
+        from .programmatic import load_session
+
+        def load():
+            checkpoint()
+            prepare_models = getattr(provider, "prepare_models", None)
+            if prepare_models is not None:
+                prepare_models()
+            progress(0, "Loading archive")
+            tables = provider is not None and provider.use_calibration_tables
+            session = (loader or load_session)(entry.archive, entry.on_off, tables, entry.bbcs)
+            if any(other.session is session for other in self.entries.values()):
+                raise ValueError("The loader must return an independent reduction session.")
+            return session
+
+        session = None
+        if destination is None:
+            session = load()
+            destination = self.output_directory / fits_filename(session.obs)
         destination = Path(destination).absolute()
         destination = destination.parent.resolve() / destination.name
+        if destination.resolve() in batch_destinations:
+            raise FileExistsError(f"FITS destination conflicts with an input or a completed batch output: {destination}")
         checkpoint()
         with reserve_fits_destination(destination):
-            initial = self._destination_state(destination, force_overwrite)
+            initial = self._destination_state(entry, destination, force_overwrite)
 
             def before_publish():
                 checkpoint()
-                if self._destination_state(destination, force_overwrite) != initial:
+                if self._destination_state(entry, destination, force_overwrite) != initial:
                     raise FileExistsError(f"FITS destination changed during reduction: {destination}")
 
             return self._reduce_candidate(
-                entry, plans, provider, destination, allow_grid_mismatch, loader, checkpoint, progress,
+                entry, plans, provider, destination, allow_grid_mismatch,
+                session if session is not None else load(), checkpoint, progress,
                 before_publish=before_publish, overwrite=initial is not None,
             )
 
-    def _destination_state(self, destination: Path, force_overwrite: bool):
+    def _destination_state(self, entry: ObservationEntry, destination: Path, force_overwrite: bool):
         canonical = destination.resolve()
-        owner = self.entries.get(self._products.get(canonical))
+        owner = self._products.get(canonical)
         if (canonical in self._archives or canonical in self._protected_products
-                or (owner is not None and owner.status is not Lifecycle.NOT_STARTED)):
-            raise FileExistsError(f"Destination belongs to an input archive or active workspace session: {destination}")
+                or (owner is not None and owner != entry.id)):
+            raise FileExistsError(f"Destination belongs to an input archive or another workspace session: {destination}")
         try:
             info = destination.lstat()
         except FileNotFoundError:
@@ -219,18 +242,10 @@ class Workspace:
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
     def _reduce_candidate(self, entry, plans, provider, destination, allow_grid_mismatch,
-                          loader, checkpoint, progress, *, before_publish, overwrite):
-        from .programmatic import load_session, prepare_reduction
+                          session, checkpoint, progress, *, before_publish, overwrite):
+        from .programmatic import prepare_reduction
 
         tables = provider is not None and provider.use_calibration_tables
-        checkpoint()
-        prepare_models = getattr(provider, "prepare_models", None)
-        if prepare_models is not None:
-            prepare_models()
-        progress(0, "Loading archive")
-        session = (loader or load_session)(entry.archive, entry.on_off, tables, entry.bbcs)
-        if any(other.session is session for other in self.entries.values()):
-            raise ValueError("The loader must return an independent reduction session.")
         mismatch = prepare_reduction(session, plans, provider=provider, allow_grid_mismatch=allow_grid_mismatch,
                                      checkpoint=checkpoint, progress=progress)
         session.clearStack("RHC")

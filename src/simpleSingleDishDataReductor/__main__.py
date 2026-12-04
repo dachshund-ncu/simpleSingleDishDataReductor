@@ -40,6 +40,7 @@ def main() -> None:
         calibrate=not args.nocal,
         history=WorkspaceHistory(),
     )
+    QTimer.singleShot(0, _window.start_calibration_updates)
     QTimer.singleShot(0, _window.check_model_updates)
     app.exec()
 

@@ -14,7 +14,7 @@ from astropy.io import fits
 from astropy.utils import data, iers
 
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
-from simpleSingleDishDataReductor.data.exports import observation_stem
+from simpleSingleDishDataReductor.data.exports import fits_filename
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -595,8 +595,8 @@ def test_async_calibration_refresh_and_preferences(local_observation_environment
         service = Service()
         data.calibration_cache = service
         data.replace_calibration_tables((original,))
-        window.download_caltabs()
-        assert window._calibration_worker is None  # --nocal
+        assert not window.calibrate
+        assert window.download_caltabs_a.isEnabled()
         window.calibrate = True
         data.addToStack(0)
         data.calculateSpectrumFromStack("LHC")
@@ -692,7 +692,7 @@ def _concurrent_observation_result(case, checkpoint=lambda: None, *, loaded=lamb
     filename = None
     if export:
         reducer.saveReducedDataToFits()
-        filename = observation_stem(reducer.obs) + ".fits"
+        filename = fits_filename(reducer.obs)
     return reducer, result, filename
 
 
@@ -769,7 +769,7 @@ def test_concurrent_observations(same_archive, local_observation_environment, mo
             with monkeypatch.context() as patch:
                 patch.chdir(product_directory)
                 actual.saveReducedDataToFits()
-            filename = observation_stem(actual.obs) + ".fits"
+            filename = fits_filename(actual.obs)
         assert actual.bbcs_used == expected.bbcs_used == [3, 2]
         assert actual.saved_calibration == expected.saved_calibration
         assert actual.obs.mjd == expected.obs.mjd
@@ -1053,7 +1053,6 @@ def test_automatic_gui_and_cli_exact_equivalence(
     from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
-    from simpleSingleDishDataReductor.data.batch import output_name
     from simpleSingleDishDataReductor.headless import main
 
     directory = local_observation_environment
@@ -1085,7 +1084,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
             QTest.qWait(5)
         assert window._automation_worker is None
         entry, = window.workspace.entries.values()
-        assert entry.fits_path == gui_dir / output_name(archive_path)
+        assert entry.fits_path == gui_dir / fits_filename(entry.session.obs)
         review = entry.session.polarization_reviews["LHC"]
         assert len(review.decisions) == pairs
         assert {baseline.edge_fraction for baseline in review.accepted_baselines.values()} == {.025}
@@ -1116,7 +1115,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
     assert "Completed 1, failed 1" in caplog.text
     assert "Publishing FITS" in caplog.text
     assert failed_input.name in caplog.text
-    cli_product = cli_dir / output_name(archive_path)
+    cli_product = cli_dir / gui_product.name
     with fits.open(cli_product) as cli_hdus, fits.open(gui_product) as gui_hdus:
         assert cli_hdus[1].header == gui_hdus[1].header
         assert cli_hdus[1].header["NAXIS2"] == channels

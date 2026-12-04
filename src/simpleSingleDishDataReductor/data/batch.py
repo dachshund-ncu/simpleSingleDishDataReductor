@@ -47,19 +47,10 @@ class BatchResult:
     cancelled: bool
 
 
-def output_name(archive):
-    name = archive.name
-    for suffix in (".tar.bz2", ".tbz2", ".bz2"):
-        if name.casefold().endswith(suffix):
-            return name[:-len(suffix)] + ".fits"
-    return name + ".fits"
-
-
 def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
     """Run one candidate at a time and report failures without stopping later work."""
     entries = tuple(workspace.entries.values())
-    inputs = {entry.archive for entry in entries}
-    published = set()
+    protected_destinations = {entry.archive for entry in entries}
     completed = failed = 0
 
     def checkpoint():
@@ -102,14 +93,10 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         message = f"Starting reduction · model bundle {bundle.identity.version}" if bundle else "Starting reduction"
         progress(0, message)
         try:
-            destination = workspace.output_directory / output_name(entry.archive)
-            canonical = destination.resolve()
-            if canonical in inputs or canonical in published:
-                raise FileExistsError(f"FITS destination conflicts with an input or a completed batch output: {destination}")
             path = workspace.reduce(
-                entry, provider=provider, destination=destination, force_overwrite=options.force_overwrite,
+                entry, provider=provider, force_overwrite=options.force_overwrite,
                 allow_grid_mismatch=options.allow_grid_mismatch, loader=load_candidate,
-                checkpoint=checkpoint, progress=progress,
+                checkpoint=checkpoint, progress=progress, batch_destinations=protected_destinations,
             )
         except ReductionCancelled:
             progress(percent_done, "Cancelled before publication", "cancelled")
@@ -118,8 +105,8 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             failed += 1
             progress(100, str(exc) or type(exc).__name__, "failed")
         else:
+            protected_destinations.add(path.resolve())
             completed += 1
-            published.add(canonical)
             summary = ", ".join(f"{pol} {len(review.accepted)}/{len(review.decisions)}"
                                 for pol, review in entry.session.polarization_reviews.items())
             progress(100, f"Accepted pairs {summary}. Wrote {path}", "completed")

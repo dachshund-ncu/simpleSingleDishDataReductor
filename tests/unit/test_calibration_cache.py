@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from threading import Barrier
@@ -17,10 +18,11 @@ URLS = ("https://example.test/left", "https://example.test/right")
 
 
 class Response:
-    def __init__(self, content, status=200, *, length=None, error=None):
+    def __init__(self, content, status=200, *, length=None, error=None, headers=None):
         self.content = content
         self.status_code = status
         self.headers = {"Content-Length": str(len(content) if length is None else length)}
+        self.headers.update(headers or {})
         self.error = error
 
     def __enter__(self):
@@ -123,7 +125,7 @@ def test_interrupted_publication_and_abandoned_file(service, monkeypatch):
             service.refresh()
     assert service.load()[0].generation == first.generation
     assert [p.name for p in service.directory.glob(".dataset-*")] == [".dataset-abandoned"]
-    assert service.refresh()[0].generation != first.generation
+    assert service.refresh()[0].generation == first.generation
 
 
 @pytest.mark.parametrize("damage", ["truncated", "checksum", "pair", "malformed"])
@@ -236,7 +238,8 @@ def test_recovery_keeps_snapshot_published_during_rebuild(service, monkeypatch):
     dataset = json.loads(service.path.read_text())
     del dataset["bands"][0]["tables"][0]["coverage_mjd"]
     service.path.write_text(json.dumps(dataset))
-    refresh_service = CalibrationCache(service.directory, service.sources, get=mock_get)
+    refresh_service = CalibrationCache(service.directory, service.sources,
+                                       get=lambda *a, **k: Response(b"1 5\n"))
     publish = service._publish
 
     def publish_after_refresh(*args, **kwargs):
@@ -247,3 +250,166 @@ def test_recovery_keeps_snapshot_published_during_rebuild(service, monkeypatch):
     recovered, = service.load()
     assert recovered.generation != dataset["generation"]
     assert recovered.generation == service.load()[0].generation
+
+
+def write_local_pair(directory, label, left=LHC, right=RHC):
+    band = directory / label
+    band.mkdir(parents=True, exist_ok=True)
+    (band / "CALTAB_L1").write_bytes(left)
+    (band / "CALTAB_R1").write_bytes(right)
+    return band
+
+
+def test_import_updates_one_band_and_preserves_other_sources(service, tmp_path):
+    with service.sources.open("a") as stream:
+        stream.write(f"\n[high]\nminFreq=8\nmaxFreq=12\nlhcCaltab={URLS[0]}\nrhcCaltab={URLS[1]}\n")
+    previous, _ = service.refresh()
+    old_cache = service.path.read_bytes()
+    service.get = lambda *a, **k: pytest.fail("Local import must stay offline")
+    directory = tmp_path / "local"
+    band = write_local_pair(directory, "low", left=b"1 10\n2 20\n")
+    prepared = service.prepare_import(directory)
+    assert service.path.read_bytes() == old_cache
+    assert prepared["bands"][0]["tables"][0]["coverage_mjd"] == [50001, 50002]
+    # The published contents are the same bytes covered by the preview.
+    (band / "CALTAB_L1").unlink()
+    low, high = service.publish_import(prepared)
+    assert low.coefficient(50001.5, True) == 15
+    assert high.coefficient(50002.25, True) == previous.coefficient(50002.25, True)
+    assert low.generation == high.generation != previous.generation
+    dataset = json.loads(service.path.read_text())
+    local, retained = (entry["tables"][0] for entry in dataset["bands"])
+    assert retained["url"] == URLS[0]
+    assert local["url"] is None
+    assert local["local_path"] == str(band / "CALTAB_L1")
+    assert local["sha256"] == sha256(b"1 10\n2 20\n").hexdigest()
+    assert dataset["imported_at_utc"].endswith("+00:00")
+    assert service.load()[0].coefficient(50001.5, True) == 15
+
+
+@pytest.mark.parametrize("invalid", [None, b"1 -2\n", b"nan 3\n"])
+def test_invalid_local_pair_preserves_cache(service, tmp_path, invalid):
+    service.refresh()
+    original = service.path.read_bytes()
+    band = write_local_pair(tmp_path, "low", right=invalid or RHC)
+    if invalid is None:
+        (band / "CALTAB_R1").unlink()
+    with pytest.raises(ValueError, match="complete LHC/RHC pair|finite"):
+        service.prepare_import(band)
+    assert service.path.read_bytes() == original
+
+
+def test_failed_local_cache_publication_keeps_previous_cache(service, tmp_path, monkeypatch):
+    service.refresh()
+    original = service.path.read_bytes()
+    prepared = service.prepare_import(write_local_pair(tmp_path, "low"))
+
+    def fail(*args):
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(cache_module.os, "replace", fail)
+    with pytest.raises(OSError, match="replacement failed"):
+        service.publish_import(prepared)
+    assert service.path.read_bytes() == original
+
+
+def test_local_import_rejects_overlap_with_retained_band(service, tmp_path):
+    service.refresh()
+    original = service.path.read_bytes()
+    service.sources.write_text(
+        f"[new]\nminFreq=7\nmaxFreq=9\nlhcCaltab={URLS[0]}\nrhcCaltab={URLS[1]}\n"
+    )
+    prepared = service.prepare_import(write_local_pair(tmp_path, "new"))
+    with pytest.raises(ValueError, match="frequency bands overlap"):
+        service.publish_import(prepared)
+    assert service.path.read_bytes() == original
+
+
+def test_daily_checks_persist_timestamps_and_keep_unchanged_generation(service):
+    started = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    now = started
+    service.clock = lambda: now
+    last_modified = "Thu, 03 Dec 2026 10:00:00 GMT"
+    calls = []
+
+    def get(url, **options):
+        calls.append((url, options.get("headers")))
+        if url == URLS[0]:
+            return Response(LHC, headers={"ETag": '"version-1"'})
+        return Response(RHC, headers={"Last-Modified": last_modified})
+
+    service.get = get
+    assert service.refresh_if_due() == timedelta(days=1)
+    first, = service.load()
+    assert service.freshness() == (started, started)
+    assert calls == [(url, None) for url in URLS]
+
+    def unchanged(url, **options):
+        calls.append((url, options["headers"]))
+        return Response(b"", status=304)
+
+    now += timedelta(hours=23)
+    restored = CalibrationCache(service.directory, service.sources, get=unchanged, clock=service.clock)
+    assert restored.refresh_if_due() == timedelta(hours=1)
+    assert len(calls) == 2
+
+    now += timedelta(hours=1)
+    assert restored.refresh_if_due() == timedelta(days=1)
+    assert calls[2:] == [(URLS[0], {"If-None-Match": '"version-1"'}),
+                         (URLS[1], {"If-Modified-Since": last_modified})]
+    assert restored.freshness() == (now, started)
+    assert restored.load()[0].generation == first.generation
+
+    # A conditional response for one polarization can be combined with a fresh body for the other.
+    now += timedelta(days=1)
+    restored.get = lambda url, **options: (Response(b"1 11\n") if url == URLS[0]
+                                            else unchanged(url, **options))
+    restored.refresh_if_due()
+    newest, = restored.load()
+    assert newest.generation != first.generation
+    assert newest.coefficient(50001, True) == 11
+    assert newest.coefficient(50003.5, False) == 9
+    assert restored.freshness() == (now, now)
+
+
+def test_checksums_and_manual_downloads_without_http_validators(service):
+    started = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    now = started
+    service.clock = lambda: now
+    first, = service.refresh()
+    now += timedelta(hours=2)
+    same, = service.refresh()  # Explicit requests bypass the 24-hour schedule.
+    assert same.generation == first.generation
+    assert service.freshness() == (now, started)
+    now += timedelta(days=1)
+    service.refresh_if_due()
+    assert service.load()[0].generation == first.generation
+    assert service.freshness() == (now, started)
+
+
+def test_failed_freshness_check_preserves_snapshot_and_timestamp(service):
+    now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    service.clock = lambda: now
+    service.refresh()
+    original = service.path.read_bytes()
+    freshness = service.freshness()
+    now += timedelta(days=1)
+
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("offline")
+
+    service.get = offline
+    with pytest.raises(ValueError, match="offline"):
+        service.refresh_if_due()
+    assert service.path.read_bytes() == original
+    assert service.freshness() == freshness
+    assert service.load()[0].coefficient(50002.25, True) == 4
+
+
+def test_missing_snapshot_downloads_even_after_recent_check(service):
+    service.refresh()
+    dataset = json.loads(service.path.read_text())
+    dataset["bands"][0]["tables"][0]["text"] = "corrupt contents"
+    service.path.write_text(json.dumps(dataset))
+    service.refresh_if_due()
+    assert service.load()[0].coefficient(50002.25, True) == 4
