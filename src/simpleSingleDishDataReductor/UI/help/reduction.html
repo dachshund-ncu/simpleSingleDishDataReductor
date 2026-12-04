@@ -89,6 +89,11 @@ channel bounds around the regions to use for the baseline. Select
 In the summary, use <b>Fit Polynomial</b> and <b>Perform Fit</b> on the
 velocity plot to edit the stacked spectrum. Keep emission outside the
 fit regions. The order keys run the fit with the active bounds.</p>
+<p>Baseline fits exclude 1% of the channels at each end by default, rounded
+down to whole channels with a minimum of one channel per side. The fit
+uses the remaining finite continuum samples and is evaluated across the
+full spectrum. Use <b>Advanced → Baseline edge exclusion…</b> to change
+the fraction for subsequent fits in the active session.</p>
 
 <h2><a name="channels"></a>Channel removal and interpolation</h2>
 <p>Choose <b>Remove channels</b>, click pairs of bounds and select
@@ -119,6 +124,12 @@ Use <b>Use calibrations</b> to apply an available table factor,
 <b>Set cal coeff manually</b> for a manual factor, or
 <b>Cancel calibrations</b> to restore antenna temperature in K.
 </p>
+<p>For an offline import, choose <b>Advanced → Load caltabs manually…</b>.
+Select a directory containing <tt>CALTAB_M</tt> or <tt>CALTAB_X</tt>,
+or select a band directory directly. Each imported band must contain
+both <tt>CALTAB_L1</tt> and <tt>CALTAB_R1</tt>. Each data row starts
+with MJD minus 50000 and the Jy/K coefficient. Review each table’s
+coverage before confirming. Other valid cached bands are retained.</p>
 <p><b>Disable automatic calibration</b> sets the workspace default for unstarted
 archives. It starts checked with <tt>ssddr --nocal</tt> and unchecked otherwise.
 In the <b>Auto calibration</b> column, a checked box enables automatic calibration
