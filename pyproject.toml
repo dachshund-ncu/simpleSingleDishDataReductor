@@ -26,6 +26,9 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest"]
+packaging = [
+    "pyinstaller==6.21.0",
+]
 
 [project.gui-scripts]
 ssddr = "simpleSingleDishDataReductor.__main__:main"

@@ -8,6 +8,11 @@ from pathlib import Path
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--headless"]:
+        from .headless import main as headless_main
+
+        raise SystemExit(headless_main(sys.argv[2:]))
+
     try:
         release = version("simpleSingleDishDataReductor")
     except PackageNotFoundError:
@@ -15,6 +20,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=f"Data reduction tool for 32-m NCU RT spectral data. Version {release}."
     )
+    parser.add_argument("--version", action="version", version=release)
+    parser.add_argument("--headless", action="help", help="run headless commands (use --headless --help)")
     parser.add_argument("-n", "--nocal", action="store_true", help="disable automatic calibration by default")
     parser.add_argument("-f", "--onoff", action="store_true", help="do an on-off reduction instead of a frequency-switch")
     parser.add_argument("archives", nargs="*", metavar="archive", help=".tar.bz2 observation archives")
@@ -31,7 +38,7 @@ def main() -> None:
     if sys.platform == "linux":
         desktop_id = "pl.umk.astro.ssddr"
         app.setApplicationName(desktop_id)
-        app.setDesktopFileName(desktop_id)
+        app.setDesktopFileName("ssddr" if getattr(sys, "frozen", False) else desktop_id)
         app.setApplicationDisplayName(APP_NAME)
     _window = mainWindowWidget(
         software_path=str(Path(__file__).parent),

@@ -12,6 +12,46 @@ SSDDR reduces spectral observations from the Nicolaus Copernicus University
 
 ## Install and run
 
+### Fedora 44 x86_64 RPM
+
+From the directory containing the RPM, install it with DNF. Open **Simple Single
+Dish Data Reductor** from the Science menu or run `ssddr` in a terminal.
+
+```sh
+sudo dnf install ./ssddr-*.fc44.x86_64.rpm
+ssddr --headless prepare-astronomy
+ssddr --headless --help
+```
+
+Run astronomy preparation with internet access as the user who will run SSDDR.
+It populates Astropy's user cache with IERS B and the JPL DE430 kernel (about
+115 MiB) used by the reader. Astropy also ships IERS and leap-second tables and
+may refresh them online. For offline-only use after priming the cache, set
+`allow_internet = False` under `[utils.data]` and `auto_download = False` under
+`[utils.iers.iers]` in the user's Astropy configuration.
+
+Install a newer RPM with the same DNF command. Run `sudo dnf remove ssddr` to
+uninstall. Preferences, astronomy and calibration caches, model bundles, and
+FITS products stay in their existing locations.
+
+To build on Fedora 44 x86_64, use uv 0.11.7, Git LFS, `rpm-build`, and
+`desktop-file-utils`. The build uses a temporary environment with managed
+Python 3.12.13 and the locked packaging group.
+
+```sh
+git lfs install
+./packaging/linux/build.sh standalone
+./packaging/linux/build.sh rpm
+```
+
+Artifacts are under `dist/fedora44/standalone/ssddr/` and
+`dist/fedora44/rpm/x86_64/`. Use `./packaging/linux/build.sh clean` to remove them.
+The RPM carries third-party notices in `/usr/share/licenses/ssddr`.
+When redistributing the RPM, also provide the corresponding sources required by
+its bundled GPL and LGPL components, including PyQt6, Qt, barycorrpy and fitsio.
+
+### Python checkout
+
 From a checkout of the release, use uv 0.11.7 and Git LFS. SSDDR requires
 Python 3.11 or newer. The checkout selects Python 3.12 by default.
 

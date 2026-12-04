@@ -29,6 +29,8 @@ def add_edge_option(parser):
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "prepare-astronomy":
+        return prepare_astronomy_main(args[1:])
     if args and args[0] == "auto":
         return automatic_main(args[1:])
     if args and args[0] == "models":
@@ -36,8 +38,31 @@ def main(argv=None):
     return manual_main(args)
 
 
+def prepare_astronomy_main(argv):
+    parser = argparse.ArgumentParser(
+        description="Cache IERS B and JPL DE430 for the RT32 observation reader."
+    )
+    parser.parse_args(argv)
+
+    from astropy.coordinates import solar_system_ephemeris
+    from astropy.utils import data, iers
+
+    try:
+        # barycorrpy opens IERS B by URL. Astropy resolves the same DE430
+        # kernel as the reader when it calculates barycentric velocities.
+        path = data.download_file(iers.IERS_B_URL, cache=True)
+        iers.IERS_B.open(path)
+        with solar_system_ephemeris.set("de430"):
+            pass
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Could not prepare astronomy data: {exc}\n")
+    print("IERS B and JPL DE430 are available in the Astropy cache.")
+    return 0
+
+
 def manual_main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.epilog = "Other commands: auto, models, prepare-astronomy. Use COMMAND --help for details."
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--onoff", action="store_true", help="use on-off mode")
