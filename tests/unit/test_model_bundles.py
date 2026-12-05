@@ -148,9 +148,7 @@ def test_failed_replacement_preserves_active(tmp_path, candidate, damage, error)
     assert BundleManager(manager.directory).load().identity == active
 
 
-def test_directory_zip_rollback_and_factory(tmp_path, candidate, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "data")
+def test_directory_zip_rollback_and_factory(tmp_path, candidate, capsys):
     manager = BundleManager()
     factory = manager.load()
     (candidate / "inference.py").write_text("raise AssertionError('Do not execute bundle scripts')\n", encoding="utf-8")

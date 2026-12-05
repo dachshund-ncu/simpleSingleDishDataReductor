@@ -5,6 +5,7 @@ from importlib.resources import files
 
 from PyQt6 import QtCore, QtGui, QtSvg
 
+from ...application import DESKTOP_ID
 from ..appearance import COLORS, current_theme
 
 
@@ -53,6 +54,12 @@ def load_icon(name, theme, *, on_accent=False):
     disabled_color = colors["disabled"].encode("ascii")
     disabled = svg.replace(b"#ffffff", disabled_color).replace(b"#db0000", disabled_color)
     return QtGui.QIcon(_SvgIcon(normal, disabled))
+
+
+@lru_cache(maxsize=1)
+def application_icon():
+    svg = files(__package__).joinpath(f"{DESKTOP_ID}.svg").read_bytes()
+    return QtGui.QIcon(_SvgIcon(svg, svg))
 
 
 def bind_icon(target, name, *, window=False, on_accent=False):

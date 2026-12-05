@@ -20,9 +20,13 @@ dependencies = [
     "requests",
     "platformdirs",
     "onnxruntime>=1.23.2,<2",
+    "packaging",
     "filelock>=3.16",
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git@401ff26360ce2358d5ebc1b7147a6e92bcafdb09"
 ]
+
+[project.urls]
+Repository = "https://github.com/dachshund-ncu/simpleSingleDishDataReductor"
 
 [dependency-groups]
 dev = ["pytest"]

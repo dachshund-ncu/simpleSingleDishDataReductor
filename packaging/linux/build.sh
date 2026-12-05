@@ -21,6 +21,9 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd -- "$root"
+desktop=scripts/pl.umk.astro.ssddr.desktop.in
+icon=$(sed -n 's/^Icon=//p' "$desktop").svg
+icon_resource=simpleSingleDishDataReductor/UI/icons/$icon
 
 case ${1:-} in
     standalone)
@@ -31,10 +34,12 @@ case ${1:-} in
         uv run --locked --no-sync pyinstaller --noconfirm --clean \
             --workpath "$work/build" --distpath "$output/standalone" \
             packaging/pyinstaller/ssddr.spec
+        cmp -- "src/$icon_resource" "$standalone/_internal/$icon_resource"
         mkdir -p -- "$work/data"
         cd -- "$work"
         "$standalone/ssddr" --version
-        XDG_DATA_HOME="$work/data" "$standalone/ssddr" --headless models status
+        XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
+            "$standalone/ssddr" --headless models status
         ;;
     rpm)
         release=${2:-1}
@@ -53,9 +58,8 @@ case ${1:-} in
         fi
         mkdir -p -- "$work/SOURCES"
         tar -C "$output/standalone" -cf "$work/SOURCES/ssddr.tar" ssddr
-        sed -e 's|@SSDDR_EXEC@|/usr/bin/ssddr|' -e 's|^Icon=.*|Icon=ssddr|' \
-            scripts/pl.umk.astro.ssddr.desktop.in > "$work/SOURCES/ssddr.desktop"
-        cp -- src/simpleSingleDishDataReductor/UI/icons/satellite-dish-solid.svg "$work/SOURCES/ssddr.svg"
+        sed 's|@SSDDR_EXEC@|/usr/bin/ssddr|' "$desktop" > "$work/SOURCES/ssddr.desktop"
+        cp -- "$standalone/_internal/$icon_resource" "$work/SOURCES/$icon"
         desktop-file-validate "$work/SOURCES/ssddr.desktop"
         # RPM must resolve system libraries, but private SONAMEs are resolved
         # by the frozen executable and are invisible to other applications.

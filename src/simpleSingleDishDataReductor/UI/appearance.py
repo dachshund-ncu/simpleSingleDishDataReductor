@@ -3,14 +3,12 @@
 import atexit
 from contextlib import ExitStack
 from functools import lru_cache
-from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import as_file, files
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+from ..application import APP_NAME, application_release
 from .preferences import DEFAULT_THEME, THEMES
-
-APP_NAME = "Simple Single Dish Data Reductor"
 
 # Material control colors follow RT4SV++'s light and dark roles.
 ACCENTS = {
@@ -143,10 +141,3 @@ def university_branding(parent):
     layout.addWidget(label)
     widget.setToolTip(f"Nicolaus Copernicus University in Toruń\n{APP_NAME} {application_release()}")
     return widget
-
-
-def application_release():
-    try:
-        return version("simpleSingleDishDataReductor")
-    except PackageNotFoundError:
-        return "unknown"

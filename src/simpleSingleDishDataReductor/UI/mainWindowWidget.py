@@ -9,8 +9,9 @@ from PyQt6.QtWidgets import QMenuBar
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
 from .about import AboutDialog
+from .application_updates import ApplicationUpdateChecker
 from .automation_dialog import AutomationDialog, AutomationProgress, AutomationWorker
-from .appearance import APP_NAME, apply_theme, university_branding
+from .appearance import apply_theme, university_branding
 from .moreEfficentFigureTemplate import templateFigurePG
 from .calibrationUpdate import CalibrationUpdate
 from .preferences import BbcPreferences, THEMES
@@ -38,10 +39,12 @@ from simpleSingleDishDataReductor.data.numerics import channel_mask, effective_f
 from simpleSingleDishDataReductor.data.exports import fits_filename, observation_stem
 from simpleSingleDishDataReductor.data.review import BaselineSettings
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
-from .icons import bind_icon, refresh_icon
+from .icons import application_icon, bind_icon, refresh_icon
+from .update_menu import UpdateMenu
 from .workspace_state import ScanPreview, ViewState, restore_fields, restore_ranges, save_fields, save_ranges
 from .workspace_view import WorkspaceView
 from .recent_workspaces import RecentWorkspacesDialog
+from ..application import APP_NAME
 from ..data.workspace_history import WorkspaceRecord, workspace_settings
 
 
@@ -98,7 +101,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._automation_worker = None
         self._close_after_automation = False
         self._model_dialog = None
-        self._model_notice = None
         self._close_after_model_operation = False
         self.preferences = BbcPreferences() if preferences is None else preferences
         self._selected_bbcs = self.preferences.load()
@@ -113,6 +115,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._calibration_timer.timeout.connect(self._check_calibration_updates)
         self._calibration_session = None
         self._close_after_refresh = False
+        self._application_update = ApplicationUpdateChecker(self)
+        self._application_update.release_changed.connect(self._notify_application_update)
+        self._application_update.manual_feedback.connect(self._show_application_update_feedback)
+        self._application_release = None
 
         # -- initialize ui elements
         self.__declareAndPlaceButtons()
@@ -120,7 +126,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__declareAndPlaceCustomWidgets()
         self.__connectButtonsToSlots()
 
-        bind_icon(self, "satellite-dish-solid", window=True)
+        self.setWindowIcon(application_icon())
         available = self.screen().availableGeometry()
         self.resize(min(1366, available.width()), min(780, available.height() - 48))
         geometry = self.preferences.load_window_geometry()
@@ -196,6 +202,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             event.ignore()
             return
         self._calibration_timer.stop()
+        self._application_update.stop()
         self._save_workspace()
         self.preferences.save_window_geometry(self.saveGeometry())
         event.accept()
@@ -959,25 +966,35 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.isVisible():
             self._model_bundles().check_for_updates()
 
-    def _notify_model_update(self, release):
-        if release is None or self._close_after_model_operation:
-            if self._model_notice is not None:
-                self._model_notice.setVisible(False)
-            return
-        if self._model_notice is None:
-            self._model_notice = self.menuBar().addAction("Model update available", self._show_model_bundles)
-            bind_icon(self._model_notice, "robot-solid")
-            self.menuBar().installEventFilter(self)
-        self._model_notice.setToolTip(f"Model update available\nSegmentation model version {release.version}")
-        self._model_notice.setVisible(True)
+    def _notify_model_update(self, installed, release):
+        self._updates_menu.set_release(self._updates_menu.models, "Segmentation model", installed,
+                                       release.version if release is not None else None, "Open Model bundles.")
 
-    def eventFilter(self, watched, event):
-        if event.type() == QtCore.QEvent.Type.ToolTip and watched is self.menuBar():
-            if self._model_notice is not None and watched.actionAt(event.pos()) is self._model_notice:
-                QtWidgets.QToolTip.showText(event.globalPos(), self._model_notice.toolTip(), watched,
-                                            watched.actionGeometry(self._model_notice))
-                return True
-        return super().eventFilter(watched, event)
+    def check_application_updates(self):
+        if self.isVisible():
+            self._application_update.check()
+
+    def _check_application_updates_manually(self):
+        self._show_application_update_feedback("Checking for application updates…")
+        self._application_update.check(manual=True)
+
+    def _notify_application_update(self, release):
+        self._application_release = release
+        self._updates_menu.set_release(self._updates_menu.application, "Application",
+                                       self._application_update.installed,
+                                       release.version if release is not None else None,
+                                       "Open the official release page.")
+
+    def _open_application_release(self):
+        if self._application_release is not None:
+            url = self._application_update.release_url(self._application_release)
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+
+    def _show_application_update_feedback(self, message):
+        if self.isVisible():
+            menu_bar = self.menuBar()
+            bounds = menu_bar.actionGeometry(self.help_menu.menuAction())
+            QtWidgets.QToolTip.showText(menu_bar.mapToGlobal(bounds.bottomLeft()), message, menu_bar, bounds)
 
     def _model_operation_finished(self):
         if self._close_after_model_operation:
@@ -1020,6 +1037,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.reduction_help_action = QtGui.QAction("Keyboard shortcuts…", self)
         self.help_menu.addAction(self.about_menu_a)
         self.help_menu.addAction(self.reduction_help_action)
+        self.help_menu.addAction("Check for application updates…",
+                                 self._check_application_updates_manually)
 
     def __declareMenu(self):
         """
@@ -1043,7 +1062,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.theme_actions.addAction(action)
             action.triggered.connect(fctls.partial(self.__select_theme, theme))
         menubar.addMenu(self.help_menu)
-        menubar.setCornerWidget(university_branding(menubar))
+        corner = QtWidgets.QWidget(menubar)
+        layout = QtWidgets.QHBoxLayout(corner)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._updates_menu = UpdateMenu(corner, open_release=self._open_application_release,
+                                        open_models=self._show_model_bundles)
+        layout.addWidget(self._updates_menu, alignment=QtCore.Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(university_branding(corner))
+        menubar.setCornerWidget(corner)
 
     def __select_theme(self, theme):
         if theme == self.theme:

@@ -197,27 +197,23 @@ def test_remote_rejects_zip_links_and_excessive_expansion(remote_install, publis
 
 
 def test_rejected_inference_and_preprocessing_preserve_rollback_and_clean_staging(
-        remote_install, publish_model, tmp_path, monkeypatch):
-    from simpleSingleDishDataReductor.ml import repository
+        remote_install, publish_model):
+    from simpleSingleDishDataReductor.directories import app_directories
 
     manager, install = remote_install
-    directory = tmp_path / "downloads"
-    directory.mkdir()
-    with monkeypatch.context() as scoped:
-        temporary = repository.TemporaryDirectory
-        scoped.setattr(repository, "TemporaryDirectory", lambda **kwargs: temporary(dir=directory, **kwargs))
-        active = install()
-        state = manager.status()
-        with pytest.raises(BundleError, match="initialize or smoke-test"):
-            install(publish_model("0.12.0", models={"final_scan_annotator.onnx": b"broken ONNX"}))
-        assert not list(directory.iterdir())
+    directory = app_directories().user_cache_path
+    active = install()
+    state = manager.status()
+    with pytest.raises(BundleError, match="initialize or smoke-test"):
+        install(publish_model("0.12.0", models={"final_scan_annotator.onnx": b"broken ONNX"}))
+    assert not list(directory.iterdir())
 
-        def edit(manifest):
-            manifest["models"]["final"]["preprocessing"]["center"] = "unsupported"
+    def edit(manifest):
+        manifest["models"]["final"]["preprocessing"]["center"] = "unsupported"
 
-        with pytest.raises(BundleError, match="Unsupported preprocessing"):
-            install(publish_model("0.12.0", edit=edit))
-        assert not list(directory.iterdir())
+    with pytest.raises(BundleError, match="Unsupported preprocessing"):
+        install(publish_model("0.12.0", edit=edit))
+    assert not list(directory.iterdir())
     assert manager.status() == state
     assert manager.load().identity == active
 

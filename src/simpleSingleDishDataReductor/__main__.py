@@ -3,8 +3,9 @@
 import argparse
 import logging
 import sys
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+
+from .application import APP_NAME, DESKTOP_ID, application_release
 
 
 def main() -> None:
@@ -13,10 +14,7 @@ def main() -> None:
 
         raise SystemExit(headless_main(sys.argv[2:]))
 
-    try:
-        release = version("simpleSingleDishDataReductor")
-    except PackageNotFoundError:
-        release = "unknown"
+    release = application_release()
     parser = argparse.ArgumentParser(
         description=f"Data reduction tool for 32-m NCU RT spectral data. Version {release}."
     )
@@ -29,16 +27,16 @@ def main() -> None:
 
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication
-    from .UI.appearance import APP_NAME
+    from .UI.icons import application_icon
     from .UI.mainWindowWidget import mainWindowWidget
     from .data.workspace_history import WorkspaceHistory
 
     logging.basicConfig(level=logging.INFO)
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setWindowIcon(application_icon())
     if sys.platform == "linux":
-        desktop_id = "pl.umk.astro.ssddr"
-        app.setApplicationName(desktop_id)
-        app.setDesktopFileName("ssddr" if getattr(sys, "frozen", False) else desktop_id)
+        app.setApplicationName(DESKTOP_ID)
+        app.setDesktopFileName("ssddr" if getattr(sys, "frozen", False) else DESKTOP_ID)
         app.setApplicationDisplayName(APP_NAME)
     _window = mainWindowWidget(
         software_path=str(Path(__file__).parent),
@@ -49,6 +47,7 @@ def main() -> None:
     )
     QTimer.singleShot(0, _window.start_calibration_updates)
     QTimer.singleShot(0, _window.check_model_updates)
+    QTimer.singleShot(0, _window.check_application_updates)
     app.exec()
 
 

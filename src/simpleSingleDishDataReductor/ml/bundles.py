@@ -6,20 +6,21 @@ from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 import json
+import logging
 import os
 from pathlib import Path
 import re
+from shutil import copyfile
 from stat import S_IFDIR, S_IFMT, S_IFREG
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
 from filelock import FileLock
 import numpy as np
-import platformdirs
-
 from ..data.review import ModelIdentity
+from ..directories import LegacyMigration, app_directories, legacy_directories, temporary_cache
 from .segmentation import CPU_PROVIDER, PREPROCESSING_V1, SUPPORTED_LENGTHS, SegmentationModel, preprocess
 
 
@@ -38,6 +39,7 @@ _MAX_ZIP_ENTRIES = 1024
 RESOURCE_LIMITS = {MANIFEST: MAX_MANIFEST, **dict.fromkeys(MODEL_FILES.values(), MAX_MODEL),
                    "LICENSE.txt": MAX_MANIFEST, "ATTRIBUTION.md": MAX_MANIFEST}
 _session_lock = Lock()
+logger = logging.getLogger(__name__)
 
 
 class BundleError(ValueError):
@@ -251,7 +253,7 @@ def _load_sessions(bundle, specs, payloads, remote=False):
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     models = []
     # Resolve any external initializers against an empty directory for remote models.
-    with TemporaryDirectory(prefix="ssddr-onnx-") if remote else nullcontext() as empty:
+    with temporary_cache("onnx-") if remote else nullcontext() as empty:
         if empty is not None:
             options.add_session_config_entry("session.model_external_initializers_file_folder_path", empty)
         for spec, payload in zip(specs, payloads, strict=True):
@@ -283,9 +285,36 @@ class BundleManager:
     """Install from a directory or root-layout ZIP. The active and prior slots publish together."""
 
     def __init__(self, directory=None):
-        self.directory = (Path(platformdirs.user_data_dir("ssddr")) / "models"
-                          if directory is None else Path(directory))
+        self.directory = (app_directories().user_data_path / "models" if directory is None else Path(directory))
         self.state = self.directory / "bundles-v1.zip"
+        self._migration = (LegacyMigration(legacy_directories().user_data_path / "models" / self.state.name,
+                                           self.state) if directory is None else None)
+
+    def migration_pending(self):
+        return self._migration is not None and self._migration.pending()
+
+    def migrate(self):
+        if self._migration is not None:
+            self._migration.run(self._stage_legacy)
+            self._migration = None
+
+    @staticmethod
+    def _stage_legacy(source, staged):
+        copyfile(source, staged)
+        candidate = BundleManager(staged.parent)
+        try:
+            active, previous = candidate._slots()
+            for slot in (active, previous):
+                if slot:
+                    _validate(slot)
+        except BundleError:
+            # An unusable rollback slot must not discard a usable active pair.
+            active, _ = candidate._slots(previous=False)
+            if not active:
+                raise
+            _validate(active)
+            candidate._publish(active, {})
+            logger.warning("Migrated the active model bundle. The damaged rollback slot remains in %s", source)
 
     def _factory(self, *, manifest_only=False):
         try:
@@ -294,6 +323,7 @@ class BundleManager:
             raise BundleError(f"Could not read the packaged factory models. Reinstall SSDDR. {exc}") from exc
 
     def _slots(self, *, previous=True, metadata_only=False):
+        self.migrate()
         try:
             with ZipFile(self.state) as archive:
                 active = _read_zip(archive, "active/", metadata_only=metadata_only)

@@ -2,7 +2,8 @@
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from .appearance import APP_NAME, application_release, university_branding
+from ..application import APP_NAME, application_release, repository_url
+from .appearance import university_branding
 from .icons import bind_icon
 
 
@@ -33,7 +34,7 @@ class AboutDialog(QtWidgets.QDialog):
 
         details = QtWidgets.QFormLayout()
         details.addRow("Author", QtWidgets.QLabel("Michał Durjasz"))
-        repository = "https://github.com/dachshund-ncu/simpleSingleDishDataReductor"
+        repository = repository_url()
         for title, url, label in (
             ("Contact", "mailto:md@astro.umk.pl", "md@astro.umk.pl"),
             ("Project", repository, "GitHub repository"),

@@ -2122,11 +2122,8 @@ def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
 
     from PyQt6.QtWidgets import QFileDialog
 
-    from simpleSingleDishDataReductor.ml import bundles
-
     open_window = workspace_gui.open
     window = open_window(paths=[])
-    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "data")
     source = tmp_path / "bundle"
     source.mkdir()
     for entry in files("simpleSingleDishDataReductor.ml").joinpath("factory").iterdir():
@@ -2155,26 +2152,52 @@ def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
     assert "Version 2.0" in dialog.summary.text()
 
 
+def test_model_dialog_and_cli_open_same_migrated_bundle(workspace_gui, publish_model, tmp_path, capsys):
+    from simpleSingleDishDataReductor.directories import legacy_directories
+    from simpleSingleDishDataReductor.headless import main
+    from simpleSingleDishDataReductor.ml.bundles import BundleManager
+
+    legacy = BundleManager(legacy_directories().user_data_path / "models")
+    archive = tmp_path / "legacy.zip"
+    archive.write_bytes(publish_model().archive)
+    identity = legacy.install(archive)
+    window = workspace_gui.open(paths=[])
+    window._show_model_bundles()
+    dialog = window._model_dialog
+    wait_for_model_operation(dialog)
+    assert f"Version {identity.version}" in dialog.summary.text()
+    assert dialog.manager.status() == legacy.status()
+    assert main(["models", "status"]) == 0
+    assert dialog.manager.status().active.describe() in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypatch, tmp_path,
+def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypatch,
                                                          publish_model, model_http, theme):
     import json
 
-    from PyQt6.QtCore import QEvent, Qt
-    from PyQt6.QtGui import QHelpEvent
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QDesktopServices
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLabel, QToolTip
+    from PyQt6.QtWidgets import QLabel
 
-    from simpleSingleDishDataReductor.ml import bundles, repository
+    from simpleSingleDishDataReductor.UI.application_updates import stable_tag
+    from simpleSingleDishDataReductor.application import application_release
+    from simpleSingleDishDataReductor.ml import repository
 
     published = publish_model()
     catalog_url = repository.ModelRepository()._catalog_url()
     archive_url = published.metadata["archive"]["url"]
     model_http.responses[catalog_url] = json.dumps(published.catalog).encode()
     monkeypatch.setattr(repository.requests, "get", model_http.get)
-    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "models")
 
     window = workspace_gui.open()
+    checks = []
+    monkeypatch.setattr(window._application_update, "check", lambda *, manual=False: checks.append(manual))
+    window.check_application_updates()
+    action = next(a for a in window.help_menu.actions() if a.text() == "Check for application updates…")
+    action.trigger()
+    assert checks == [False, True]
     next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
     select_row(window, 0)
     session = window.data
@@ -2188,6 +2211,17 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
         workspace_gui.app.processEvents()
         return window.minimumSize(), window.minimumSizeHint(), bar.geometry(), indicator.geometry()
 
+    updates = window._updates_menu
+    with_update_slot = layout()
+    policy = updates.sizePolicy()
+    policy.setRetainSizeWhenHidden(False)
+    updates.setSizePolicy(policy)
+    without_update_slot = layout()
+    assert with_update_slot[0].width() <= without_update_slot[0].width()
+    assert with_update_slot[1].width() <= without_update_slot[1].width()
+    policy.setRetainSizeWhenHidden(True)
+    updates.setSizePolicy(policy)
+
     wide = window.width()
     window.resize(window.minimumSizeHint().width(), window.height())
     narrow_layout = layout()
@@ -2195,31 +2229,40 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     dialog = window._model_dialog
     wait_for_model_operation(dialog)
     assert not dialog.isVisible()
-    assert window._model_notice.isVisible()
-    assert window._model_notice.text() == "Model update available"
-    assert "0.11.0" in window._model_notice.toolTip()
+    assert updates.isVisible() and updates.models.isVisible()
+    assert updates.models.text() == "Segmentation model update · 0.1.0 → 0.11.0"
+    assert "Installed version 0.1.0. Available version 0.11.0." in updates.models.toolTip()
+    window._notify_application_update(stable_tag("v99.10"))
+    assert updates.application.text() == f"Application update · {application_release()} → 99.10"
     assert layout() == narrow_layout
+    branding = window.menuBar().cornerWidget().findChild(QLabel, "universityLogo")
+    assert window.menuBar().rect().contains(updates.rect().translated(updates.mapTo(window.menuBar(), updates.rect().topLeft())))
+    assert not updates.rect().translated(updates.pos()).intersects(
+        branding.rect().translated(branding.mapTo(updates.parentWidget(), branding.rect().topLeft()))
+    )
 
     window.resize(wide, window.height())
     wide_layout = layout()
-    window._notify_model_update(None)
+    window._notify_model_update("", None)
     assert layout() == wide_layout
-    window._notify_model_update(dialog.latest)
+    window._notify_model_update("0.1.0", dialog.latest)
     assert layout() == wide_layout
     assert bar.currentMessage() == status
-    menu = window.menuBar()
-    location = menu.actionGeometry(window._model_notice)
-    assert location.isValid() and menu.rect().contains(location)
-    assert not location.intersects(menu.cornerWidget().geometry())
-    assert not window._model_notice.icon().isNull()
+    assert all(not action.icon().isNull() for action in (updates.application, updates.models))
     assert window.data is session
     assert [url for url, _ in model_http.calls] == [catalog_url]
 
-    point = location.center()
-    workspace_gui.app.sendEvent(menu, QHelpEvent(QEvent.Type.ToolTip, point, menu.mapToGlobal(point)))
-    assert "0.11.0" in QToolTip.text()
-    QToolTip.hideText()
-    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=location.center())
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    menu = updates.menu()
+    menu.popup(updates.mapToGlobal(updates.rect().bottomLeft()))
+    workspace_gui.app.processEvents()
+    for action in (updates.application, updates.models):
+        assert menu.rect().contains(menu.actionGeometry(action))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(updates.application).center())
+    assert opened == ["https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v99.10"]
+    menu.popup(updates.mapToGlobal(updates.rect().bottomLeft()))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(updates.models).center())
     assert dialog.isVisible() and not dialog.isModal()
     assert "0.11.0" in dialog.remote_summary.text()
     assert "2026-12-03" in dialog.remote_summary.text()
@@ -2233,7 +2276,7 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     dialog.close()
     window.check_model_updates()
     wait_for_model_operation(dialog)
-    assert window._model_notice.isVisible()
+    assert updates.models.isVisible()
     window._show_model_bundles()
 
     downloading = Event()
@@ -2263,7 +2306,7 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     assert "Remote model bundle" in dialog.summary.text()
     assert "Version 0.11.0" in dialog.summary.text()
     assert not dialog.download.isEnabled()
-    assert not window._model_notice.isVisible()
+    assert updates.isVisible() and updates.application.isVisible() and not updates.models.isVisible()
     dialog.check.click()
     wait_for_model_operation(dialog)
     assert dialog.feedback.text() == "No model updates are available."
@@ -2272,11 +2315,11 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     assert "Factory model bundle" in dialog.summary.text()
 
 
-def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, tmp_path, model_http):
+def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, model_http):
     import requests
     from PyQt6.QtTest import QTest
 
-    from simpleSingleDishDataReductor.ml import bundles, repository
+    from simpleSingleDishDataReductor.ml import repository
 
     started = Event()
     finish = Event()
@@ -2290,7 +2333,6 @@ def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, tm
     catalog_url = repository.ModelRepository()._catalog_url()
     model_http.responses[catalog_url] = unavailable
     monkeypatch.setattr(repository.requests, "get", model_http.get)
-    monkeypatch.setattr(bundles.platformdirs, "user_data_dir", lambda _: tmp_path / "models")
     window = workspace_gui.open()
     window.check_model_updates()
     dialog = window._model_dialog
@@ -2307,7 +2349,7 @@ def test_offline_startup_and_manual_update_result(workspace_gui, monkeypatch, tm
         finish.set()
     wait_for_model_operation(dialog)
     assert dialog.feedback.text() == ""
-    assert window._model_notice is None
+    assert not window._updates_menu.isVisible()
     window._show_model_bundles()
     dialog.check.click()
     wait_for_model_operation(dialog)

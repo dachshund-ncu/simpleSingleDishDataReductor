@@ -50,6 +50,11 @@ The RPM carries third-party notices in `/usr/share/licenses/ssddr`.
 When redistributing the RPM, also provide the corresponding sources required by
 its bundled GPL and LGPL components, including PyQt6, Qt, barycorrpy and fitsio.
 
+To replace the application icon when building from source, replace
+`src/simpleSingleDishDataReductor/UI/icons/pl.umk.astro.ssddr.svg` and rebuild.
+Qt, the local desktop installer, and the standalone and RPM builds use this
+asset.
+
 ### Python checkout
 
 From a checkout of the release, use uv 0.11.7 and Git LFS. SSDDR requires
@@ -115,21 +120,41 @@ provenance in the retained reduction views before using the results scientifical
 uv run --locked --no-sync python -m simpleSingleDishDataReductor.headless auto observation.tar.bz2 --output-dir ./reduced
 ```
 
-## Calibration, model updates and offline use
+## Calibration, updates and offline use
 
 SSDDR updates cached calibration tables automatically when a check is due at
 startup and daily while the GUI is open. Manage this under
 **Advanced → Calibration update settings**. For an offline table import,
 use **Advanced → Load caltabs manually…**.
 
-Model update checks run in the background. Downloads and installations
-require your confirmation in **Advanced → Model bundles…**, where you can also
-install a local bundle, roll back, or restore the factory models.
+The GUI checks for stable SSDDR releases at startup when due and at most
+once per day automatically. Use **Help → Check for application updates…** at
+any time. The **Updates** button shows installed and available versions for
+SSDDR and for segmentation models. The application notice opens the official
+GitHub release page in your browser. Install application updates using your
+usual installation method.
+
+The segmentation model notice opens **Advanced → Model bundles…**, where
+you can confirm a download and installation, install a local bundle, roll
+back, or restore the factory models.
 
 Offline, SSDDR uses cached calibration tables and the installed or factory
 models. The archive reader also needs local astronomy reference data, including
 IERS B and the JPL DE430 ephemeris. Manual calibration and uncalibrated
 FITS export are available.
+
+## User directories
+
+On Linux, configuration and recent workspace metadata live in
+`~/.config/NCU/ssddr/`. Calibration tables and installed model bundles,
+including rollback state, live in `~/.local/share/NCU/ssddr/`. Temporary
+downloads use `~/.cache/NCU/ssddr/`. SSDDR respects XDG directory overrides.
+
+SSDDR automatically migrates legacy preferences, recent workspaces,
+calibration tables, and model bundles when it first opens each resource. If
+the new location already holds a resource, it takes precedence. SSDDR
+retains the legacy files for recovery. Observation archives, FITS products,
+and Astropy caches stay at their existing paths.
 
 ## License and attribution
 

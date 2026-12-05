@@ -12,6 +12,12 @@ from astropy.utils import data, iers
 
 
 @pytest.fixture(autouse=True)
+def user_directories(tmp_path, monkeypatch):
+    for kind in ("CONFIG", "DATA", "CACHE"):
+        monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / kind.lower()))
+
+
+@pytest.fixture(autouse=True)
 def offline(monkeypatch):
     """Fail on network access, including calls outside Astropy."""
     def blocked(*args, **kwargs):

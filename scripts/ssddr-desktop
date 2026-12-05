@@ -84,7 +84,7 @@ while IFS= read -r line; do
     fi
 done < "$script_dir/$app_id.desktop.in" > "$desktop_tmp"
 chmod 644 -- "$desktop_tmp"
-install -m 644 -- "$source_dir/src/simpleSingleDishDataReductor/UI/icons/satellite-dish-solid.svg" "$icon_file"
+install -m 644 -- "$source_dir/src/simpleSingleDishDataReductor/UI/icons/$app_id.svg" "$icon_file"
 touch -- "$theme"
 mv -fT -- "$desktop_tmp" "$desktop_file"
 printf 'Installed application menu entry: %s\n' "$desktop_file"

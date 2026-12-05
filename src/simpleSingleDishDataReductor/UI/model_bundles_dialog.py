@@ -31,7 +31,7 @@ class _ModelOperation(QtCore.QThread):
 
 
 class ModelBundlesDialog(QtWidgets.QDialog):
-    update_changed = QtCore.pyqtSignal(object)
+    update_changed = QtCore.pyqtSignal(str, object)
     idle = QtCore.pyqtSignal()
 
     def __init__(self, parent):
@@ -43,6 +43,8 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         self.latest = None
         self._status = None
         self._worker = None
+        self._migrating = False
+        self._deferred_check = None
 
         layout = QtWidgets.QVBoxLayout(self)
         self.summary = self._label(layout, selectable=True)
@@ -72,7 +74,12 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
         layout.addWidget(close)
-        self.refresh()
+        if self.manager.migration_pending():
+            self._migrating = True
+            self._start(lambda _: self.manager.migrate(), "Migrating installed model bundles…",
+                        self._migration_complete)
+        else:
+            self.refresh()
 
     @staticmethod
     def _label(layout, *, selectable=False):
@@ -109,6 +116,8 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         return None
 
     def refresh(self):
+        if self._migrating:
+            return
         try:
             self._status = self.manager.status()
         except (OSError, ValueError) as exc:
@@ -130,6 +139,8 @@ class ModelBundlesDialog(QtWidgets.QDialog):
                                         f"Published {published} UTC{description}")
         self.remote_summary.setVisible(self.latest is not None)
         self._sync_actions()
+        update = self._update()
+        self.update_changed.emit(self._status.active.version if update is not None else "", update)
 
     def _sync_actions(self):
         for button in (self.check, self.install_dir, self.install_zip):
@@ -164,9 +175,22 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         self.progress.hide()
         self._sync_actions()
         self.idle.emit()
+        if self._deferred_check is not None:
+            manual = self._deferred_check
+            self._deferred_check = None
+            if self.parent().isVisible():
+                self.check_for_updates(manual=manual)
+
+    @QtCore.pyqtSlot(object, str)
+    def _migration_complete(self, _result, error):
+        self._migrating = False
+        self.feedback.setText(error)
+        self.refresh()
 
     def check_for_updates(self, *, manual=False):
         if self.busy:
+            if self._migrating:
+                self._deferred_check = manual
             return
         self._manual_check = manual
         self._start(lambda _: latest_compatible_release(self.repository.fetch()), "Checking for model updates…",
@@ -175,6 +199,7 @@ class ModelBundlesDialog(QtWidgets.QDialog):
     @QtCore.pyqtSlot(object, str)
     def _checked(self, latest, error):
         if error:
+            self.refresh()
             self.feedback.setText(f"Could not check for model updates. {error}" if self._manual_check else "")
             return
         self.latest = latest
@@ -194,7 +219,6 @@ class ModelBundlesDialog(QtWidgets.QDialog):
             else:
                 message = "No model updates are available."
         self.feedback.setText(message if self._manual_check or update is not None else "")
-        self.update_changed.emit(update)
 
     def _confirm(self, message):
         buttons = QtWidgets.QMessageBox.StandardButton
@@ -215,7 +239,6 @@ class ModelBundlesDialog(QtWidgets.QDialog):
     @QtCore.pyqtSlot(object, str)
     def _changed(self, identity, error):
         self.refresh()
-        self.update_changed.emit(self._update())
         if error:
             self.feedback.setText(f"Could not change the active model bundle. {error}")
         else:

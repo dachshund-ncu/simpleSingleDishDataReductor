@@ -6,8 +6,7 @@ from operator import index as integer_index
 from pathlib import Path
 
 import numpy as np
-import platformdirs
-
+from ..directories import app_directories
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, write_fits, write_json
@@ -31,7 +30,7 @@ class dataContainter:
         self.isOnOff = onOff
         self.caltabs = []
         self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
-        self.configDir = platformdirs.user_config_dir('ssddr')
+        self.configDir = str(app_directories().user_config_path)
         self.calibration_cache = calibration_cache
 
         self.bbcs_used = [None, None]
@@ -98,9 +97,7 @@ class dataContainter:
 
     def _calibration_service(self):
         if self.calibration_cache is None:
-            self.calibration_cache = CalibrationCache(
-                Path(self.configDir) / "caltabs", Path(self.DE_CAT) / "caltabPaths.ini"
-            )
+            self.calibration_cache = CalibrationCache(sources=Path(self.DE_CAT) / "caltabPaths.ini")
         return self.calibration_cache
 
     def replace_calibration_tables(self, tables):

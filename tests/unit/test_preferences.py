@@ -133,11 +133,11 @@ def test_recovery_failure_preserves_corrupted_file(tmp_path, monkeypatch):
     assert path.read_bytes() == original
 
 
-def test_packaged_legacy_release_metadata_requires_no_migration(tmp_path, monkeypatch):
-    from simpleSingleDishDataReductor.UI import preferences as module
+def test_packaged_legacy_release_metadata_requires_no_migration():
+    from simpleSingleDishDataReductor.directories import legacy_directories
 
-    monkeypatch.setattr(module.platformdirs, "user_config_dir", lambda _: str(tmp_path))
-    legacy = tmp_path / "config.json"
+    legacy = legacy_directories().user_config_path / "config.json"
+    legacy.parent.mkdir(parents=True)
     legacy.write_text('{\n  "version": 1.14\n}')
     preferences = BbcPreferences()
     assert preferences.load() == (3, 2)

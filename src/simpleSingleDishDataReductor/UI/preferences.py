@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-import platformdirs
 from PyQt6.QtCore import QByteArray, QSettings
+
+from ..directories import LegacyMigration, app_directories, legacy_directories
 
 logger = logging.getLogger(__name__)
 DEFAULT_BBCS = (3, 2)
@@ -55,8 +56,11 @@ def _open_settings(path):
 
 class BbcPreferences:
     def __init__(self, path=None):
-        self.path = (Path(platformdirs.user_config_dir("ssddr")) / "preferences.ini"
-                     if path is None else Path(path))
+        if path is None:
+            self.path = app_directories().user_config_path / "preferences.ini"
+            LegacyMigration(legacy_directories().user_config_path / self.path.name, self.path).run()
+        else:
+            self.path = Path(path)
         self.settings = _open_settings(self.path)
         self._writable = True
         # QSettings parses ordinary INI sections lazily, even after sync().

@@ -13,9 +13,9 @@ from time import monotonic
 from uuid import uuid4
 
 import numpy as np
-import platformdirs
 import requests
 
+from ..directories import LegacyMigration, app_directories, legacy_directories
 from .caltabClass import caltab, frequency_bounds
 
 logger = logging.getLogger(__name__)
@@ -133,12 +133,22 @@ def _parse_dataset(dataset, *, populate_coverage=False):
 
 class CalibrationCache:
     def __init__(self, directory=None, sources=None, *, get=None, clock=None):
-        self.directory = (Path(platformdirs.user_config_dir("ssddr")) / "caltabs"
-                          if directory is None else Path(directory))
+        self.directory = (app_directories().user_data_path / "caltabs" if directory is None else Path(directory))
         self.sources = Path(sources) if sources is not None else Path(__file__).parents[1] / "caltabPaths.ini"
         self.path = self.directory / f"dataset-v{CACHE_VERSION}.json"
+        self._migration = (LegacyMigration(legacy_directories().user_config_path / "caltabs", self.path)
+                           if directory is None else None)
         self.get = get
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    @staticmethod
+    def _stage_legacy(source, staged):
+        legacy = CalibrationCache(source)
+        _, dataset = legacy._load_snapshot(recover=False)
+        if dataset is None:
+            raise ValueError("No valid legacy calibration snapshot or table pairs")
+        # Preserve snapshot provenance, including the paths of local imports.
+        staged.write_text(json.dumps(dataset, allow_nan=False), encoding="utf-8")
 
     def _publish(self, dataset, *, migrate=False, replace_invalid=None):
         temporary = None
@@ -182,6 +192,8 @@ class CalibrationCache:
         return tables
 
     def _load_snapshot(self, *, recover):
+        if self._migration is not None:
+            self._migration.run(self._stage_legacy)
         original = None
         try:
             original = self.path.read_bytes()

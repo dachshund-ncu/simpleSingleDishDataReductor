@@ -9,11 +9,12 @@ from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
-from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import requests
+
+from ..directories import temporary_cache
 
 from .bundles import INFERENCE_COMPATIBILITY_VERSION, MAX_ARCHIVE_BYTES, MODEL_FILES, RemoteBundle
 
@@ -243,7 +244,7 @@ class ModelRepository:
             if progress is not None:
                 progress(message, received, total)
 
-        with TemporaryDirectory(prefix="ssddr-model-") as directory:
+        with temporary_cache("model-") as directory:
             path = Path(directory) / "bundle.zip"
             message = f"Downloading version {release.version}…"
             report(message, 0, release.archive_size)

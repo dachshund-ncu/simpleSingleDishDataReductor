@@ -42,7 +42,8 @@ jobs:
           cd "$smoke"
           env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/ssddr --help
           env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/python -m simpleSingleDishDataReductor --help
-          XDG_DATA_HOME="$smoke/data" venv/bin/python - "${sdist[0]}" <<'PY'
+          QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$smoke/config" XDG_DATA_HOME="$smoke/data" \
+            XDG_CACHE_HOME="$smoke/cache" venv/bin/python - "${sdist[0]}" <<'PY'
           from importlib.metadata import distribution
           from importlib.resources import files
           from importlib.util import find_spec
@@ -50,9 +51,17 @@ jobs:
           from tarfile import open as open_tar
 
           import numpy as np
+          from PyQt6.QtCore import QSize
+          from PyQt6.QtWidgets import QApplication
 
+          from simpleSingleDishDataReductor.application import DESKTOP_ID, application_release, repository_url
+          from simpleSingleDishDataReductor.UI.icons import application_icon
           from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
+          app = QApplication([])
+          assert not application_icon().pixmap(QSize(32, 32)).isNull()
+          assert application_release() == distribution("simpleSingleDishDataReductor").version
+          assert repository_url() == "https://github.com/dachshund-ncu/simpleSingleDishDataReductor"
           package = files("simpleSingleDishDataReductor")
           assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
           ui = package.joinpath("UI")
@@ -60,7 +69,7 @@ jobs:
               assert "QPushButton" in ui.joinpath("styles", f"{theme}.qss").read_text(encoding="utf-8")
           assert ui.joinpath("branding", "logo-umk-en.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
           assert ui.joinpath("branding", "RT4SVPP-LICENSE.md").is_file()
-          for icon in ("satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
+          for icon in (DESKTOP_ID, "satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
                        "weight-scale-solid-white", "weight-scale-solid-red"):
               assert "<svg" in ui.joinpath("icons", f"{icon}.svg").read_text(encoding="utf-8")
           assert any(

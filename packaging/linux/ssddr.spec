@@ -13,7 +13,7 @@ URL:            https://github.com/dachshund-ncu/simpleSingleDishDataReductor
 Packager:       Michał Durjasz <md@astro.umk.pl>
 Source0:        ssddr.tar
 Source1:        ssddr.desktop
-Source2:        ssddr.svg
+Source2:        pl.umk.astro.ssddr.svg
 ExclusiveArch:  x86_64
 # Used by TLS, Qt's X11 keyboard support and graphics plugins loaded at runtime.
 Requires:       ca-certificates
@@ -37,7 +37,7 @@ install -d %{buildroot}/opt/ssddr %{buildroot}%{_bindir}
 cp -a ssddr _internal %{buildroot}/opt/ssddr/
 ln -s ../../opt/ssddr/ssddr %{buildroot}%{_bindir}/ssddr
 install -Dm644 %{SOURCE1} %{buildroot}%{_datadir}/applications/ssddr.desktop
-install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/ssddr.svg
+install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/pl.umk.astro.ssddr.svg
 install -d %{buildroot}%{_licensedir}/%{name}
 mv %{buildroot}/opt/ssddr/_internal/licenses/* %{buildroot}%{_licensedir}/%{name}/
 rmdir %{buildroot}/opt/ssddr/_internal/licenses
@@ -46,5 +46,5 @@ rmdir %{buildroot}/opt/ssddr/_internal/licenses
 /opt/ssddr
 %{_bindir}/ssddr
 %{_datadir}/applications/ssddr.desktop
-%{_datadir}/icons/hicolor/scalable/apps/ssddr.svg
+%{_datadir}/icons/hicolor/scalable/apps/pl.umk.astro.ssddr.svg
 %license %{_licensedir}/%{name}
