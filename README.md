@@ -213,3 +213,11 @@ and produces `SHA256SUMS.txt` after the source and package jobs pass.
 The release maintainer verifies the artifacts and corresponding source
 and publishes the GitHub Release manually. See
 [Tagged installer builds](AGENTS.md#tagged-installer-builds).
+
+
+## Publish a new version
+```bash
+version=$(python3 packaging/release_assets.py version)
+git tag -a "v$version" -m "SSDDR $version"
+git push origin "refs/tags/v$version"
+```
