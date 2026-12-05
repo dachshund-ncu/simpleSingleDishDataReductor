@@ -84,7 +84,39 @@ jobs:
               for entry in distribution("simpleSingleDishDataReductor").entry_points
           )
           factory = package.joinpath("ml", "factory")
+          dist = distribution("simpleSingleDishDataReductor")
+          license_files = set(dist.metadata.get_all("License-File", []))
+          assert {
+              "LICENSE",
+              "THIRD_PARTY_NOTICES.md",
+              "packaging/linux/Font-Awesome-CC-BY-4.0",
+              "packaging/licenses/CC-BY-4.0",
+              "src/simpleSingleDishDataReductor/UI/branding/RT4SVPP-LICENSE.md",
+              "src/simpleSingleDishDataReductor/UI/icons/lucide/LICENSE",
+              "src/simpleSingleDishDataReductor/ml/factory/LICENSE.txt",
+          } <= license_files
+          for name in license_files:
+              [installed] = [path for path in dist.files if str(path).endswith(".dist-info/licenses/" + name)]
+              assert installed.locate().stat().st_size
           with open_tar(sys.argv[1]) as archive:
+              members = {member.name.split("/", 1)[1]: member for member in archive.getmembers() if "/" in member.name}
+              for name in license_files | {
+                  "packaging/licenses/CFITSIO-4.6.4",
+                  "packaging/licenses/ICU-73.2",
+                  "packaging/licenses/LGPL-2.1",
+                  "packaging/licenses/OpenSSL-3.5",
+                  "packaging/licenses/PINT",
+                  "packaging/licenses/PyInstaller-6.21.0",
+                  "packaging/licenses/PyInstaller-hooks-contrib-2026.10",
+                  "packaging/licenses/Qt-PDF-6.11.0",
+                  "packaging/licenses/bzip2-1.0.6",
+                  "packaging/licenses/flatbuffers-25.12.19",
+                  "packaging/licenses/libyaml-0.2.5",
+                  "packaging/licenses/webencodings-0.5.1",
+                  "packaging/licenses/zlib-1.3.2",
+                  "uv.lock",
+              }:
+                  assert members[name].size
               for name in ("manifest.json", "scan_annotator.onnx", "final_scan_annotator.onnx",
                            "LICENSE.txt", "ATTRIBUTION.md"):
                   [member] = [item for item in archive.getmembers() if item.name.endswith("/ml/factory/" + name)]

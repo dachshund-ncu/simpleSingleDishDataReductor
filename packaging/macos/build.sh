@@ -74,7 +74,8 @@ for key, expected in {
 if (app / "Contents/Resources" / info["CFBundleIconFile"]).read_bytes()[:4] != b"icns":
     raise SystemExit("Missing native application icon")
 PY
-"$python" packaging/verify_frozen.py "$exe" --astronomy "${SSDDR_ASTRONOMY:-if-available}"
+"$python" packaging/verify_frozen.py "$exe" --astronomy "${SSDDR_ASTRONOMY:-if-available}" \
+    --licenses "$app/Contents/Resources/licenses"
 hdiutil detach "$mount"
 mounted=0
 mkdir -p dist/installers

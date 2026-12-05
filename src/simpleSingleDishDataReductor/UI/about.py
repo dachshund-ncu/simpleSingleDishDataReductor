@@ -38,7 +38,8 @@ class AboutDialog(QtWidgets.QDialog):
         for title, url, label in (
             ("Contact", "mailto:md@astro.umk.pl", "md@astro.umk.pl"),
             ("Project", repository, "GitHub repository"),
-            ("License", f"{repository}/blob/HEAD/LICENSE", "MIT License"),
+            ("Source license", f"{repository}/blob/HEAD/LICENSE", "MIT License"),
+            ("Third-party licenses", f"{repository}/blob/HEAD/THIRD_PARTY_NOTICES.md", "Qt, PyQt and other dependencies"),
         ):
             link = QtWidgets.QLabel()
             self._links.append((link, url, label))

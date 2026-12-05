@@ -25,8 +25,14 @@ desktop-file-validate "$desktop"
 install -Dm644 "src/$icon" "$stage/usr/share/icons/hicolor/scalable/apps/pl.umk.astro.ssddr.svg"
 
 doc=$stage/usr/share/doc/ssddr
-install -Dm644 LICENSE "$doc/copyright"
-mv "$stage/opt/ssddr/_internal/licenses" "$doc/licenses"
+install -d "$doc"
+{
+    printf '%s\n\n' 'The following MIT license covers the original SSDDR source code.' \
+        'The standalone package includes PyQt6, Qt and other third-party components.' \
+        'See licenses/THIRD_PARTY_NOTICES.md for their terms and source availability.'
+    cat LICENSE
+} > "$doc/copyright"
+ln -s /opt/ssddr/_internal/licenses "$doc/licenses"
 installed_size=$(du -sk "$stage" | cut -f1)
 depends=$(printf '%s, ' "${ubuntu_runtime[@]}")
 cat > "$stage/DEBIAN/control" <<CONTROL

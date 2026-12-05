@@ -103,6 +103,16 @@
   Build verification covers metadata, startup, CLI help and factory inference.
   It also covers offline reduction and FITS export when IERS B and DE430
   are available. Test desktop integration separately on clean user systems.
+  Windows x86_64 is a build target with unresolved release CI verification.
+
+- Preserve the root MIT license for SSDDR's original source and the distinct
+  licenses of all bundled components. Keep
+  [Third-party notices and source availability](THIRD_PARTY_NOTICES.md) current.
+  The PyInstaller build collects notices from the analyzed payload, adds
+  supplemental notices and records the component versions and native paths.
+  Native installer verification checks those resources at the installed
+  locations. Check the source archive, wheel and relevant installer inventories
+  whenever packaging inputs change.
 
 ## Tagged installer builds
 
@@ -123,7 +133,15 @@
   job requires every package and the source test job to succeed. Retrieve
   the eight installers and `SHA256SUMS.txt` from the successful run. Use
   **Re-run failed jobs** to retain successful target artifacts.
-- Create the GitHub Release manually against the same tag, write its notes,
-  attach the verified files manually and publish when ready. Include the
-  corresponding sources required by the bundled GPL and LGPL components
-  when distributing the installers.
+- Before public distribution, obtain the license and asset decisions listed in
+  the third-party notices. Reconcile each final artifact's native inventory
+  with its notices and matching source. Verify the Qt replacement procedure,
+  finalize the combined GPLv3 distribution notice, and prepare the exact
+  corresponding source with the inputs and scripts needed to rebuild and
+  install the covered binaries. Keep the source download accessible alongside
+  the binaries. The release workflow verifies packages and checksums. The
+  maintainer supplies and verifies the associated sources and directions.
+- Create the GitHub Release manually against the same tag. Attach the eight
+  verified installers and `SHA256SUMS.txt`, attach corresponding source or
+  identify its equally accessible download location in the release notes,
+  and publish after the licensing and verification requirements are met.

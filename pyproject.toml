@@ -10,6 +10,15 @@ authors = [
     { name = "Michał Durjasz", email = "md@astro.umk.pl" }
 ]
 readme = "README.md"
+license-files = [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "packaging/linux/Font-Awesome-CC-BY-4.0",
+    "packaging/licenses/CC-BY-4.0",
+    "src/simpleSingleDishDataReductor/UI/branding/RT4SVPP-LICENSE.md",
+    "src/simpleSingleDishDataReductor/UI/icons/lucide/LICENSE",
+    "src/simpleSingleDishDataReductor/ml/factory/LICENSE.txt",
+]
 requires-python = ">=3.11"
 dependencies = [
     "PyQt6",
@@ -41,6 +50,9 @@ ssddr = "simpleSingleDishDataReductor.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/simpleSingleDishDataReductor"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"uv.lock" = "uv.lock"
 
 [tool.hatch.metadata]
 allow-direct-references = true

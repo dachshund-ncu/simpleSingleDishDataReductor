@@ -78,11 +78,15 @@ else
         /usr/share/icons/hicolor/scalable/apps/pl.umk.astro.ssddr.svg
     if [[ $ID == ubuntu ]]; then
         # Ubuntu's minimal image can discard documentation at install time.
-        cmp LICENSE /usr/share/doc/ssddr/copyright
+        tail -n "$(wc -l < LICENSE)" /usr/share/doc/ssddr/copyright | cmp LICENSE -
+        licenses=/opt/ssddr/_internal/licenses
         dpkg-deb --fsys-tarfile "$package" |
-            tar -xOf - ./usr/share/doc/ssddr/licenses/SSDDR/LICENSE | cmp LICENSE -
+            tar -tvf - ./usr/share/doc/ssddr/licenses | grep -F -- " ./usr/share/doc/ssddr/licenses -> $licenses"
+        dpkg-deb --fsys-tarfile "$package" |
+            tar -xOf - ".$licenses/SSDDR/LICENSE" | cmp LICENSE -
     else
-        cmp LICENSE /usr/share/licenses/ssddr/SSDDR/LICENSE
+        licenses=/usr/share/licenses/ssddr
+        cmp LICENSE "$licenses/SSDDR/LICENSE"
     fi
     for path in /opt/ssddr/_internal/documentation/README.md \
         /opt/ssddr/_internal/PyQt6/Qt6/plugins/platforms/libqxcb.so; do
@@ -103,5 +107,5 @@ else
         runner=("$(runuser -u verifier -- uv python find --managed-python 3.12.13)")
     fi
     runuser -u verifier -- xvfb-run -a "${runner[@]}" packaging/verify_frozen.py /usr/bin/ssddr \
-        --qt-platform xcb --astronomy "$SSDDR_ASTRONOMY"
+        --qt-platform xcb --astronomy "$SSDDR_ASTRONOMY" --licenses "$licenses"
 fi

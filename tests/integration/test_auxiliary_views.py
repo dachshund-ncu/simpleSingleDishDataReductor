@@ -77,7 +77,9 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         )
         assert not about.findChild(QLabel, "universityLogo").pixmap().isNull()
         links = [label for label in about.findChildren(QLabel) if label.openExternalLinks()]
-        assert len(links) == 3
+        assert len(links) == 4
+        assert any("/blob/HEAD/LICENSE" in link.text() and "MIT License" in link.text() for link in links)
+        assert any("/blob/HEAD/THIRD_PARTY_NOTICES.md" in link.text() for link in links)
 
         guide = files("simpleSingleDishDataReductor.UI").joinpath("help", "reduction.html")
         assert "Applicable view" in guide.read_text(encoding="utf-8")

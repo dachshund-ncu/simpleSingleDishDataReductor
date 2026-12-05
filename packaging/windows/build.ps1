@@ -35,6 +35,11 @@ try {
     if (-not $iscc) {
         $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
     }
+    $innoVersion = (Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion
+    @(
+        "Inno Setup compiler version $innoVersion"
+        'Upstream licensing and credits https://jrsoftware.org/isinfo.php'
+    ) | Set-Content -LiteralPath "$work/dist/ssddr/_internal/licenses/Inno-Setup.txt" -Encoding utf8
     $baseName = [IO.Path]::GetFileNameWithoutExtension($filename)
     $defines = @("/DAppVersion=$version", "/DBundle=$work/dist/ssddr", "/DIcon=$work/icons/ssddr.ico",
                  "/DOutputDir=$work", "/DOutputName=$baseName")
@@ -85,8 +90,9 @@ try {
         # copies of the direct dependencies of the locked ONNX Runtime wheel.
         Get-Item "$internal/msvcp140.dll", "$internal/msvcp140_1.dll",
                  "$internal/vcruntime140.dll", "$internal/vcruntime140_1.dll",
-                 "$internal/documentation/README.md", "$internal/licenses/SSDDR/LICENSE" | Out-Null
-        & $python packaging/verify_frozen.py $exe --astronomy $Astronomy
+                 "$internal/documentation/README.md", "$internal/licenses/SSDDR/LICENSE",
+                 "$internal/licenses/Inno-Setup.txt" | Out-Null
+        & $python packaging/verify_frozen.py $exe --astronomy $Astronomy --licenses "$internal/licenses"
     } finally {
         if ($uninstaller) {
             $remove = Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait

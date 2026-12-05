@@ -1,6 +1,6 @@
 # SSDDR — Simple Single Dish Data Reductor
 
-SSDDR reduces spectral observations from the Nicolaus Copernicus University
+SSDDR 1.30 reduces spectral observations from the Nicolaus Copernicus University
 32 m radio telescope in frequency-switch and on-off modes.
 
 - Manage multiple observation archives and resume or revise reductions in one workspace.
@@ -12,8 +12,10 @@ SSDDR reduces spectral observations from the Nicolaus Copernicus University
 
 ## Install and run
 
-Choose the installer matching your operating system and CPU from the GitHub
-release. The installers include Python, Qt, and the factory models.
+The [GitHub Releases page](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases)
+hosts published installers. The standalone build targets below include Python,
+Qt, and the factory models. Windows packaging targets x86_64 and its CI
+verification remains unresolved.
 
 | Platform | Installer | Installation |
 | --- | --- | --- |
@@ -71,12 +73,16 @@ git lfs install
 Open **Simple Single Dish Data Reductor** from the application menu. Run
 `./scripts/ssddr-desktop update` from a newer checkout to upgrade or use
 `./scripts/ssddr-desktop uninstall` to remove the launcher and installed tool.
+Use the locked checkout commands above for a reproducible environment.
+For native installer build commands and prerequisites, see
+[Standalone packaging](AGENTS.md#standalone-packaging).
 
 ## Reduce an observation
 
 1. Choose **Add observation archives…** and select one or more `.tar.bz2`
    archives. Set the observing mode for each archive and choose **Start reduction**.
-2. Check the LHC and RHC BBCs. Inspect scans, fit their baselines, and accept
+2. Check the LHC and RHC BBCs. The defaults are LHC BBC 3 and RHC BBC 4,
+   with one-based slots. Inspect scans, fit their baselines, and accept
    scans into the stack. Review and edit the LHC summary, then confirm it and
    repeat for RHC.
 3. Choose **Finish reduction** in the RHC summary to publish FITS. Outputs
@@ -87,6 +93,18 @@ Use **Back to workspace** to switch archives. **Resume reduction** restores
 in-progress work during the current run. **Review reduction** opens completed
 spectra. While the reduction session is retained, **Edit LHC** and **Edit RHC**
 let you revise either polarization and publish an updated FITS product.
+The recent workspace can reopen completed entries whose FITS outputs still
+exist. Scan decisions, drafts and review details live in memory during the
+current run. **Reset reduction** discards retained work and unlocks entry
+settings while retaining the exported FITS file.
+
+FITS uses the LHC reference grid for the shared axes and combines
+corresponding channels into Stokes I and V. Manual reduction warns about
+equal-size grid mismatches. Headless reduction requires explicit permission
+for those mismatches. Incompatible dimensions or mixed K and Jy prevent a
+combined FITS export. Revisions replace a published result only after the
+new file is written successfully. The default name includes the observation
+MJD rounded to four decimal places with the decimal point removed.
 
 You can also open an archive directly. Frequency-switch is the default.
 Use `--onoff` for on-off observations or `--nocal` to disable automatic
@@ -95,6 +113,7 @@ flux calibration by default.
 ```sh
 uv run --locked --no-sync ssddr --onoff observation.tar.bz2
 uv run --locked --no-sync ssddr --help
+uv run --locked --no-sync python -m simpleSingleDishDataReductor --help
 ```
 
 Open **Help → Keyboard shortcuts…** in the app or see the
@@ -106,19 +125,37 @@ The scan view is available in [light](docs/screenshots/light-scan.png) and
 
 In the workspace, choose **Auto reduce selected** or **Auto reduce all**.
 Frequency-switch uses scan and final-spectrum segmentation. On-off uses scan
-segmentation and the averaged spectrum. Review the labels, fit masks and model
+segmentation and the averaged spectrum. Both factory ONNX models use CPU
+ONNX Runtime and NumPy preprocessing. Review the labels, fit masks and model
 provenance in the retained reduction views before using the results scientifically.
 
 ```sh
-uv run --locked --no-sync python -m simpleSingleDishDataReductor.headless auto observation.tar.bz2 --output-dir ./reduced
+uv run --locked --no-sync ssddr --headless auto observation.tar.bz2 --output-dir ./reduced
+```
+
+For an explicit scan selection and baseline fit, use headless reduction
+with an archive, output path, accepted pair numbers and continuum ranges.
+The optional `--factors` supplies manual Jy/K factors. Automatic batches
+default to uncalibrated output and offer `--calibration table` and
+`--calibration endpoint`. Headless outputs protect existing files by default.
+
+```sh
+uv run --locked --no-sync ssddr --headless observation.tar.bz2 output.fits --accept 1 2 --baseline 100 300
+uv run --locked --no-sync python -m simpleSingleDishDataReductor.headless --help
+uv run --locked --no-sync ssddr --headless models --help
 ```
 
 ## Calibration, updates and offline use
 
 SSDDR updates cached calibration tables automatically when a check is due at
-startup and daily while the GUI is open. Manage this under
+startup and daily while the GUI is open, with hourly retries after failures.
+Manage this under
 **Advanced → Calibration update settings**. For an offline table import,
 use **Advanced → Load caltabs manually…**.
+During manual reduction, SSDDR checks table coverage for the selected BBCs.
+It interpolates within coverage and uses the nearest available endpoint for
+a finite date outside coverage. You can skip the download, apply a manual
+calibration factor, or export uncalibrated spectra.
 
 The GUI checks for stable SSDDR releases at startup when due and at most
 once per day automatically. Use **Help → Check for application updates…** at
@@ -129,7 +166,10 @@ usual installation method.
 
 The segmentation model notice opens **Advanced → Model bundles…**, where
 you can confirm a download and installation, install a local bundle, roll
-back, or restore the factory models.
+back, or restore the factory models. The configured catalog offers stable
+compatible bundles. SSDDR verifies download size and SHA-256 before
+activation. Headless model management provides status, local installation,
+rollback and factory restoration.
 
 Offline, SSDDR uses cached calibration tables and the installed or factory
 models. The archive reader also needs local astronomy reference data, including
@@ -142,6 +182,11 @@ On Linux, configuration and recent workspace metadata live in
 `~/.config/NCU/ssddr/`. Calibration tables and installed model bundles,
 including rollback state, live in `~/.local/share/NCU/ssddr/`. Temporary
 downloads use `~/.cache/NCU/ssddr/`. SSDDR respects XDG directory overrides.
+On macOS, configuration and persistent data are under
+`~/Library/Application Support/NCU/ssddr/` and cache files are under
+`~/Library/Caches/NCU/ssddr/`. On Windows, configuration and persistent
+data use `%LOCALAPPDATA%\NCU\ssddr\` and the cache uses its `Cache`
+subdirectory.
 
 The GUI, command line, and standalone builds use the same directories. A
 fresh installation starts with default preferences, an empty recent workspace
@@ -151,8 +196,20 @@ own paths.
 
 ## License and attribution
 
-SSDDR was developed at the Nicolaus Copernicus University Institute of Astronomy
-and is distributed under the [MIT License](LICENSE). See the
-[branding attribution](src/simpleSingleDishDataReductor/UI/branding/README.md),
-[Lucide icon license](src/simpleSingleDishDataReductor/UI/icons/lucide/LICENSE)
-and [factory model attribution](src/simpleSingleDishDataReductor/ml/factory/ATTRIBUTION.md).
+SSDDR was developed at the Nicolaus Copernicus University Institute of
+Astronomy. Its original source code carries the [MIT license](LICENSE).
+Standalone distributions using the public PyQt6 wheels require GPLv3
+terms for the combined application and carry third-party notices and
+source availability obligations. See [Third-party notices and source
+availability](THIRD_PARTY_NOTICES.md) for asset provenance, installed
+notice locations and outstanding release requirements.
+
+## Release builds
+
+GitHub Actions runs source verification on Python 3.11 and 3.12. The
+**Release installers** workflow accepts a matching version tag or a
+manual branch run. It builds and verifies the eight targets independently
+and produces `SHA256SUMS.txt` after the source and package jobs pass.
+The release maintainer verifies the artifacts and corresponding source
+and publishes the GitHub Release manually. See
+[Tagged installer builds](AGENTS.md#tagged-installer-builds).

@@ -8,7 +8,7 @@ Name:           ssddr
 Version:        %{ssddr_version}
 Release:        %{ssddr_release}%{?dist}
 Summary:        Reduce single-dish radio telescope observations
-License:        GPL-3.0-only AND LGPL-3.0-only AND GPL-2.0-or-later AND MIT AND BSD-2-Clause AND BSD-3-Clause AND 0BSD AND PSF-2.0 AND Python-2.0.1 AND Apache-2.0 AND MPL-2.0 AND Zlib AND BSL-1.0 AND CC-BY-4.0 AND CC0-1.0
+License:        GPL-3.0-only AND LGPL-3.0-only AND GPL-2.0-or-later AND (GPL-3.0-or-later WITH GCC-exception-3.1) AND LGPL-2.1-or-later AND MIT AND ISC AND BSD-2-Clause AND BSD-3-Clause AND 0BSD AND PSF-2.0 AND Python-2.0.1 AND Apache-2.0 AND MPL-2.0 AND Zlib AND BSL-1.0 AND CC-BY-4.0 AND CC0-1.0 AND CFITSIO AND bzip2-1.0.6 AND Unicode-DFS-2016 AND FTL AND IJG AND Libpng-2.0
 URL:            https://github.com/dachshund-ncu/simpleSingleDishDataReductor
 Packager:       Michał Durjasz <md@astro.umk.pl>
 Source0:        ssddr.tar

@@ -1,9 +1,14 @@
 from importlib.metadata import distribution, packages_distributions
+import json
 import os
 from pathlib import Path
+import platform
+import ssl
 import sys
 import sysconfig
+import zlib
 
+from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 spec_dir = Path(SPECPATH)
@@ -54,26 +59,73 @@ modules |= {path.split("/")[0].split(".")[0] for path, *_ in a.binaries + a.data
 projects = {project for module in modules for project in owners.get(module, ())}
 projects.update(("PyQt6", "PyQt6-Qt6", "PyQt6-sip"))
 notices = [
+    ("licenses/THIRD_PARTY_NOTICES.md", str(root / "THIRD_PARTY_NOTICES.md"), "DATA"),
     ("licenses/SSDDR/LICENSE", str(root / "LICENSE"), "DATA"),
     ("licenses/SSDDR/Lucide-LICENSE", str(src / "UI/icons/lucide/LICENSE"), "DATA"),
     ("licenses/SSDDR/Font-Awesome-CC-BY-4.0", str(root / "packaging/linux/Font-Awesome-CC-BY-4.0"), "DATA"),
+    ("licenses/SSDDR/CC-BY-4.0", str(root / "packaging/licenses/CC-BY-4.0"), "DATA"),
 ]
 for directory in ("UI/branding", "ml/factory"):
     notices.extend((f"licenses/SSDDR/{Path(directory).name}/{path.name}", str(path), "DATA")
                    for path in (src / directory).glob("*.md"))
     notices.extend((f"licenses/SSDDR/{Path(directory).name}/{path.name}", str(path), "DATA")
                    for path in (src / directory).glob("LICENSE*"))
-for project in sorted(projects):
+distributions = {}
+for project in sorted(projects, key=str.casefold):
     dist = distribution(project)
     project = dist.metadata["Name"]
+    if project == package:
+        continue
+    paths = []
     for path in dist.files or ():
-        is_notice = path.name.upper().startswith(
-            ("LICENSE", "LICENCE", "COPYING", "NOTICE", "THIRDPARTYNOTICES", "AUTHORS")
+        name = path.name.upper()
+        is_notice = name.startswith(
+            ("LICENSE", "LICENCE", "COPYING", "NOTICE", "THIRDPARTYNOTICES", "COPYRIGHT", "AUTHORS")
+        ) or name.endswith(("_LICENSE", "_LICENCE", "_LICENSE.MD", "_LICENSE.TXT")) or name.startswith(
+            "CC-BY LICENSE"
         ) or any(part.lower() == "licenses" for part in path.parts[:-1])
         if ".." not in path.parts and not path.is_absolute() and is_notice:
             source = dist.locate_file(path)
             if source.is_file():
-                notices.append((f"licenses/{project}/{path}", str(source), "DATA"))
+                paths.append(f"{project}/{path}")
+                notices.append((f"licenses/{paths[-1]}", str(source), "DATA"))
+    distributions[project] = {"version": dist.version, "notices": sorted(paths)}
+
+# These embedded components are absent from their wheel's notice files (or,
+# for the bootloader and runtime hooks, are not discovered as imports).
+supplements = {
+    "barycorrpy": ("PINT",),
+    "cryptography": ("OpenSSL-3.5",),
+    "fitsio": ("CFITSIO-4.6.4",),
+    "flatbuffers": ("flatbuffers-25.12.19",),
+    "PyYAML": ("libyaml-0.2.5",),
+    "webencodings": ("webencodings-0.5.1",),
+    "PyInstaller": ("PyInstaller-6.21.0",),
+}
+binary_paths = sorted(path for path, *_ in a.binaries)
+if any(Path(path).name == "QtPdf" or Path(path).name.startswith(("libQt6Pdf", "Qt6Pdf"))
+       for path in binary_paths):
+    supplements["PyQt6-Qt6"] = ("Qt-PDF-6.11.0",)
+if any(Path(path).name == "libicuuc.so.73" for path in binary_paths):
+    supplements["PyQt6-Qt6"] = supplements.get("PyQt6-Qt6", ()) + ("ICU-73.2",)
+if any(Path(path).name.startswith("libquadmath") for path in binary_paths):
+    notices.append(("licenses/GCC/LGPL-2.1", str(root / "packaging/licenses/LGPL-2.1"), "DATA"))
+if any(Path(path).name.endswith(".so.1.0.6") and Path(path).name.startswith("libbz2")
+       for path in binary_paths):
+    supplements["fitsio"] += ("bzip2-1.0.6",)
+hooks = "pyinstaller-hooks-contrib"
+if any(Path(source).parent.parent.name == "_pyinstaller_hooks_contrib" for _, source, _ in a.scripts):
+    supplements[hooks] = ("PyInstaller-hooks-contrib-2026.10",)
+
+for project, filenames in supplements.items():
+    if project not in distributions:
+        if project not in ("PyInstaller", hooks):
+            continue
+        distributions[project] = {"version": distribution(project).version, "notices": []}
+    for filename in filenames:
+        path = f"{project}/{filename}"
+        notices.append((f"licenses/{path}", str(root / "packaging/licenses" / filename), "DATA"))
+        distributions[project]["notices"].append(path)
 
 # Managed Python stores the license in the standard library or at its root.
 python_license = next(
@@ -84,6 +136,25 @@ python_license = next(
 if python_license is None:
     raise SystemExit("Could not locate the bundled CPython runtime license")
 notices.append(("licenses/CPython/LICENSE", str(python_license), "DATA"))
+if ssl.OPENSSL_VERSION.startswith(("OpenSSL 3.5.5 ", "OpenSSL 3.5.7 ")):
+    notices.append(("licenses/CPython/OpenSSL-3.5", str(root / "packaging/licenses/OpenSSL-3.5"), "DATA"))
+if zlib.ZLIB_RUNTIME_VERSION == "1.3.2":
+    notices.append(("licenses/CPython/zlib-1.3.2", str(root / "packaging/licenses/zlib-1.3.2"), "DATA"))
+
+inventory = Path(CONF["workpath"]) / "bundle-inventory.json"
+managed_build = Path(sys.base_prefix) / "BUILD"
+inventory.write_text(json.dumps({
+    "ssddr": distribution(package).version,
+    "python": platform.python_version(),
+    "python_build": managed_build.read_text(encoding="utf-8").strip() if managed_build.is_file() else None,
+    "python_openssl": ssl.OPENSSL_VERSION,
+    "python_zlib": zlib.ZLIB_RUNTIME_VERSION,
+    "platform": sys.platform,
+    "architecture": os.environ.get("SSDDR_TARGET_ARCH", platform.machine()),
+    "distributions": distributions,
+    "native_paths": binary_paths,
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+notices.append(("licenses/bundle-inventory.json", str(inventory), "DATA"))
 
 pyz = PYZ(a.pure)
 exe_options = {}

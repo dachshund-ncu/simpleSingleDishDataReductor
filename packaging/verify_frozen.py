@@ -1,6 +1,7 @@
 """Exercise a frozen SSDDR executable from an isolated profile outside the checkout."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,35 @@ import sys
 import tempfile
 
 from release_assets import ROOT, read_version
+
+
+def verify_licenses(directory):
+    inventory = json.loads((directory / "bundle-inventory.json").read_text(encoding="utf-8"))
+    if inventory["ssddr"] != read_version() or inventory["platform"] != sys.platform:
+        raise RuntimeError("License inventory does not match the application version and platform")
+    required = {
+        "THIRD_PARTY_NOTICES.md", "CPython/LICENSE", "SSDDR/LICENSE", "SSDDR/Lucide-LICENSE",
+        "SSDDR/Font-Awesome-CC-BY-4.0", "SSDDR/CC-BY-4.0",
+        "SSDDR/branding/RT4SVPP-LICENSE.md", "SSDDR/factory/LICENSE.txt", "SSDDR/factory/ATTRIBUTION.md",
+        "barycorrpy/PINT", "fitsio/CFITSIO-4.6.4",
+    }
+    projects = {name.lower().replace("_", "-"): entry for name, entry in inventory["distributions"].items()}
+    for name in ("pyqt6", "pyqt6-qt6", "pyqt6-sip", "pyinstaller", "barycorrpy", "fitsio", "certifi",
+                 "ncu-salsa-rt4", "numpy", "scipy", "pandas", "astropy", "astroquery", "pyqtgraph", "onnxruntime"):
+        if not projects.get(name, {}).get("notices"):
+            raise RuntimeError(f"No bundled notices recorded for {name}")
+    for entry in projects.values():
+        required.update(entry["notices"])
+    if any(Path(path).name.startswith("libquadmath") for path in inventory["native_paths"]):
+        required.add("GCC/LGPL-2.1")
+    if any(Path(path).name == "QtPdf" or Path(path).name.startswith(("libQt6Pdf", "Qt6Pdf"))
+           for path in inventory["native_paths"]):
+        required.add("PyQt6-Qt6/Qt-PDF-6.11.0")
+    for relative in sorted(required):
+        path = directory / relative
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f"Missing bundled license resource: {path}")
+    print("Bundled license resources verified")
 
 
 def verify(executable, platform, astronomy, cache):
@@ -79,7 +109,10 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--qt-platform", default={"win32": "windows", "darwin": "cocoa"}.get(sys.platform, "offscreen"))
     parser.add_argument("--astronomy", choices=("skip", "if-available", "prepare"), default="skip")
+    parser.add_argument("--licenses", type=Path, help="verify notices in this installed license directory")
     args = parser.parse_args()
+    if args.licenses:
+        verify_licenses(args.licenses)
     cache = os.getenv("SSDDR_ASTROPY_CACHE")
     verify(args.executable.absolute(), args.qt_platform, args.astronomy, Path(cache) if cache else None)
 
