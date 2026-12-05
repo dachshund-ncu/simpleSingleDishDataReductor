@@ -1,5 +1,7 @@
 """Experimental automation settings and progress for the existing workspace."""
 
+from copy import copy
+from dataclasses import replace
 from threading import Event
 
 from PyQt6 import QtCore, QtWidgets
@@ -69,7 +71,8 @@ class AutomationDialog(QtWidgets.QDialog):
         self.force_overwrite = QtWidgets.QCheckBox("Force overwrite")
         self.force_overwrite.setChecked(options.force_overwrite)
         self.force_overwrite.setToolTip("Replace existing FITS files after a successful reduction. "
-                                        "Input archives and active workspace products are protected.")
+                                        "For shared destinations, the last successful reduction wins. "
+                                        "Input archives are protected.")
         layout.addWidget(self.repair)
         layout.addWidget(self.allow_mismatch)
         layout.addWidget(self.force_overwrite)
@@ -118,9 +121,15 @@ class AutomationWorker(QtCore.QThread):
         self.error = None
 
     def run(self):
+        def report(update):
+            if update.outcome == "completed":
+                # The worker may transfer this entry's product before Qt delivers the signal.
+                update = replace(update, entry=copy(update.entry))
+            self.progress.emit(update)
+
         try:
             self.result = run_batch(self.workspace, self.options, cancelled=self.cancelled,
-                                    report=self.progress.emit, loader=self.loader)
+                                    report=report, loader=self.loader)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 

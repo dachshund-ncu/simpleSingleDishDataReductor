@@ -134,11 +134,16 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
     hdr['VEL_BEG'] = (velocities[0], 'Radio LSR velocity of first FITS row [km/s]')
     hdr['VEL_END'] = (velocities[-1], 'Radio LSR velocity of last FITS row [km/s]')
     hdr['VSYS'] = (float(fscan.vlsr[bbc_index]), 'System velocity in km/s.')
-    # The legacy Doppler components have no verified mapping to the reader.
-    for key in ('DOPP_VSU', 'DOPP_VOB', 'DOPP_VTO'):
-        hdr[key] = (None, 'Legacy field, Doppler component unavailable')
+    for key, field, comment in (
+        ('DOPP_VSU', 'lsrvel', 'First raw scan solar LSR term [km/s]'),
+        ('DOPP_VOB', 'baryvel', 'First raw scan barycentric correction [km/s]'),
+    ):
+        value = getattr(fscan, field, None)
+        hdr[key] = (float(value) if value is not None and np.isfinite(value) else None, comment)
+    # RT4SV++ adds this residual to VSYS. The exported grid is already in the LSR.
+    hdr['DOPP_VTO'] = (0.0, 'Residual Doppler correction on LSR grid [km/s]')
     hdr['RESTFRQ'] = rest * 1e6
-    hdr['MOLECULE'] = (TRANSITION_LABELS.get(rest), 'Nominal transition for LHC rest setting')
+    hdr['MOLECULE'] = (TRANSITION_LABELS.get(rest, 'UNKNOWN'), 'Nominal transition for LHC rest setting')
     hdr['TIME'] = fscan.isotime,
     hdr['AZ'] = round(fscan.AZ,4)
     hdr['Z'] = round(90.0 - fscan.EL,4)
@@ -151,10 +156,10 @@ def add_spectral_header(hdr, obs, bbcs, frequency_grids, velocity_grids, coeffic
         hdr[f'BBC{column}'] = (bbc, f'{pol} BBC slot (one-based)')
         hardware_id = int(hardware_ids[index]) if index < len(hardware_ids) else None
         hdr[f'BBCID{column}'] = (hardware_id, f'{pol} hardware BBC ID from first raw scan')
-        temperature = float(fscan.tsys[index]) / 1000.0
-        hdr[f'TSYS{column}'] = (
-            temperature if np.isfinite(temperature) else None, f'{pol} reader Tsys, first raw scan [K]'
-        )
+        temperature = fscan.tsys[index]
+        # RT4SV++ falls back on a missing Tsys card and rejects an undefined one.
+        if temperature is not None and np.isfinite(temperature):
+            hdr[f'TSYS{column}'] = (float(temperature) / 1000.0, f'{pol} reader Tsys, first raw scan [K]')
         hdr[f'FREQ{column}'] = (float(fscan.rest[index]) * 1e6, f'{pol} rest frequency [Hz]')
         hdr[f'FRQ_MIN{column}'] = (float(frequency.min()), f'{pol} minimum frequency [MHz]')
         hdr[f'FRQ_MAX{column}'] = (float(frequency.max()), f'{pol} maximum frequency [MHz]')

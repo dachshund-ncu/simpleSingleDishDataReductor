@@ -34,6 +34,7 @@ class BatchUpdate:
     percent: int
     message: str
     outcome: str | None = None
+    product_identity: tuple[int, ...] | None = None
 
     @property
     def overall(self):
@@ -50,7 +51,6 @@ class BatchResult:
 def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
     """Run one candidate at a time and report failures without stopping later work."""
     entries = tuple(workspace.entries.values())
-    protected_destinations = {entry.archive for entry in entries}
     completed = failed = 0
 
     def checkpoint():
@@ -77,10 +77,10 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             return BatchResult(completed, failed, True)
         percent_done = 0
 
-        def progress(percent, message, outcome=None):
+        def progress(percent, message, outcome=None, product_identity=None):
             nonlocal percent_done
             percent_done = percent
-            report(BatchUpdate(entry, number, len(entries), percent, message, outcome))
+            report(BatchUpdate(entry, number, len(entries), percent, message, outcome, product_identity))
 
         provider.config = (
             replace(options.policy, use_calibration_tables=entry.calibrate, use_nearest_calibration=False)
@@ -96,7 +96,7 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             path = workspace.reduce(
                 entry, provider=provider, force_overwrite=options.force_overwrite,
                 allow_grid_mismatch=options.allow_grid_mismatch, loader=load_candidate,
-                checkpoint=checkpoint, progress=progress, batch_destinations=protected_destinations,
+                checkpoint=checkpoint, progress=progress,
             )
         except ReductionCancelled:
             progress(percent_done, "Cancelled before publication", "cancelled")
@@ -105,10 +105,10 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             failed += 1
             progress(100, str(exc) or type(exc).__name__, "failed")
         else:
-            protected_destinations.add(path.resolve())
             completed += 1
             summary = ", ".join(f"{pol} {len(review.accepted)}/{len(review.decisions)}"
                                 for pol, review in entry.session.polarization_reviews.items())
-            progress(100, f"Accepted pairs {summary}. Wrote {path}", "completed")
+            progress(100, f"Accepted pairs {summary}. Wrote {path}", "completed",
+                     workspace.product_identity(entry, path))
 
     return BatchResult(completed, failed, False)

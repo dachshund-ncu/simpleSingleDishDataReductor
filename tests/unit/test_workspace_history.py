@@ -72,6 +72,29 @@ def test_recent_limit_resume_and_removal(tmp_path):
     assert len(history.load()) == 19 and archive.is_file()
 
 
+def test_recent_workspace_does_not_reclaim_replaced_fits(tmp_path):
+    workspace = Workspace(tmp_path)
+    (entry,), _ = workspace.add([tmp_path / "first.tar.bz2"], on_off=False, bbcs=(3, 2))
+    output = tmp_path / "shared.fits"
+    output.write_bytes(b"old product")
+    entry.fits_path = output
+    workspace.record_product(entry, output)
+    history = WorkspaceHistory(tmp_path / "workspaces.json")
+    record = history.save(WorkspaceRecord.new(), workspace_settings(workspace, False, None))
+    output.unlink()
+    missing, _, _ = record.restore(tmp_path)
+    history.save(record, workspace_settings(missing, False, None))
+    replacement = tmp_path / "new.fits"
+    replacement.write_bytes(b"replacement")
+    replacement.replace(output)
+
+    restored, _, _ = history.load()[0].restore(tmp_path)
+    previous, = restored.entries.values()
+    assert previous.status is Lifecycle.NOT_STARTED
+    assert restored.product_owner(output) is None
+    assert not restored.fits_products(previous)
+
+
 def test_malformed_and_partially_invalid_history(tmp_path):
     history = WorkspaceHistory(tmp_path / "workspaces.json")
     history.path.write_text("{", encoding="utf-8")

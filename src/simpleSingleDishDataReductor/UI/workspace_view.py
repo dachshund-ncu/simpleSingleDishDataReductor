@@ -2,7 +2,7 @@
 
 from PyQt6 import QtCore, QtWidgets
 
-from ..data.workspace import Lifecycle
+from ..data.workspace import Lifecycle, Stage
 from .appearance import set_style_property
 from .icons import bind_icon
 from .ui_elements.custom_widget import Panel
@@ -215,6 +215,8 @@ class WorkspaceView(QtWidgets.QWidget):
             stage = " · ".join(warnings)
         elif entry.status is Lifecycle.COMPLETED:
             stage = f"FITS saved · {entry.fits_path.name}"
+        elif entry.stage is Stage.FINAL:
+            stage = "Final spectra · Publish FITS"
         elif entry.status is Lifecycle.NOT_STARTED and entry.historical_exports:
             stage = "Historical exports"
         if entry.archive_missing:

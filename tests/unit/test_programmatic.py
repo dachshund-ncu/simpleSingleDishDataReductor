@@ -262,53 +262,84 @@ def test_cancellation_after_serialization_keeps_fits_unpublished(candidate, tmp_
     assert len(staging) == 1 and not staging[0].exists()
 
 
-def test_historical_fits_destination_and_force_policy(candidate, tmp_path):
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_workspace_fits_ownership_transfer(candidate, tmp_path, historical, stale):
     workspace = Workspace(tmp_path)
     (entry, other), _ = workspace.add([candidate, tmp_path / "other.tar.bz2"], on_off=True, bbcs=(3, 2))
     output = tmp_path / "history.fits"
     workspace.reduce(entry, plans(), destination=output)
+    original_session = entry.session
+    if historical:
+        assert workspace.reset(entry)
+        assert entry.historical_exports == {output}
+    assert workspace.product_owner(output) == entry.id
     snapshot = workspace.automation_snapshot([other], (3, 2))
     (other_candidate,) = snapshot.entries.values()
-    with pytest.raises(FileExistsError, match="another workspace session"):
-        snapshot.reduce(other_candidate, plans(), destination=output, force_overwrite=True)
-    workspace.reset(entry)
-    assert workspace.product_owner(output) == entry.id
-    with pytest.raises(FileExistsError, match="another workspace session"):
-        workspace.reduce(other, plans(), destination=output, force_overwrite=True)
-    output.unlink()
-    assert workspace.reduce(entry, plans(), destination=output) == output
-    workspace.reset(entry)
-    with pytest.raises(FileExistsError, match="already exists"):
-        workspace.reduce(entry, plans(), destination=output)
+    if stale:
+        output.unlink()
+        assert workspace.product_owner(output) is None
+    else:
+        with pytest.raises(FileExistsError, match="another workspace session"):
+            snapshot.reduce(other_candidate, plans(), destination=output)
+        assert workspace.product_owner(output) == entry.id
 
-    inode = output.stat().st_ino
-    assert workspace.reduce(entry, plans(), destination=output, force_overwrite=True) == output
-    assert output.stat().st_ino != inode
-    candidate.write_bytes(b"raw input")
-    alias = tmp_path / "raw-link.fits"
-    alias.symlink_to(candidate)
-    with pytest.raises(FileExistsError, match="input archive"):
-        workspace.reduce(other, plans(), destination=alias, force_overwrite=True)
-    assert candidate.read_bytes() == b"raw input"
+    snapshot.reduce(other_candidate, plans(), destination=output, force_overwrite=not stale)
+    workspace.adopt_automation(other, other_candidate)
+    assert workspace.product_owner(output) == other.id
+    assert workspace.fits_products(other) == {output}
+    assert not workspace.fits_products(entry)
+    assert entry.fits_path is None and entry.fits_destination is None
+    assert not entry.historical_exports
+    assert entry.status is (Lifecycle.NOT_STARTED if historical else Lifecycle.IN_PROGRESS)
+    assert entry.session is (None if historical else original_session)
 
 
-def test_force_overwrite_cancel_after_serialization_preserves_prior_file(candidate, tmp_path):
+@pytest.mark.parametrize("remove_archive_entry", [False, True])
+@pytest.mark.parametrize("force_overwrite", [False, True])
+def test_input_archive_collision(candidate, tmp_path, remove_archive_entry, force_overwrite):
+    workspace = Workspace(tmp_path)
+    raw = tmp_path / "original.fits"
+    raw.write_bytes(b"raw input")
+    (entry, archive), _ = workspace.add([candidate, raw], on_off=True, bbcs=(3, 2))
+    if remove_archive_entry:
+        workspace.remove(archive)
+    link = tmp_path / "raw-link.fits"
+    link.symlink_to(raw)
+    for destination in (raw, link):
+        with pytest.raises(FileExistsError, match="input archive"):
+            workspace.reduce(entry, plans(), destination=destination, force_overwrite=force_overwrite)
+    assert raw.read_bytes() == b"raw input"
+    assert link.is_symlink() and entry.session is None
+
+
+@pytest.mark.parametrize("failure", ["cancel", "replace"])
+def test_force_overwrite_failure_preserves_prior_file(candidate, tmp_path, monkeypatch, failure):
     from simpleSingleDishDataReductor.data.batch import ReductionCancelled
+    from simpleSingleDishDataReductor.data import exports
 
     workspace = Workspace(tmp_path)
-    (entry,), _ = workspace.add([candidate], on_off=True, bbcs=(3, 2))
+    (previous, entry), _ = workspace.add([candidate, tmp_path / "other.tar.bz2"], on_off=True, bbcs=(3, 2))
     output = tmp_path / "existing.fits"
-    fits.PrimaryHDU(np.array([42.])).writeto(output)
+    workspace.reduce(previous, plans(), destination=output)
     prior = output.read_bytes()
 
-    def cancel():
-        if list(tmp_path.glob("*/existing.fits")):
+    def checkpoint():
+        if failure == "cancel" and list(tmp_path.glob("*/existing.fits")):
             raise ReductionCancelled
 
-    with pytest.raises(ReductionCancelled):
-        workspace.reduce(entry, plans(), destination=output, force_overwrite=True, checkpoint=cancel)
+    if failure == "replace":
+        def fail_replace(source, destination):
+            assert source.is_file() and destination == output
+            raise PermissionError("Replacement refused")
+
+        monkeypatch.setattr(exports.os, "replace", fail_replace)
+    with pytest.raises(ReductionCancelled if failure == "cancel" else PermissionError):
+        workspace.reduce(entry, plans(), destination=output, force_overwrite=True, checkpoint=checkpoint)
     assert output.read_bytes() == prior
     assert entry.status is Lifecycle.NOT_STARTED
+    assert previous.fits_path == output and previous.status is Lifecycle.COMPLETED
+    assert workspace.product_owner(output) == previous.id
     assert not list(tmp_path.glob(".ssddr-*.lock"))
 
 
@@ -381,7 +412,8 @@ def test_final_fit_insufficient_distinct_samples_is_skipped(candidate, tmp_path)
         np.testing.assert_array_equal(record.final_unscaled, record.mean)
 
 
-def test_force_overwrite_does_not_replace_an_earlier_queued_output(candidate, tmp_path, monkeypatch):
+@pytest.mark.parametrize("force_overwrite", [False, True])
+def test_same_batch_destination_uses_queue_order(candidate, tmp_path, monkeypatch, force_overwrite):
     from threading import Event
 
     from simpleSingleDishDataReductor.data import batch
@@ -397,22 +429,35 @@ def test_force_overwrite_does_not_replace_an_earlier_queued_output(candidate, tm
     (first, second), _ = workspace.add(
         [candidate, candidate.parent / "other" / candidate.name], on_off=True, bbcs=(3, 2),
     )
+    second.default_bbcs = (1, 2)
     events = []
-    first_product = []
 
     def report(event):
-        if event.outcome == "completed":
-            first_product.append(event.entry.fits_path.read_bytes())
-            workspace.remove(event.entry)  # The CLI releases successful sessions.
         if event.outcome:
             events.append(event)
 
-    result = batch.run_batch(workspace, batch.AutomationOptions(force_overwrite=True),
+    result = batch.run_batch(workspace, batch.AutomationOptions(force_overwrite=force_overwrite),
                              cancelled=Event(), report=report)
-    assert (result.completed, result.failed) == (1, 1)
+    assert (result.completed, result.failed) == ((2, 0) if force_overwrite else (1, 1))
     assert events[0].entry is first and events[1].entry is second
-    assert "completed batch output" in events[1].message
-    assert first.fits_path.read_bytes() == first_product[0]
+    winner, other = (second, first) if force_overwrite else (first, second)
+    assert winner.status is Lifecycle.COMPLETED and other.fits_path is None
+    assert workspace.product_owner(winner.fits_path) == winner.id
+    with fits.open(winner.fits_path) as product:
+        assert product[1].header["BBC1"] == (1 if force_overwrite else 3)
+
+
+def test_explicit_headless_force_overwrite(candidate, tmp_path):
+    from simpleSingleDishDataReductor.headless import main
+
+    output = tmp_path / "existing.fits"
+    output.write_bytes(b"prior output")
+    options = ["--onoff", "--accept", "1", "--baseline", "1", "4", "--baseline", "13", "16"]
+    assert main([str(candidate), str(output), *options]) == 1
+    assert output.read_bytes() == b"prior output"
+    assert main([str(candidate), str(output), *options, "--force-overwrite"]) == 0
+    with fits.open(output) as product:
+        assert product[1].header["NAXIS2"] == 16
 
 
 def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkeypatch):

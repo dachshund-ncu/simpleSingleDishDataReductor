@@ -27,6 +27,10 @@ def add_edge_option(parser):
                         help="fraction excluded per side from every baseline fit (default: 0.01; minimum one channel)")
 
 
+def add_overwrite_option(parser):
+    parser.add_argument("--force-overwrite", action="store_true", help="atomically replace existing FITS destinations")
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "prepare-astronomy":
@@ -75,6 +79,7 @@ def manual_main(argv):
     parser.add_argument("--factors", nargs=2, type=float, metavar=("LHC", "RHC"),
                         help="manual Jy/K factors, omit for K")
     parser.add_argument("--allow-grid-mismatch", action="store_true", help="allow index-wise Stokes pairing")
+    add_overwrite_option(parser)
     add_edge_option(parser)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -99,6 +104,7 @@ def manual_main(argv):
         # Reuse the observation already opened to validate the input pair numbers.
         output = workspace.reduce(entry, plans, destination=args.output,
                                   allow_grid_mismatch=args.allow_grid_mismatch,
+                                  force_overwrite=args.force_overwrite,
                                   loader=lambda *_: session)
     except Exception as exc:
         log.error("%s: %s", entry.filename, exc)
@@ -133,7 +139,7 @@ def automatic_main(argv):
     parser.add_argument("--calibration", choices=("none", "table", "endpoint"), default="none",
                         help="use K, local tables with coverage required, or local tables with endpoint fallback")
     parser.add_argument("--allow-grid-mismatch", action="store_true", help="allow index-wise Stokes pairing")
-    parser.add_argument("--force-overwrite", action="store_true", help="atomically replace existing FITS destinations")
+    add_overwrite_option(parser)
     add_edge_option(parser)
     args = parser.parse_args(argv)
     try:

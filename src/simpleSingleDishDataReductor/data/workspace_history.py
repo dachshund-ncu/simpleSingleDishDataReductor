@@ -14,7 +14,7 @@ import platformdirs
 
 from .automation import DecisionConfig
 from .batch import AutomationOptions
-from .workspace import Lifecycle, Workspace
+from .workspace import Lifecycle, Workspace, file_identity
 
 logger = logging.getLogger(__name__)
 VERSION = 1
@@ -144,16 +144,31 @@ class WorkspaceRecord:
             paths = row.get("fits_products")
             if not isinstance(paths, list):
                 paths = []
+            identities = row.get("fits_product_identities")
+            if not isinstance(identities, dict):
+                identities = {}
             historical = {_path(value) for value in paths} - {None, product}
             for path in [product, *sorted(historical)]:
                 if path is None or path.suffix.lower() != ".fits":
                     continue
+                recorded = identities.get(str(path))
                 try:
-                    if _is_file(path) and workspace.product_owner(path) is None:
-                        workspace.record_product(entry, path)
-                        if path == product and row.get("status") == Lifecycle.COMPLETED.name:
-                            entry.fits_path = path
+                    if workspace.product_owner(path) is not None or workspace.is_input_archive(path):
+                        continue
+                    if _is_file(path):
+                        identity = file_identity(path.stat())
+                        if recorded is not None and list(identity) != recorded:
+                            if entry.fits_destination == path:
+                                entry.fits_destination = None
                             continue
+                        workspace.record_product(entry, path, identity=identity)
+                        if path == product and row.get("status") == Lifecycle.COMPLETED.name:
+                            entry.fits_path = path.resolve()
+                            continue
+                    elif (isinstance(recorded, list) and len(recorded) == 5
+                          and all(type(value) is int for value in recorded)):
+                        workspace.record_product(entry, path, identity=tuple(recorded))
+                    path = path.resolve()
                 except (OSError, RuntimeError):
                     pass
                 entry.historical_exports.add(path)
@@ -163,13 +178,18 @@ class WorkspaceRecord:
 
 def workspace_settings(workspace, on_off, automation):
     def observation(entry):
+        products = sorted(workspace.fits_products(entry))
         return {
             "archive": str(entry.archive), "on_off": entry.on_off, "bbcs": list(entry.bbcs),
             "calibrate": entry.calibrate, "calibration_override": entry.calibration_override,
             "status": entry.status.name,
             "fits_path": str(entry.fits_path) if entry.fits_path is not None else None,
             "fits_destination": str(entry.fits_destination) if entry.fits_destination is not None else None,
-            "fits_products": sorted(str(path) for path in workspace.fits_products(entry)),
+            "fits_products": [str(path) for path in products],
+            "fits_product_identities": {
+                str(path): list(identity) for path in products
+                if (identity := workspace.product_identity(entry, path)) is not None
+            },
         }
 
     return {

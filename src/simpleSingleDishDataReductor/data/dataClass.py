@@ -654,7 +654,7 @@ class dataContainter:
             self._revision_drafts[pol] = self._snapshot_revision(pol)
             self._confirmed_revisions.add(pol)
 
-    def publish_revisions(self, destination, *, overwrite):
+    def publish_revisions(self, destination, *, overwrite, before_publish=None):
         if not self.revised_polarizations or self.unconfirmed_revisions:
             raise ValueError("Confirm the summaries for all revised polarizations before exporting.")
         spectra = [self.finalLHC, self.finalRHC]
@@ -671,7 +671,7 @@ class dataContainter:
         coefficients = {pol: pair[0] for pol, pair in calibration.items()}
         provenance = {pol: pair[1] for pol, pair in calibration.items()}
         path = self._write_fits(*spectra, *bbcs, coefficients, provenance,
-                                destination=destination, overwrite=overwrite)
+                                destination=destination, overwrite=overwrite, before_publish=before_publish)
 
         self.finalLHC, self.finalRHC = spectra
         self.bbcs_used = bbcs
@@ -688,7 +688,7 @@ class dataContainter:
         self.clearStackedData()
         return path
 
-    def clearStack(self, pol='LHC', *, export=False, destination=None, overwrite=True):
+    def clearStack(self, pol='LHC', *, export=False, destination=None, overwrite=True, before_publish=None):
         spectrum = self.finalFitRes
         if spectrum.shape != self.velTab[self.actualBBC - 1].shape or not np.isfinite(spectrum).all():
             raise ValueError(f"A finite {pol} spectrum on the selected grid is required.")
@@ -699,10 +699,11 @@ class dataContainter:
         if pol == 'RHC':
             args = (np.asarray(self.finalLHC), spectrum, self.bbcs_used[0], self.actualBBC)
             if export:
-                if destination is None and overwrite:
+                if destination is None and overwrite and before_publish is None:
                     path = self._export_fits(*args)
                 else:
-                    path = self._export_fits(*args, destination=destination, overwrite=overwrite)
+                    path = self._export_fits(*args, destination=destination, overwrite=overwrite,
+                                             before_publish=before_publish)
             else:
                 coefficients, _ = self._result_calibration("RHC")
                 self._validate_polarizations(*args, coefficients=coefficients)

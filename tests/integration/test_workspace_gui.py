@@ -490,7 +490,7 @@ def test_export_failure_retry_completed_review_and_theme(workspace_gui, monkeypa
     assert data.saved_calibration["RHC"][0] == 3.
 
 
-def test_observation_epoch_and_completed_calibration_warnings(workspace_gui, monkeypatch, tmp_path):
+def test_observation_epoch_and_completed_calibration_warnings(workspace_gui, tmp_path):
     gui = workspace_gui
     window = gui.open(calibrate=True)
     first, second, _ = window.workspace.entries.values()
@@ -548,7 +548,7 @@ def test_observation_epoch_and_completed_calibration_warnings(workspace_gui, mon
     select_row(window, 1)
     window.changeBBCRHCActions[2].trigger()  # The same grid for both polarizations.
     window.data.replace_calibration_tables((table("9999 2\n10001 4", "9999 2\n10001 4"),))
-    monkeypatch.setattr(window, "_choose_destination", lambda path, kind: tmp_path / "in-range.fits")
+    second.fits_destination = tmp_path / "in-range.fits"
     finish_observation(window)
     assert second.status is Lifecycle.COMPLETED
     assert not second.completion_warnings
@@ -664,6 +664,8 @@ def test_calibration_plot_uses_applied_bbc_snapshot_on_review(workspace_gui, mon
 
 
 def test_same_source_output_collision_and_close_confirmation(workspace_gui, monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QMessageBox
+
     gui = workspace_gui
     window = gui.open()
     first, second, _ = window.workspace.entries.values()
@@ -675,8 +677,15 @@ def test_same_source_output_collision_and_close_confirmation(workspace_gui, monk
     select_row(window, 1)
     alternative = tmp_path / "second-result.fits"
     monkeypatch.setattr(window, "_choose_destination", lambda path, kind: alternative)
+    collisions = []
+
+    def choose_another(dialog):
+        collisions.append(dialog.text())
+        dialog.defaultButton().click()
+
+    monkeypatch.setattr(QMessageBox, "exec", choose_another)
     finish_observation(window)
-    assert "another workspace product" in gui.messages[-1]
+    assert "previous reduction" in collisions[-1]
     assert first.fits_path.read_bytes() == original
     assert second.fits_path == alternative
     window.finishW.show_lhc.click()
@@ -684,7 +693,7 @@ def test_same_source_output_collision_and_close_confirmation(workspace_gui, monk
     window.scanStacker.finishPol.click()
     second.fits_destination = first.fits_path
     window.polEnd.goToNextPol.click()
-    assert "another workspace product" in gui.messages[-1]
+    assert len(collisions) == 2 and "previous reduction" in collisions[-1]
     assert second.status is Lifecycle.COMPLETED and second.fits_path == alternative
     assert first.fits_path.read_bytes() == original
     window.workspace_back.click()
@@ -701,6 +710,30 @@ def test_same_source_output_collision_and_close_confirmation(workspace_gui, monk
     assert first.id not in window.workspace.entries
     assert first.fits_path.read_bytes() == original
     assert second.fits_path == alternative
+
+
+def test_manual_confirmed_replacement_displaces_previous_product(workspace_gui, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    window = workspace_gui.open()
+    first, second, _ = window.workspace.entries.values()
+    select_row(window, 0)
+    finish_observation(window)
+    output = first.fits_path
+    session = first.session
+    window.workspace_back.click()
+    select_row(window, 1)
+
+    def replace_owned(dialog):
+        assert "previous reduction" in dialog.text()
+        next(button for button in dialog.buttons() if button.text() == "Replace existing file").click()
+
+    monkeypatch.setattr(QMessageBox, "exec", replace_owned)
+    finish_observation(window)
+    assert second.fits_path == output
+    assert first.fits_path is None and first.session is session
+    assert first.status is Lifecycle.IN_PROGRESS
+    assert window.workspace.product_owner(output) == second.id
 
 
 def test_refresh_is_adopted_by_suspended_origin_only(workspace_gui):
@@ -1686,6 +1719,37 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
     assert blocked.status is Lifecycle.COMPLETED and blocked.fits_path == blocked_file
     with fits.open(blocked_file) as hdus:
         assert hdus[1].header["NAXIS2"] == 2048
+
+
+def test_automatic_overwrite_adopts_overlapping_results_on_gui_thread(workspace_gui, tmp_path, monkeypatch):
+    configure_automation_dialog(monkeypatch, force_overwrite=True)
+    use_synthetic_decision_provider(monkeypatch)
+    window = workspace_gui.open()
+    first, second, last = window.workspace.entries.values()
+    select_row(window, 0)
+    finish_observation(window)
+    retained = first.session
+    destination = first.fits_path
+    window.workspace_back.click()
+    window.startup_view.table.selectAll()
+    window.startup_view.automate.click()
+    # Let the worker complete both publications before delivering the queued success events.
+    assert window._automation_worker.wait(15000)
+    wait_for_automation(window, workspace_gui.app)
+
+    assert last.fits_path == destination and last.status is Lifecycle.COMPLETED
+    assert window.workspace.product_owner(destination) == last.id
+    assert first.session is retained and second.session is not None
+    assert first.status is second.status is Lifecycle.IN_PROGRESS
+    assert first.fits_path is second.fits_path is None
+    select_row(window, 0)
+    assert window.finishW.isVisible() and window.fits_destination_button.isVisible()
+    alternative = tmp_path / "retained.fits"
+    monkeypatch.setattr(window, "_choose_destination", lambda *_: alternative)
+    window.fits_destination_button.click()
+    assert first.status is Lifecycle.COMPLETED and first.fits_path == alternative
+    assert window.workspace.product_owner(alternative) == first.id
+    assert window.workspace.product_owner(destination) == last.id
 
 
 def assert_spectrum_in_range(figure):

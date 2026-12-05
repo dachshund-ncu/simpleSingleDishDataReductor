@@ -1,6 +1,7 @@
 """In-memory observation registration and lifecycle, independent of Qt."""
 
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -24,6 +25,10 @@ class Stage(Enum):
     SCANS = "Scan selection"
     SUMMARY = "Final-spectrum editing"
     FINAL = "Final spectra"
+
+
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @dataclass
@@ -120,15 +125,20 @@ class ObservationEntry:
         self.programmatic = False
         self.programmatic_table_calibration = False
 
-    def publish_fits(self, destination: Path, *, overwrite: bool) -> Path:
-        """Finalize RHC and publish as one operation, keeping it editable on failure."""
+    def publish_fits(self, destination: Path, *, overwrite: bool, before_publish=None) -> Path:
+        """Publish the current reduction and keep edits available on failure."""
         if self.status is not Lifecycle.IN_PROGRESS:
             raise ValueError("An in-progress reduction is required.")
         try:
-            if self.session.revision_polarization is None:
-                path = self.session.clearStack("RHC", export=True, destination=destination, overwrite=overwrite)
+            options = dict(overwrite=overwrite)
+            if before_publish is not None:
+                options["before_publish"] = before_publish
+            if self.stage is Stage.FINAL and not self.session.revised_polarizations:
+                path = self.session.saveReducedDataToFits(destination=destination, **options)
+            elif self.session.revision_polarization is None:
+                path = self.session.clearStack("RHC", export=True, destination=destination, **options)
             else:
-                path = self.session.publish_revisions(destination, overwrite=overwrite)
+                path = self.session.publish_revisions(destination, **options)
         except Exception as exc:
             self.export_error = str(exc) or type(exc).__name__
             raise
@@ -144,8 +154,8 @@ class Workspace:
         self.default_calibrate = calibrate
         self.entries: dict[UUID, ObservationEntry] = {}
         self._archives: dict[Path, UUID] = {}
-        self._products: dict[Path, UUID] = {}
-        self._protected_products: set[Path] = set()
+        self._input_archives: set[Path] = set()
+        self._products: dict[Path, tuple[UUID, tuple[int, ...]]] = {}
 
     def set_default_calibration(self, calibrate: bool) -> None:
         self.default_calibrate = calibrate
@@ -178,13 +188,14 @@ class Workspace:
                 entry.calibration_override = calibrate
             self.entries[entry.id] = entry
             self._archives[archive] = entry.id
+            self._input_archives.add(archive)
             added.append(entry)
         return added, duplicates
 
     def reduce(self, entry: ObservationEntry, plans=None, *, provider=None, destination: Path | None = None,
                allow_grid_mismatch=False, loader=None, checkpoint=lambda: None, progress=lambda *_: None,
-               force_overwrite=False, batch_destinations=()) -> Path:
-        """Publish and attach a new candidate. Existing sessions and files are protected."""
+               force_overwrite=False) -> Path:
+        """Publish and attach a new candidate after a successful reduction."""
         if self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED:
             raise ValueError("Programmatic reduction requires an uninitialized workspace entry.")
 
@@ -206,11 +217,39 @@ class Workspace:
         if destination is None:
             session = load()
             destination = self.output_directory / fits_filename(session.obs)
+        checkpoint()
+        with self._fits_publication(entry, destination, force_overwrite, checkpoint) as publication:
+            destination, overwrite, before_publish = publication
+            return self._reduce_candidate(
+                entry, plans, provider, destination, allow_grid_mismatch,
+                session if session is not None else load(), checkpoint, progress,
+                before_publish=before_publish, overwrite=overwrite,
+            )
+
+    def is_input_archive(self, path: Path) -> bool:
+        return path.resolve() in self._input_archives
+
+    def _destination_state(self, entry: ObservationEntry, destination: Path, force_overwrite: bool):
+        if self.is_input_archive(destination):
+            raise FileExistsError(f"FITS destination belongs to an input archive: {destination}")
+        try:
+            info = destination.lstat()
+        except FileNotFoundError:
+            return None
+        if not force_overwrite:
+            owner = self.product_owner(destination)
+            if owner is not None and owner != entry.id:
+                raise FileExistsError(f"FITS destination already exists and belongs to another workspace session: "
+                                      f"{destination}")
+            raise FileExistsError(f"FITS destination already exists: {destination}")
+        if not S_ISREG(info.st_mode) or destination.suffix.lower() != ".fits":
+            raise FileExistsError(f"Force overwrite requires a regular .fits file: {destination}")
+        return file_identity(info)
+
+    @contextmanager
+    def _fits_publication(self, entry, destination, force_overwrite, checkpoint=lambda: None):
         destination = Path(destination).absolute()
         destination = destination.parent.resolve() / destination.name
-        if destination.resolve() in batch_destinations:
-            raise FileExistsError(f"FITS destination conflicts with an input or a completed batch output: {destination}")
-        checkpoint()
         with reserve_fits_destination(destination):
             initial = self._destination_state(entry, destination, force_overwrite)
 
@@ -219,27 +258,22 @@ class Workspace:
                 if self._destination_state(entry, destination, force_overwrite) != initial:
                     raise FileExistsError(f"FITS destination changed during reduction: {destination}")
 
-            return self._reduce_candidate(
-                entry, plans, provider, destination, allow_grid_mismatch,
-                session if session is not None else load(), checkpoint, progress,
-                before_publish=before_publish, overwrite=initial is not None,
-            )
+            yield destination, initial is not None, before_publish
 
-    def _destination_state(self, entry: ObservationEntry, destination: Path, force_overwrite: bool):
-        canonical = destination.resolve()
-        owner = self._products.get(canonical)
-        if (canonical in self._archives or canonical in self._protected_products
-                or (owner is not None and owner != entry.id)):
-            raise FileExistsError(f"Destination belongs to an input archive or another workspace session: {destination}")
+    def publish_fits(self, entry, destination, *, force_overwrite=False):
+        """Publish a retained manual reduction under the shared FITS destination policy."""
+        if self.entries.get(entry.id) is not entry:
+            raise ValueError("The reduction does not belong to this workspace.")
         try:
-            info = destination.lstat()
-        except FileNotFoundError:
-            return None
-        if not force_overwrite:
-            raise FileExistsError(f"FITS destination already exists: {destination}")
-        if not S_ISREG(info.st_mode) or destination.suffix.lower() != ".fits":
-            raise FileExistsError(f"Force overwrite requires a regular .fits file: {destination}")
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            with self._fits_publication(entry, destination, force_overwrite) as publication:
+                destination, overwrite, before_publish = publication
+                path = entry.publish_fits(destination, overwrite=overwrite, before_publish=before_publish)
+                self.record_product(entry, path)
+        except Exception as exc:
+            entry.export_error = str(exc) or type(exc).__name__
+            raise
+        entry.fits_destination = path
+        return path
 
     def _reduce_candidate(self, entry, plans, provider, destination, allow_grid_mismatch,
                           session, checkpoint, progress, *, before_publish, overwrite):
@@ -277,11 +311,8 @@ class Workspace:
         """Create a worker-owned workspace with the original destination protections."""
         snapshot = Workspace(self.output_directory)
         snapshot._archives = self._archives.copy()
+        snapshot._input_archives = self._input_archives.copy()
         snapshot._products = self._products.copy()
-        snapshot._protected_products = self._protected_products | {
-            path for path, owner in self._products.items()
-            if owner in self.entries and self.entries[owner].status is not Lifecycle.NOT_STARTED
-        }
         for entry in entries:
             if self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED:
                 raise ValueError("Select uninitialized observations for automatic reduction.")
@@ -289,7 +320,7 @@ class Workspace:
             snapshot.entries[candidate.id] = candidate
         return snapshot
 
-    def adopt_automation(self, entry, candidate):
+    def adopt_automation(self, entry, candidate, *, identity=None):
         """Adopt a completed worker result on the workspace owner's thread."""
         if (self.entries.get(entry.id) is not entry or entry.status is not Lifecycle.NOT_STARTED
                 or entry.archive != candidate.archive or candidate.status is not Lifecycle.COMPLETED):
@@ -301,17 +332,23 @@ class Workspace:
         if entry.calibrate != candidate.programmatic_table_calibration:
             entry.calibrate = candidate.programmatic_table_calibration
             entry.calibration_override = None if entry.calibrate == self.default_calibrate else entry.calibrate
-        entry.fits_path = entry.fits_destination = candidate.fits_path
         entry.stage = Stage.FINAL
         entry.grid_warning = candidate.grid_warning
         entry.calibration_warnings.update(candidate.calibration_warnings)
-        self.record_product(entry, entry.fits_path)
+        path = candidate.fits_path
+        try:
+            current_identity = file_identity(path.stat())
+        except FileNotFoundError:
+            return
+        if identity is None or current_identity == identity:
+            entry.fits_path = entry.fits_destination = path
+            self.record_product(entry, path, identity=current_identity)
 
     def reset(self, entry: ObservationEntry) -> bool:
         """Discard the retained reduction while keeping its archive and output ownership."""
         if self.entries.get(entry.id) is not entry or entry.status is Lifecycle.NOT_STARTED:
             return False
-        entry.historical_exports.update(path for path, owner in self._products.items() if owner == entry.id)
+        entry.historical_exports.update(path for path, (owner, _) in self._products.items() if owner == entry.id)
         if entry.fits_path is not None:
             entry.historical_exports.add(entry.fits_path)
         if entry.calibration_override is None and entry.calibrate != self.default_calibrate:
@@ -332,6 +369,7 @@ class Workspace:
         entry.archive = replacement
         entry.filename = replacement.name
         self._archives[replacement] = entry.id
+        self._input_archives.add(replacement)
         entry.load_error = None
 
     def remove(self, entry: ObservationEntry) -> None:
@@ -339,15 +377,36 @@ class Workspace:
         del self._archives[entry.archive]
 
     def product_owner(self, destination: Path) -> UUID | None:
-        return self._products.get(destination.resolve())
-
-    def record_product(self, entry: ObservationEntry, destination: Path) -> None:
         canonical = destination.resolve()
-        self._products[canonical] = entry.id
-        entry.historical_exports.discard(canonical)
-        entry.historical_exports.discard(destination.absolute())
+        product = self._products.get(canonical)
+        if product is not None:
+            if canonical.suffix.lower() != ".fits":
+                return product[0]
+            try:
+                if file_identity(canonical.stat()) == product[1]:
+                    return product[0]
+            except FileNotFoundError:
+                pass
+        return None
+
+    def record_product(self, entry: ObservationEntry, destination: Path, *, identity=None) -> None:
+        canonical = destination.resolve()
+        old_product = self._products.get(canonical)
+        previous_owner = old_product[0] if old_product is not None else None
+        self._products[canonical] = entry.id, identity if identity is not None else file_identity(canonical.stat())
+        paths = {canonical, destination.absolute()}
+        for previous in self.entries.values():
+            previous.historical_exports.difference_update(paths)
+            if previous is not entry and previous.fits_path in paths:
+                previous.fits_path = None
+            if previous is not entry and previous.id == previous_owner and previous.fits_destination in paths:
+                previous.fits_destination = None
+
+    def product_identity(self, entry: ObservationEntry, path: Path):
+        product = self._products.get(path.resolve())
+        return product[1] if product is not None and product[0] == entry.id else None
 
     def fits_products(self, entry: ObservationEntry) -> set[Path]:
         return {path for path in entry.historical_exports if path.suffix.lower() == ".fits"} | {
-            path for path, owner in self._products.items() if owner == entry.id and path.suffix.lower() == ".fits"
+            path for path, (owner, _) in self._products.items() if owner == entry.id and path.suffix.lower() == ".fits"
         }

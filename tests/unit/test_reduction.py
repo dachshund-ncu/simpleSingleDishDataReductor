@@ -820,10 +820,10 @@ def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
     (6035.092, "exOH 6035"),
     (6668.518, "CH3OH 6668"),
     (22235.080, "H2O 22235"),
-    (6034., None),
-    (6100., None),
-    (7000., None),
-    (42., None),
+    (6034., "UNKNOWN"),
+    (6100., "UNKNOWN"),
+    (7000., "UNKNOWN"),
+    (42., "UNKNOWN"),
 ])
 def test_fits_observation_metadata(rest, label):
     from astropy.io.fits import Header
@@ -834,7 +834,7 @@ def test_fits_observation_metadata(rest, label):
         rest=[rest, 100.], vlsr=[0., 0.], bbcnr=[17, 81],
         sourcename="synthetic", isotime="2020-01-01T00:00:00",
         rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
-        tsys=[12000., np.nan],
+        tsys=[12000., np.nan], baryvel=np.inf,
     )
     obs = SimpleNamespace(scans=[first, SimpleNamespace(tsys=[19000., 20000.])])
     header = Header()
@@ -842,12 +842,14 @@ def test_fits_observation_metadata(rest, label):
     add_spectral_header(header, obs, [1, 2], grid, grid, dict(LHC=None, RHC=None), False)
     assert header["MOLECULE"] == label
     assert header["TSYS1"] == 12.
-    assert header["TSYS2"] is None
+    assert "TSYS2" not in header
     assert "first raw scan" in header.comments["TSYS1"]
     assert header["INSTRUME"] == "MYLOVE"
     assert header["OBSERVER"] is None
-    for key in ("DOPP_VSU", "DOPP_VOB", "DOPP_VTO"):
+    for key in ("DOPP_VSU", "DOPP_VOB"):
         assert header[key] is None
+    assert type(header["DOPP_VTO"]) is float
+    assert header["DOPP_VTO"] == 0.
     assert primary_hdu().header["SOFTWARE"] == "simpleSingleDishDataReductor"
 
 

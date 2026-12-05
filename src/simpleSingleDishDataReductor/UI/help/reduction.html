@@ -147,9 +147,12 @@ both polarizations before showing the completed plots.
 for all BBCs.
 The default output location is the directory where the application was
 launched. Use <b>Choose FITS destination…</b> to set a different path.
-If a destination belongs to another workspace observation, choose a
-different path. For other existing files, choose another path, explicitly
-replace the file or cancel.</p>
+For an existing FITS file, choose another path, explicitly replace the file
+or cancel. Automatic reduction can replace existing FITS files when
+<b>Force overwrite</b> is enabled. When several reductions in a forced
+batch use the same path, the last successful publication owns it.
+Input archives are protected. If another reduction replaces your FITS,
+open your retained result and use <b>Publish FITS…</b> to save it again.</p>
 <p>If FITS export fails, the previously published FITS remains available and your reduction stays in progress with both
 polarizations available. Correct the problem and choose
 <b>Retry FITS export</b> from the RHC summary. The workspace records

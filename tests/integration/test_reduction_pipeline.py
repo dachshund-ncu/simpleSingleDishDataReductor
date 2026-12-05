@@ -4,8 +4,10 @@ from contextlib import nullcontext
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 from tarfile import ReadError
 from threading import Barrier, Event, Lock, local
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -113,17 +115,22 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         "H2O 22235",
     ),
 ])
-def test_archive_reference_products(case, digest, rest, endpoints, tsys, label,
+@pytest.mark.parametrize("factors", [(None, None), (1., 1.25)], ids=["kelvin", "jansky"])
+def test_archive_reference_products(case, digest, rest, endpoints, tsys, label, factors,
                                     local_observation_environment):
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+
     archive, onoff, pairs, channels = case
     archive = ROOT / "tests" / archive
     with archive.open("rb") as stream:
         assert sha256(stream.read()).hexdigest() == digest
     reducer = dataContainter(None, str(archive), onoff, load_calibration=False, bbcs=(3, 2))
-    factors = (2., 1.25)
+    output = local_observation_environment / "manual.fits"
+    accepted = [index for index in range(pairs) if index % 3]
+    baseline = BaselineSettings(reducer.fitOrder, tuple(map(tuple, reducer.fitBoundsChannels)))
     for column, pol in enumerate(("LHC", "RHC")):
         reducer.select_polarization(pol)
-        accepted = [index for index in range(pairs) if index % 3]
         for index in range(pairs):
             # The first raw scan belongs to a discarded pair in both cohorts.
             if index % 3:
@@ -146,14 +153,44 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label,
         if not onoff:
             residuals = (residuals[:, :channels] - residuals[:, channels:]) / 2
         np.testing.assert_allclose(stack, residuals.mean(axis=0), atol=1e-9, rtol=0)
-        reducer.calibrate(lhc=column == 0, coefficient=factors[column])
-        reducer.clearStack(pol)
+        if factors[column] is not None:
+            reducer.calibrate(lhc=column == 0, coefficient=factors[column])
+        reducer.clearStack(pol, export=pol == "RHC", destination=output)
 
-    output = local_observation_environment / "reference.fits"
-    reducer.saveReducedDataToFits(destination=output)
-    with fits.open(output) as hdus:
+    # Give the automatic publication path the same explicit decisions.
+    workspace = Workspace(local_observation_environment, calibrate=False)
+    (entry,), _ = workspace.add([archive], on_off=onoff, bbcs=(3, 2))
+    proposals = tuple(ScanProposal(True, baseline) if i in accepted else ScanProposal(False)
+                      for i in range(pairs))
+    provider = SimpleNamespace(
+        use_calibration_tables=False,
+        propose_scans=lambda _: proposals,
+        propose_final=lambda session: FinalProposal(coefficient=factors[session.selection.index]),
+    )
+    automatic = workspace.reduce(entry, provider=provider)
+    with fits.open(output) as hdus, fits.open(automatic) as automatic_hdus:
+        hdus.verify("exception")
+        assert len(hdus) == 2
+        assert hdus[0].data is None and hdus[0].header["SIMPLE"] is True
+        assert hdus[0].header == automatic_hdus[0].header
         table = hdus[1]
+        assert isinstance(table, fits.BinTableHDU)
+        assert table.header == automatic_hdus[1].header
         assert len(table.data) == channels
+        assert table.columns.names == ["Pol 1", "Pol 2"]
+        assert table.columns.formats == ["E", "E"]
+        assert table.data.dtype.descr == [("Pol 1", ">f4"), ("Pol 2", ">f4")]
+        first = reducer.obs.scans[0]
+        for key in ("VSYS", "FREQ", "FRQ_RANG", "AZ", "Z", "TSYS1", "TSYS2",
+                    "DOPP_VTO", "DOPP_VSU", "DOPP_VOB", "EQUINOX", "FRQ_BEG", "FRQ_END"):
+            assert type(table.header[key]) is float and np.isfinite(table.header[key]), key
+        for key in ("OBJECT", "DATE-OBS", "SRC_RA", "SRC_DEC", "MOLECULE"):
+            assert type(table.header[key]) is str and table.header[key], key
+        assert table.header["DATE-OBS"] == table.header["TIME"] == first.isotime
+        assert table.header["DOPP_VTO"] == 0.
+        assert table.header["DOPP_VSU"] == pytest.approx(first.lsrvel)
+        assert table.header["DOPP_VOB"] == pytest.approx(first.baryvel)
+        assert "[km/s]" in table.header.comments["DOPP_VTO"]
         assert table.header["GRIDMATCH"] is True
         assert table.header["RESTFRQ"] == rest * 1e6
         assert table.header["MOLECULE"] == label
@@ -165,11 +202,18 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label,
         ):
             assert table.header[f"BBC{column}"] == table.header[f"BBCID{column}"] == bbc
             assert table.header[f"CALCOEF{column}"] == factor
-            assert table.header[f"CALMETH{column}"] == "MANUAL"
-            assert table.header[f"TUNIT{column}"] == "Jy"
+            assert type(table.header[f"CALCOEF{column}"]) is type(factor)
+            assert table.header[f"CALMETH{column}"] == ("NONE" if factor is None else "MANUAL")
+            assert table.header[f"TUNIT{column}"] == ("K" if factor is None else "Jy")
             assert table.header[f"TSYS{column}"] == pytest.approx(temperature)
             assert "first raw scan" in table.header.comments[f"TSYS{column}"]
             np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1].astype(np.float32))
+            np.testing.assert_array_equal(automatic_hdus[1].data[f"Pol {column}"], table.data[f"Pol {column}"])
+    # Inspect the on-disk card for an unquoted floating-point value.
+    raw = output.read_bytes()
+    assert re.search(rb"DOPP_VTO= +0\.0 +/", raw)
+    if factors[0] is None:
+        assert re.search(rb"CALCOEF1= +/", raw)
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])

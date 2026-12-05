@@ -247,13 +247,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def _initialize_entry(self, entry, **options):
         return self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
 
-    def reduce_observation(self, entry, plans=None, *, provider=None, destination=None, allow_grid_mismatch=False):
+    def reduce_observation(self, entry, plans=None, *, provider=None, destination=None, allow_grid_mismatch=False,
+                           force_overwrite=False):
         """Run supplied decisions for a workspace row and make it available for Review."""
         if self._loading or self._close_after_refresh:
             return False
         succeeded = self._run_with_loading(entry, lambda: self.workspace.reduce(
             entry, plans, provider=provider, destination=destination, allow_grid_mismatch=allow_grid_mismatch,
-            loader=self._load_session,
+            loader=self._load_session, force_overwrite=force_overwrite,
         ), action="reduce")
         if self.active_entry is None:
             self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
@@ -292,7 +293,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._automation_progress.update_progress(update)
         entry = self._automation_entries[update.entry.archive]
         if update.outcome == "completed":
-            self.workspace.adopt_automation(entry, update.entry)
+            self.workspace.adopt_automation(entry, update.entry, identity=update.product_identity)
             self._save_workspace()
         elif update.outcome == "failed":
             entry.automation_error = update.message
@@ -388,7 +389,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_properties_view.table.verticalScrollBar().setValue(state.properties_scroll)
         self.advanced_properties_view.table.clearSelection()
         self.is_on_off_action.setChecked(entry.on_off)
-        if entry.status is Lifecycle.COMPLETED:
+        if entry.status is Lifecycle.COMPLETED or entry.stage is Stage.FINAL:
             self.__finishDataReduction()
         else:
             self._revision_view = self.data.revision_polarization is not None
@@ -556,14 +557,16 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def _update_context(self):
         self._save_workspace()
         entry = self.active_entry
-        in_progress = entry is not None and entry.status is Lifecycle.IN_PROGRESS
+        combined = entry is not None and self.finishW.isVisible()
+        unpublished = combined and entry.fits_path is None
+        in_progress = entry is not None and entry.status is Lifecycle.IN_PROGRESS and not combined
         editing = in_progress or self._revision_view
         self.context_bar.setVisible(entry is not None)
         self.top_bar.setVisible(entry is not None or self._loading)
         self.reload_file_menu_a.setEnabled(in_progress and not self._revision_view)
         self.workspace_action.setEnabled(entry is not None)
         self.shrtReviewToWorkspace.setEnabled(
-            entry is not None and (entry.status is Lifecycle.COMPLETED or self._revision_view)
+            entry is not None and (combined or self._revision_view)
         )
         self.changeOrderAction.setEnabled(editing)
         self.edge_fraction_action.setEnabled(editing)
@@ -591,7 +594,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if in_progress:
                 stage = f"Revision · {stage}"
             pol = self.data.selection.polarization
-            self.review_final.setVisible(not in_progress)
+            self.review_final.setVisible(not self.data.revised_polarizations)
             self.review_lhc.setVisible(pol != "LHC")
             self.review_rhc.setVisible(pol != "RHC")
         context = f"{entry.source} · {entry.filename} · {stage}"
@@ -605,11 +608,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         else:
             stage_warning = ""
         self._show_calibration_warning(stage_warning)
-        self.export_error_label.setText(f"FITS export failed. {entry.export_error}" if editing and entry.export_error else "")
-        self.export_error_label.setVisible(bool(editing and entry.export_error))
+        show_export_error = bool((editing or unpublished) and entry.export_error)
+        self.export_error_label.setText(f"FITS export failed. {entry.export_error}" if show_export_error else "")
+        self.export_error_label.setVisible(show_export_error)
         self.fits_destination_button.setVisible(
-            editing and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction)
+            unpublished or (editing and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction))
         )
+        self.fits_destination_button.setText("Publish FITS…" if unpublished else "Choose FITS destination…")
         return_to_lhc = editing and not self.lhcReduction and not self._revision_view
         self.scanStacker.backToLhc.setVisible(return_to_lhc and self.scanStacker.isVisible())
         self.polEnd.backToLhc.setVisible(return_to_lhc and self.polEnd.isVisible())
@@ -1759,9 +1764,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 destination = self._choose_destination(destination, format_name)
                 continue
             owner = self.workspace.product_owner(canonical)
-            is_archive = any(canonical == entry.archive for entry in self.workspace.entries.values())
-            if is_archive or (owner is not None and owner != self.active_entry.id):
-                self.display_message(f"{destination} belongs to another workspace product or archive. "
+            another_owner = owner is not None and owner != self.active_entry.id
+            if self.workspace.is_input_archive(canonical):
+                self.display_message(f"{destination} belongs to an input archive. Choose a different destination.")
+            elif format_name != "FITS" and another_owner:
+                self.display_message(f"{destination} belongs to another workspace product. "
                                      "Choose a different destination.")
             elif (format_name == "FITS" and owner == self.active_entry.id and self._revision_view
                   and not self.active_entry.programmatic):
@@ -1771,7 +1778,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 conflict = QtWidgets.QMessageBox(self)
                 conflict.setWindowTitle(f"{format_name} destination exists")
                 conflict.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-                conflict.setText(f"{destination} already exists.")
+                message = f"{destination} already exists."
+                if another_owner:
+                    message += "\nReplacing this file also removes it from the previous reduction."
+                conflict.setText(message)
                 choose = conflict.addButton("Choose another destination…", QtWidgets.QMessageBox.ButtonRole.ActionRole)
                 replace = conflict.addButton("Replace existing file", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
                 cancel = conflict.addButton(buttons.Cancel)
@@ -1789,12 +1799,32 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     def _set_fits_destination(self):
         entry = self.active_entry
+        if entry is not None and self.finishW.isVisible() and entry.fits_path is None:
+            selected = self._choose_destination(entry.fits_destination or self._default_fits_path(), "FITS")
+            if selected is not None:
+                try:
+                    if self._publish_active_fits(selected):
+                        self.finishW.export_path.setText(str(entry.fits_path))
+                except (OSError, VerifyError, TypeError, ValueError) as exc:
+                    logger.exception("Could not export FITS")
+                    self.display_message(f"Could not export FITS: {exc}")
+                self._update_context()
+            return
         if entry is not None and self.polEnd.isVisible() and (self._revision_view or not self.lhcReduction):
             selected = self._choose_destination(entry.fits_destination or self._default_fits_path(), "FITS")
             if selected is not None:
                 entry.fits_destination = selected
                 self._save_workspace()
                 self.fits_destination_button.setToolTip(str(selected))
+
+    def _publish_active_fits(self, destination):
+        target = self._resolve_destination(destination, "FITS")
+        if target is None:
+            return False
+        destination, overwrite = target
+        self.active_entry.fits_destination = destination
+        self.workspace.publish_fits(self.active_entry, destination, force_overwrite=overwrite)
+        return True
 
     @QtCore.pyqtSlot()
     def __goToNextPol(self):
@@ -1806,7 +1836,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         warning = self._calibration_coverage_warning() if revised else ""
         state = self._view_states[entry.id].polarization_views.setdefault(pol, ViewState())
         self._save_reduction_view(state)
-        if self._revision_view and entry.status is Lifecycle.COMPLETED:
+        if self._revision_view and not self.data.revised_polarizations:
             self.__finishDataReduction()
             return
         try:
@@ -1821,13 +1851,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if self.lhcReduction and not self._revision_view:
                 self.data.clearStack(pol="LHC")
             else:
-                target = self._resolve_destination(entry.fits_destination or self._default_fits_path(), "FITS")
-                if target is None:
+                if not self._publish_active_fits(entry.fits_destination or self._default_fits_path()):
                     return
-                destination, overwrite = target
-                entry.fits_destination = destination
-                path = entry.publish_fits(destination, overwrite=overwrite)
-                self.workspace.record_product(entry, path)
         except (OSError, VerifyError, TypeError) as exc:
             logger.exception("Could not export FITS")
             self._update_context()
@@ -1901,7 +1926,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __finishDataReduction(self):
         entry = self.active_entry
-        if entry is None or entry.status is not Lifecycle.COMPLETED:
+        if (entry is None or self.data.revised_polarizations
+                or not (entry.fits_path is not None or entry.stage is Stage.FINAL or self._revision_view)):
             return
         if self._revision_view and self.data.revision_polarization is not None:
             self._save_reduction_view(self._reduction_view_state())
@@ -1942,7 +1968,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.finishW.setYlabel("Flux density (Jy)")
         else:
             self.finishW.setYlabel("Antenna temperature (K)")
-        self.finishW.export_path.setText(str(entry.fits_path))
+        self.finishW.export_path.setText(str(entry.fits_path) if entry.fits_path else "FITS output was replaced or removed.")
         self.finishW.calibration.setText("\n".join(calibration_text(self.data, pol) for pol in ("LHC", "RHC")))
         self.finishW.fig.p.enableAutoRange()
         self.finishW.show()
@@ -1951,7 +1977,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
 
     def _open_polarization_revision(self, polarization):
         entry = self.active_entry
-        if entry is None or entry.fits_path is None:
+        if entry is None or not (entry.fits_path is not None or self.finishW.isVisible() or self._revision_view):
             return
         root = self._view_states[entry.id]
         if self.finishW.isVisible():
