@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from ..directories import app_directories
 from .automation import DecisionConfig
 from .batch import AutomationOptions
+from .session import DEFAULT_BBCS
 from .workspace import Lifecycle, Workspace, file_identity
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ def _automation(value):
         if type(batch_size) is not int:
             return None
         return AutomationOptions(
-            _bbcs(value["bbcs"], (3, 2)), batch_size, DecisionConfig(**policy),
+            _bbcs(value["bbcs"], DEFAULT_BBCS), batch_size, DecisionConfig(**policy),
             _bool(value.get("allow_grid_mismatch"), False),
             _bool(value.get("inherit_calibration"), False),
             _bool(value.get("force_overwrite"), False),
@@ -118,7 +119,7 @@ class WorkspaceRecord:
         return dict(id=str(self.id), created=self.created.isoformat(),
                     last_used=self.last_used.isoformat(), settings=self.settings)
 
-    def restore(self, output_directory, *, calibrate=True, on_off=False, bbcs=(3, 2)):
+    def restore(self, output_directory, *, calibrate=True, on_off=False, bbcs=DEFAULT_BBCS):
         settings = self.settings
         workspace = Workspace(_path(settings.get("output_directory")) or output_directory,
                               calibrate=_bool(settings.get("calibrate"), calibrate))

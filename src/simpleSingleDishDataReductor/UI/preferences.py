@@ -7,10 +7,10 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from PyQt6.QtCore import QByteArray, QSettings
 
+from ..data.session import DEFAULT_BBCS
 from ..directories import app_directories
 
 logger = logging.getLogger(__name__)
-DEFAULT_BBCS = (3, 2)
 DEFAULT_THEME = "dark"
 THEMES = ("light", "dark")
 SCHEMA_KEY = "schemaVersion"

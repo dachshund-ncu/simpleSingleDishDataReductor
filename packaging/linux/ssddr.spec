@@ -13,7 +13,7 @@ URL:            https://github.com/dachshund-ncu/simpleSingleDishDataReductor
 Packager:       Michał Durjasz <md@astro.umk.pl>
 Source0:        ssddr.tar
 Source1:        ssddr.desktop
-Source2:        pl.umk.astro.ssddr.svg
+Source2:        deathstardeleter.svg
 ExclusiveArch:  x86_64
 # Used by TLS, Qt's X11 keyboard support and graphics plugins loaded at runtime.
 Requires:       ca-certificates

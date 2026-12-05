@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from .exports import fits_filename, reserve_fits_destination
+from .session import DEFAULT_BBCS
 
 if TYPE_CHECKING:
     from .dataClass import dataContainter
@@ -169,7 +170,8 @@ class Workspace:
             entry.calibrate = self.default_calibrate if override is None else override
 
     def add(
-        self, paths: Iterable[str | Path], *, on_off: bool, bbcs: tuple[int, int], calibrate: bool | None = None,
+        self, paths: Iterable[str | Path], *, on_off: bool, bbcs: tuple[int, int] = DEFAULT_BBCS,
+        calibrate: bool | None = None,
     ) -> tuple[list[ObservationEntry], list[Path]]:
         added, duplicates = [], []
         automatic = self.default_calibrate if calibrate is None else calibrate

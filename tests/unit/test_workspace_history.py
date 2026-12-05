@@ -107,7 +107,7 @@ def test_malformed_and_partially_invalid_history(tmp_path):
         "output_directory": "relative",
         "automation": {"policy": {"scan_order": "bad"}},
         "observations": [
-            None, {"archive": 9}, {"archive": archive, "bbcs": [0, 4], "on_off": 1},
+            None, {"archive": 9}, {"archive": archive, "bbcs": [0, 2], "on_off": 1},
             {"archive": archive}, {"archive": "relative.tar.bz2"},
         ],
     }
@@ -117,7 +117,7 @@ def test_malformed_and_partially_invalid_history(tmp_path):
     record, = history.load()
     workspace, mode, automation = record.restore(tmp_path)
     entry, = workspace.entries.values()
-    assert entry.archive == Path(archive) and entry.bbcs == (3, 4)
+    assert entry.archive == Path(archive) and entry.bbcs == (3, 2)
     assert workspace.output_directory == tmp_path and not mode and automation is None
 
 

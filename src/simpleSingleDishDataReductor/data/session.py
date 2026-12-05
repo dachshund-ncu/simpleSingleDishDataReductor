@@ -4,13 +4,14 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 Polarization = Literal["LHC", "RHC"]
+DEFAULT_BBCS = (3, 4)
 
 
 @dataclass(frozen=True)
 class ReductionSelection:
     """Selected converters are one-based. The first polarization is LHC."""
 
-    bbcs: tuple[int, int] = (1, 2)
+    bbcs: tuple[int, int] = DEFAULT_BBCS
     polarization: Polarization = "LHC"
 
     @property

@@ -143,6 +143,7 @@ def test_programmatic_and_manual_paths_match(candidate, tmp_path, on_off):
 
 def test_failed_stages_and_publication_keep_prior_state(candidate, tmp_path):
     session = dataContainter(None, str(candidate), True, load_calibration=False)
+    assert session.selection.bbcs == (3, 4)
     session.apply_scan_proposal(0, plans()[0].scans[0])
     session.calculateSpectrumFromStack("LHC")
     spectrum = session.finalFitRes.copy()
@@ -447,20 +448,27 @@ def test_same_batch_destination_uses_queue_order(candidate, tmp_path, monkeypatc
         assert product[1].header["BBC1"] == (1 if force_overwrite else 3)
 
 
-def test_explicit_headless_force_overwrite(candidate, tmp_path):
+@pytest.mark.parametrize(("bbc_args", "expected"), [
+    ([], (3, 4, 42, 84)),
+    (["--bbcs", "1", "2"], (1, 2, 71, 23)),
+])
+def test_explicit_headless_force_overwrite(candidate, tmp_path, bbc_args, expected):
     from simpleSingleDishDataReductor.headless import main
 
     output = tmp_path / "existing.fits"
     output.write_bytes(b"prior output")
-    options = ["--onoff", "--accept", "1", "--baseline", "1", "4", "--baseline", "13", "16"]
+    options = ["--onoff", "--accept", "1", "--baseline", "1", "4", "--baseline", "13", "16", *bbc_args]
     assert main([str(candidate), str(output), *options]) == 1
     assert output.read_bytes() == b"prior output"
     assert main([str(candidate), str(output), *options, "--force-overwrite"]) == 0
     with fits.open(output) as product:
-        assert product[1].header["NAXIS2"] == 16
+        header = product[1].header
+        assert header["NAXIS2"] == 16
+        assert (header["BBC1"], header["BBC2"], header["BBCID1"], header["BBCID2"]) == expected
 
 
-def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("bbc_args", "expected"), [([], (3, 4)), (["--bbcs", "1", "2"], (1, 2))])
+def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkeypatch, bbc_args, expected):
     from simpleSingleDishDataReductor.data import batch
     from simpleSingleDishDataReductor.data.automation import DecisionProvider
     from simpleSingleDishDataReductor.headless import main
@@ -469,8 +477,9 @@ def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkey
     automatic = tmp_path / "workspace"
     automatic.mkdir()
     workspace = Workspace(automatic)
-    (entry,), _ = workspace.add([archive], on_off=True, bbcs=(3, 2))
+    (entry,), _ = workspace.add([archive], on_off=True)
     automatic_path = workspace.reduce(entry, plans())
+    assert entry.session.selection.bbcs == (3, 4)
 
     monkeypatch.chdir(tmp_path)
     manual_path = entry.session.saveReducedDataToFits()
@@ -481,6 +490,8 @@ def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkey
         *args, scan_model=model, final_model=model, **kwargs,
     ))
     cli = tmp_path / "cli"
-    assert main(["auto", str(archive), "--onoff", "--output-dir", str(cli)]) == 0
+    assert main(["auto", str(archive), "--onoff", "--output-dir", str(cli), *bbc_args]) == 0
     assert manual_path == automatic_path.name == "synthetic_600000000.fits"
     assert [path.name for path in cli.glob("*.fits")] == [manual_path]
+    with fits.open(cli / manual_path) as product:
+        assert (product[1].header["BBC1"], product[1].header["BBC2"]) == expected

@@ -385,7 +385,7 @@ def test_resume_all_four_stages_without_refitting(workspace_gui, monkeypatch):
         assert session.scans_proceed == ["ADDED", "DISCARDED", "NOT_PROCEEDED"]
         np.testing.assert_array_equal(session.finalFitRes, 2 * edited)
         assert session.applied_coefficients[polarization] == 2.
-        assert session.selection.bbcs == (3, 2)
+        assert session.selection.bbcs == (3, 4)
         if polarization == "RHC":
             assert session.bbcs_used == [3, None]
             assert session.finalLHC.size
@@ -459,7 +459,7 @@ def test_export_failure_retry_completed_review_and_theme(workspace_gui, monkeypa
     assert window.firstOrderFit.isEnabled()
     stacker.newStackedFigure.p.setYRange(-3, 5, padding=0)
     review_range = stacker.newStackedFigure.p.viewRange()[1]
-    for pol, bbc in (("LHC", 3), ("RHC", 2)):
+    for pol, bbc in (("LHC", 3), ("RHC", 4)):
         record = data.polarization_reviews[pol]
         assert record.bbc == bbc
         assert record.decisions == ("ADDED", "DISCARDED", "NOT_PROCEEDED")
@@ -584,6 +584,7 @@ def test_calibration_plot_uses_applied_bbc_snapshot_on_review(workspace_gui, mon
                       ("9998 21\n9999 23", "9998 5\n9999 7"))
     window = workspace_gui.open(calibrate=True)
     entry = next(iter(window.workspace.entries.values()))
+    entry.default_bbcs = (3, 2)
     original_loader = window._load_session
 
     def load(archive, on_off, calibrate, bbcs):
@@ -1280,7 +1281,7 @@ def test_cli_gui_startup_reads_only_current_preferences(workspace_gui, monkeypat
             for entry in window.workspace.entries.values():
                 assert entry.on_off is on_off
                 assert entry.calibrate is calibrate
-                assert entry.bbcs == ((3, 2) if use_legacy else (4, 1))
+                assert entry.bbcs == ((3, 4) if use_legacy else (4, 1))
         finally:
             window.close()
             sip.delete(window)

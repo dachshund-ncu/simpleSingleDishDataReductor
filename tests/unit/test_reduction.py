@@ -9,7 +9,7 @@ from simpleSingleDishDataReductor.data.numerics import BaselineSupportError, cha
 
 
 def reduction():
-    data = dataContainter(None, load_calibration=False)
+    data = dataContainter(None, load_calibration=False, bbcs=(1, 2))
     data.velTab = np.array([np.arange(7.), np.arange(10., 17.)])
     data.fitOrder = 1
     data.actualBBC = 2

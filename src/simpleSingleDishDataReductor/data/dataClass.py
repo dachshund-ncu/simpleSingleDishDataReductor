@@ -16,7 +16,7 @@ from .numerics import (
 )
 from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
-from .session import Polarization, ReductionSelection
+from .session import DEFAULT_BBCS, Polarization, ReductionSelection
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ class dataContainter:
                  software_path: str | None,
                  target_filename: str | None = None,
                  onOff: bool = False,
-                 load_calibration: bool = True, *, bbcs=(1, 2), calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION):
+                 load_calibration: bool = True, *, bbcs=DEFAULT_BBCS, calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION):
         self.isOnOff = onOff
         self.caltabs = []
         self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])

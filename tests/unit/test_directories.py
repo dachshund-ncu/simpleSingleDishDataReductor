@@ -47,7 +47,7 @@ def calibration_http(monkeypatch, model_http):
 
 def assert_default_stores(capsys):
     preferences = BbcPreferences()
-    assert preferences.load() == (3, 2)
+    assert preferences.load() == (3, 4)
     assert preferences.load_theme() == "dark"
     assert preferences.load_window_geometry().isEmpty()
     assert preferences.load_calibration_updates()

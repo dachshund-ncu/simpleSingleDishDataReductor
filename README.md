@@ -51,7 +51,7 @@ When redistributing the RPM, also provide the corresponding sources required by
 its bundled GPL and LGPL components, including PyQt6, Qt, barycorrpy and fitsio.
 
 To replace the application icon when building from source, replace
-`src/simpleSingleDishDataReductor/UI/icons/pl.umk.astro.ssddr.svg` and rebuild.
+`src/simpleSingleDishDataReductor/UI/icons/deathstardeleter.svg` and rebuild.
 Qt, the local desktop installer, and the standalone and RPM builds use this
 asset.
 

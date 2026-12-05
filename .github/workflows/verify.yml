@@ -54,7 +54,7 @@ jobs:
           from PyQt6.QtCore import QSize
           from PyQt6.QtWidgets import QApplication
 
-          from simpleSingleDishDataReductor.application import DESKTOP_ID, application_release, repository_url
+          from simpleSingleDishDataReductor.application import application_release, repository_url
           from simpleSingleDishDataReductor.UI.icons import application_icon
           from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
@@ -69,7 +69,7 @@ jobs:
               assert "QPushButton" in ui.joinpath("styles", f"{theme}.qss").read_text(encoding="utf-8")
           assert ui.joinpath("branding", "logo-umk-en.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
           assert ui.joinpath("branding", "RT4SVPP-LICENSE.md").is_file()
-          for icon in (DESKTOP_ID, "satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
+          for icon in ("deathstardeleter", "satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
                        "weight-scale-solid-white", "weight-scale-solid-red"):
               assert "<svg" in ui.joinpath("icons", f"{icon}.svg").read_text(encoding="utf-8")
           assert any(

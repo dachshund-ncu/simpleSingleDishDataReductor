@@ -1,10 +1,10 @@
 """Compact archive list for the shared reduction window."""
 
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtSvgWidgets, QtWidgets
 
 from ..data.workspace import Lifecycle, Stage
 from .appearance import set_style_property
-from .icons import bind_icon
+from .icons import application_icon_svg, bind_icon
 from .ui_elements.custom_widget import Panel
 from .ui_elements.row_selection import style_row_selection
 
@@ -26,6 +26,34 @@ OPEN_LABELS = {
 
 def status_role(entry):
     return "COMPLETED_WARNING" if entry.completion_warnings else entry.status.name
+
+
+def _branding_header(spacing):
+    header = QtWidgets.QWidget()
+    header.setObjectName("applicationBrandingHeader")
+    layout = QtWidgets.QHBoxLayout(header)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(spacing)
+
+    logo = QtSvgWidgets.QSvgWidget(header)
+    logo.setObjectName("applicationBrandingLogo")
+    logo.setFixedSize(46, 46)
+    if svg := application_icon_svg():
+        logo.load(QtCore.QByteArray(svg))
+        logo.renderer().setAspectRatioMode(QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+    logo.setVisible(logo.renderer().isValid())
+    layout.addWidget(logo)
+
+    text = QtWidgets.QVBoxLayout()
+    text.setSpacing(2)
+    for label_text, name in (("SSDDR", "applicationBrandingTitle"),
+                             ("Simple single-dish data reduction tool", "applicationBrandingSubtitle")):
+        label = QtWidgets.QLabel(label_text)
+        label.setObjectName(name)
+        text.addWidget(label)
+    layout.addLayout(text)
+    layout.addStretch()
+    return header
 
 
 class _WorkspaceActionButton(QtWidgets.QPushButton):
@@ -66,8 +94,16 @@ class WorkspaceView(QtWidgets.QWidget):
         self._scroll_position = 0
 
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(12, 8, 12, 12)
-        outer.setSpacing(12)
+        outer.setContentsMargins(0, 18, 0, 24)
+        outer.setSpacing(16)
+        branding = QtWidgets.QVBoxLayout()
+        branding.setContentsMargins(24, 0, 24, 0)
+        branding.addWidget(_branding_header(outer.spacing()))
+        outer.addLayout(branding)
+        content = QtWidgets.QVBoxLayout()
+        content.setContentsMargins(12, 0, 12, 0)
+        content.setSpacing(12)
+        outer.addLayout(content, 1)
         header = QtWidgets.QHBoxLayout()
         title = QtWidgets.QLabel("Observation workspace")
         title.setObjectName("startupTitle")
@@ -78,13 +114,13 @@ class WorkspaceView(QtWidgets.QWidget):
         bind_icon(add, "satellite-dish-solid", on_accent=True)
         add.clicked.connect(self.add_requested)
         header.addWidget(add)
-        outer.addLayout(header)
+        content.addLayout(header)
 
         panel = Panel()
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
-        outer.addWidget(panel, 1)
+        content.addWidget(panel, 1)
 
         self.disable_calibration = QtWidgets.QCheckBox("Disable automatic calibration")
         self.disable_calibration.setObjectName("workspaceCalibrationDefault")

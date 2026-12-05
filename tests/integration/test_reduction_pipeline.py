@@ -443,13 +443,13 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         switch_theme()
         assert window.finishW.gridWarning.isVisible()
         assert window.finishW.gridWarning.text() == warning
-        assert "LHC BBC 3 and RHC BBC 2" in warning
+        assert "LHC BBC 3 and RHC BBC 4" in warning
         assert "Combined products may be affected" in warning
         assert "channel spacings" in warning
         fig = window.finishW.fig
         for plot in (fig.plotLHC, fig.plotI, fig.plotV):
             np.testing.assert_array_equal(plot.xData, window.data.velTab[2])
-        np.testing.assert_array_equal(fig.plotRHC.xData, window.data.velTab[1])
+        np.testing.assert_array_equal(fig.plotRHC.xData, window.data.velTab[3])
         assert window.data.applied_coefficients == {"LHC": 2., "RHC": 3.}
         with fits.open(next(local_observation_environment.glob("*.fits"))) as hdus:
             assert hdus[1].header["TUNIT1"] == hdus[1].header["TUNIT2"] == "Jy"
@@ -921,10 +921,10 @@ def test_reopen_polarization_and_change_bbc(local_observation_environment, monke
         open_summary()
         window.polEnd.goToNextPol.click()
         assert window.finishW.isVisible()
-        assert window.data.bbcs_used == [4, 2]
+        assert window.data.bbcs_used == [4, 4]
         with fits.open(next(local_observation_environment.glob("*.fits"))) as hdus:
             assert hdus[1].header["BBC1"] == 4
-            assert hdus[1].header["BBC2"] == 2
+            assert hdus[1].header["BBC2"] == 4
     finally:
         window.close()
         app.processEvents()
@@ -1027,7 +1027,7 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
 
     output = local_observation_environment / "headless.fits"
     args = [str(ROOT / "tests" / archive), str(output), "--accept", "1", str(pairs),
-            "--baseline", "10", "824", "--baseline", "1224", "2872"]
+            "--baseline", "10", "824", "--baseline", "1224", "2872", "--allow-grid-mismatch"]
     if onoff:
         args.append("--onoff")
     with caplog.at_level("INFO"):
@@ -1035,7 +1035,7 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
     assert f"Accepted 2 of {pairs}" in caplog.text
     with fits.open(output) as hdus:
         assert hdus[1].header["NAXIS2"] == channels
-        assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 2
+        assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 4
         assert hdus[1].header["TUNIT1"] == "K"
     product = output.read_bytes()
     assert main(args) == 1

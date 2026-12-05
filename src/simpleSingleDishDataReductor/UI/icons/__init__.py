@@ -1,11 +1,10 @@
-"""Load packaged Font Awesome SVGs and paint them at the requested size."""
+"""Load packaged SVGs and paint them at the requested size."""
 
 from functools import lru_cache
 from importlib.resources import files
 
 from PyQt6 import QtCore, QtGui, QtSvg
 
-from ...application import DESKTOP_ID
 from ..appearance import COLORS, current_theme
 
 
@@ -56,10 +55,21 @@ def load_icon(name, theme, *, on_accent=False):
     return QtGui.QIcon(_SvgIcon(normal, disabled))
 
 
+def application_icon_svg():
+    try:
+        return files(__package__).joinpath("deathstardeleter.svg").read_bytes()
+    except OSError:
+        return b""
+
+
 @lru_cache(maxsize=1)
 def application_icon():
-    svg = files(__package__).joinpath(f"{DESKTOP_ID}.svg").read_bytes()
-    return QtGui.QIcon(_SvgIcon(svg, svg))
+    svg = application_icon_svg()
+    if svg:
+        engine = _SvgIcon(svg, svg)
+        if engine.normal_renderer.isValid():
+            return QtGui.QIcon(engine)
+    return QtGui.QIcon()
 
 
 def bind_icon(target, name, *, window=False, on_accent=False):

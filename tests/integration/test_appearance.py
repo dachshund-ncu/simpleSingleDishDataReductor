@@ -1,6 +1,82 @@
 import pytest
 
 
+@pytest.fixture(scope="module")
+def branding_app():
+    from PyQt6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication(["ssddr", "-platform", "offscreen"])
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_welcome_branding(branding_app, tmp_path, theme):
+    from PyQt6.QtCore import QMargins, QPoint, QSize
+    from PyQt6.QtGui import QColor, QFont
+    from PyQt6.QtSvgWidgets import QSvgWidget
+    from PyQt6.QtWidgets import QLabel, QWidget
+
+    from simpleSingleDishDataReductor.UI.appearance import COLORS, apply_theme
+    from simpleSingleDishDataReductor.UI.workspace_view import WorkspaceView
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+
+    apply_theme(theme)
+    view = WorkspaceView(Workspace(tmp_path))
+    view.set_entries([])
+    view.show()
+    try:
+        header = view.findChild(QWidget, "applicationBrandingHeader")
+        logo = header.findChild(QSvgWidget, "applicationBrandingLogo")
+        title = header.findChild(QLabel, "applicationBrandingTitle")
+        subtitle = header.findChild(QLabel, "applicationBrandingSubtitle")
+        workspace_title = view.findChild(QLabel, "startupTitle")
+        assert logo.renderer().isValid()
+        assert title.text() == "SSDDR"
+        assert subtitle.text() == "Simple single-dish data reduction tool"
+        assert title.font().pixelSize() == 24
+        assert title.font().weight() == QFont.Weight.DemiBold
+        assert subtitle.font() == branding_app.font()
+        assert title.palette().color(title.foregroundRole()) == QColor(COLORS[theme]["text"])
+        assert subtitle.palette().color(subtitle.foregroundRole()) == QColor(COLORS[theme]["text"])
+        assert view.layout().contentsMargins() == QMargins(0, 18, 0, 24)
+        assert view.layout().itemAt(0).layout().contentsMargins() == QMargins(24, 0, 24, 0)
+        assert header.layout().contentsMargins() == QMargins()
+        for width, height in ((1180, 620), (730, 460)):
+            view.resize(width, height)
+            branding_app.processEvents()
+            assert logo.size() == QSize(46, 46)
+            assert header.pos() == QPoint(24, 18)
+            assert logo.x() == 0
+            assert title.x() == subtitle.x() == logo.width() + 16
+            assert subtitle.y() == title.y() + title.height() + 2
+            text_center = title.geometry().united(subtitle.geometry()).center().y()
+            assert abs(logo.geometry().center().y() - text_center) <= 1
+            assert header.height() == max(logo.height(), title.sizeHint().height() + 2 + subtitle.sizeHint().height())
+            assert view.layout().itemAt(1).geometry().top() == header.y() + header.height() + 16
+            table_top = view.table.mapTo(view, QPoint()).y()
+            assert header.geometry().bottom() < workspace_title.y() < table_top
+    finally:
+        view.close()
+
+
+def test_welcome_branding_without_svg(branding_app, tmp_path, monkeypatch):
+    from PyQt6.QtSvgWidgets import QSvgWidget
+    from PyQt6.QtWidgets import QLabel
+
+    from simpleSingleDishDataReductor.UI import workspace_view
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+
+    monkeypatch.setattr(workspace_view, "application_icon_svg", lambda: b"")
+    view = workspace_view.WorkspaceView(Workspace(tmp_path))
+    try:
+        view.show()
+        branding_app.processEvents()
+        assert view.findChild(QSvgWidget, "applicationBrandingLogo").isHidden()
+        assert view.findChild(QLabel, "applicationBrandingTitle").isVisible()
+        assert view.table.isVisible()
+    finally:
+        view.close()
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_packaged_appearance(tmp_path, monkeypatch, theme):
     monkeypatch.chdir(tmp_path)
@@ -11,7 +87,7 @@ def test_packaged_appearance(tmp_path, monkeypatch, theme):
     from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
 
     from simpleSingleDishDataReductor.UI.appearance import COLORS, stylesheet
-    from simpleSingleDishDataReductor.UI.icons import load_icon
+    from simpleSingleDishDataReductor.UI.icons import application_icon, load_icon
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.plot_style import plot_color
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
@@ -24,6 +100,13 @@ def test_packaged_appearance(tmp_path, monkeypatch, theme):
         assert window.theme == theme
         assert window.startup_view.isVisible()
         assert stylesheet(theme) == app.styleSheet()
+        assert window.windowIcon().cacheKey() == application_icon().cacheKey()
+        icon_image = window.windowIcon().pixmap(QSize(64, 64), 1.25).toImage()
+        assert icon_image.width() == 80
+        assert QColor("#9e4b51") in (
+            icon_image.pixelColor(x, y)
+            for x in range(icon_image.width()) for y in range(icon_image.height())
+        )
         assert window.menuBar().cornerWidget().findChild(QLabel, "universityLogo").pixmap().width() > 0
         branding = window.menuBar().cornerWidget().findChild(QLabel, "universityBrandingText")
         assert "Institute of Astronomy" in branding.text()

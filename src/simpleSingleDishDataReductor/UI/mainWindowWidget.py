@@ -1087,12 +1087,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.statusBar().showMessage("Could not save appearance preference.")
 
     def __setCheckedBBCActions(self):
-        """
-        This method sets checked actions for BBCs
-        We want only the 1 BBC per pol to be checked
-        We manage that by executing the code below
-        self.BBCs is the list of used BBCs: by default these are [1,2]
-        """
+        """Check the selected BBC action for each polarization."""
         if self.data is not None:
             self.changeBBCLHCActions[self.BBCs[0]-1].setChecked(True)
             self.changeBBCRHCActions[self.BBCs[1]-1].setChecked(True)

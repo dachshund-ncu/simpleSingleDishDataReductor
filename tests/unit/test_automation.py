@@ -108,7 +108,7 @@ def test_final_polynomial_preserves_narrow_emission_and_excludes_prediction_hole
     model = SimpleNamespace(predict=lambda batch: np.eye(4)[raw_labels][None, ...], identity=None)
     provider = DecisionProvider(DecisionConfig(final_order=2), final_model=model)
 
-    session = dataContainter(None, load_calibration=False)
+    session = dataContainter(None, load_calibration=False, bbcs=(1, 1))
     session.isOnOff = False
     session.velTab = axis[None, :]
     session.stack = [spectrum]

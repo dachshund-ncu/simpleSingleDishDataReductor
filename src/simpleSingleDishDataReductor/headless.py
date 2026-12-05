@@ -10,6 +10,7 @@ from threading import Event, current_thread, main_thread
 from .data.numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .data.programmatic import PolarizationPlan, load_session
 from .data.review import BaselineSettings, FinalProposal, ScanProposal
+from .data.session import DEFAULT_BBCS
 from .data.workspace import Workspace
 
 
@@ -70,7 +71,7 @@ def manual_main(argv):
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--onoff", action="store_true", help="use on-off mode")
-    parser.add_argument("--bbcs", nargs=2, type=int, default=(3, 2), metavar=("LHC", "RHC"))
+    parser.add_argument("--bbcs", nargs=2, type=int, default=DEFAULT_BBCS, metavar=("LHC", "RHC"))
     parser.add_argument("--accept", nargs="+", type=int, required=True, metavar="PAIR",
                         help="one-based pair numbers to accept in both polarizations")
     parser.add_argument("--baseline", nargs=2, type=int, action="append", required=True,
@@ -126,7 +127,7 @@ def automatic_main(argv):
     parser.add_argument("archives", type=Path, nargs="+")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--onoff", action="store_true", help="use on-off mode for these inputs")
-    parser.add_argument("--bbcs", nargs=2, type=int, choices=range(1, 5), default=(3, 2),
+    parser.add_argument("--bbcs", nargs=2, type=int, choices=range(1, 5), default=DEFAULT_BBCS,
                         metavar=("LHC", "RHC"))
     parser.add_argument("--batch-size", type=int, default=32, help="spectra per inference batch")
     parser.add_argument("--max-tsys-k", type=float)

@@ -5,12 +5,13 @@ from threading import Event
 
 from .automation import DecisionConfig, DecisionProvider
 from .programmatic import load_session
+from .session import DEFAULT_BBCS
 from .workspace import ObservationEntry
 
 
 @dataclass(frozen=True)
 class AutomationOptions:
-    bbcs: tuple[int, int] = (3, 2)
+    bbcs: tuple[int, int] = DEFAULT_BBCS
     batch_size: int = 32
     policy: DecisionConfig = DecisionConfig()
     allow_grid_mismatch: bool = False

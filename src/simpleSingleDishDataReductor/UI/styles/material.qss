@@ -23,6 +23,11 @@ QLabel#universityBrandingText {
     font-size: 12px;
 }
 
+QLabel#applicationBrandingTitle {
+    font-size: 24px;
+    font-weight: 600;
+}
+
 QLabel#startupTitle {
     font-size: 24px;
     font-weight: 600;

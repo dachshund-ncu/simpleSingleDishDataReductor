@@ -22,8 +22,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd -- "$root"
 desktop=scripts/pl.umk.astro.ssddr.desktop.in
-icon=$(sed -n 's/^Icon=//p' "$desktop").svg
-icon_resource=simpleSingleDishDataReductor/UI/icons/$icon
+icon_resource=simpleSingleDishDataReductor/UI/icons/deathstardeleter.svg
 
 case ${1:-} in
     standalone)
@@ -51,6 +50,7 @@ case ${1:-} in
             echo "Build the standalone distribution first." >&2
             exit 1
         fi
+        cmp -- "src/$icon_resource" "$standalone/_internal/$icon_resource"
         version=$(cd -- "$work" && "$standalone/ssddr" --version)
         if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             echo "Cannot determine a numeric RPM version from the standalone application." >&2
@@ -59,7 +59,7 @@ case ${1:-} in
         mkdir -p -- "$work/SOURCES"
         tar -C "$output/standalone" -cf "$work/SOURCES/ssddr.tar" ssddr
         sed 's|@SSDDR_EXEC@|/usr/bin/ssddr|' "$desktop" > "$work/SOURCES/ssddr.desktop"
-        cp -- "$standalone/_internal/$icon_resource" "$work/SOURCES/$icon"
+        cp -- "$standalone/_internal/$icon_resource" "$work/SOURCES/"
         desktop-file-validate "$work/SOURCES/ssddr.desktop"
         # RPM must resolve system libraries, but private SONAMEs are resolved
         # by the frozen executable and are invisible to other applications.
