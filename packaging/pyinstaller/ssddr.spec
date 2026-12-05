@@ -25,7 +25,10 @@ a = Analysis(
     pathex=[str(root / "src")],
     datas=datas,
     hookspath=[str(spec_dir / "hooks")],
-    excludes=["torch", "tensorflow", "IPython", "jupyter", "notebook", "pytest", "_pytest",
+    # Astropy WCS has an optional plotting import. On Windows, DLL discovery
+    # imports analyzed packages, including wcsaxes unless visualization is excluded.
+    excludes=["astropy.visualization",
+              "torch", "tensorflow", "IPython", "jupyter", "notebook", "pytest", "_pytest",
               "py", "pluggy", "iniconfig",
               "tkinter", "matplotlib", "setuptools", "numpy.tests", "scipy.tests",
               "pandas.tests", "onnxruntime.datasets", "onnxruntime.transformers",

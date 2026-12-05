@@ -7,6 +7,7 @@ from simpleSingleDishDataReductor.__main__ import main
 
 def smoke_test():
     from importlib.resources import files
+    from importlib.util import find_spec
 
     from astropy.utils.iers import IERS_B, IERS_B_FILE
     from PyQt6.QtCore import QTimer
@@ -22,6 +23,8 @@ def smoke_test():
             raise RuntimeError(f"Missing packaged resource {relative}")
     if not len(IERS_B.open(IERS_B_FILE)):
         raise RuntimeError("Bundled IERS B table is empty")
+    if find_spec("astropy.visualization") is not None:
+        raise RuntimeError("The frozen build includes Astropy's optional visualization package")
     directories = app_directories()
     for path in (directories.user_config_path, directories.user_data_path, directories.user_cache_path):
         slug = path.parent if sys.platform == "win32" and path.name == "Cache" else path

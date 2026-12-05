@@ -1,7 +1,7 @@
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 # The default hook also collects Astropy's test suites and unrelated subpackages.
-datas = collect_data_files("astropy", excludes=["**/tests/**", "**/test_*/**"])
+datas = collect_data_files("astropy", excludes=["**/tests/**", "**/test_*/**", "visualization/**"])
 datas += copy_metadata("astropy")
 # PLY opens these generated tables by filesystem path.
 datas += collect_data_files(

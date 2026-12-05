@@ -49,7 +49,7 @@ test "$(lipo -archs "$exe")" = "$arch"
 for filename_pattern in 'libqcocoa.dylib' 'onnxruntime_pybind11_state*.so'; do
     binary=$(find "$app/Contents/Frameworks" -type f -name "$filename_pattern" -print -quit)
     test -n "$binary"
-    lipo -verify_arch "$arch" "$binary"
+    lipo "$binary" -verify_arch "$arch"
     otool -L "$binary"
 done
 test -s "$app/Contents/Resources/documentation/README.md"
