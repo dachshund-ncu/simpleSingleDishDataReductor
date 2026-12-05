@@ -147,23 +147,6 @@ def test_corrupt_cache_can_be_replaced(service, damage):
     assert service.refresh()[0].generation == service.load()[0].generation
 
 
-def test_legacy_migration(service):
-    directory = service.directory / "low"
-    directory.mkdir(parents=True)
-    (directory / "freq_ranges").write_text("5\n8\n")
-    (directory / "CALTAB_L1").write_bytes(LHC)
-    assert service.load() == ()
-    assert not service.path.exists()
-    (directory / "CALTAB_R1").write_bytes(RHC)
-    migrated, = service.load()
-    dataset = json.loads(service.path.read_text())
-    assert dataset["downloaded_at_utc"] is None
-    assert all(member["url"] is None for member in dataset["bands"][0]["tables"])
-    assert migrated.coefficient(50002.25, True) == 4
-    assert service.load()[0].generation == migrated.generation
-    assert (directory / "CALTAB_L1").read_bytes() == LHC
-
-
 def test_overlap_rejected_before_network(service):
     text = service.sources.read_text()
     service.sources.write_text(text + text.replace("[low]", "[overlap]"))
@@ -204,21 +187,11 @@ def test_no_automatic_cache_access_and_explicit_headless_selections():
         dataContainter(None, load_calibration=False, bbcs=(4, 0))
 
 
-@pytest.mark.parametrize("damage", ["unsupported schema", "corrupt JSON"])
-def test_incompatible_cache_is_rebuilt_from_legacy_pairs_offline(service, damage):
-    directory = service.directory / "low"
-    directory.mkdir(parents=True)
+def test_loose_calibration_pairs_are_not_loaded_implicitly(service):
+    directory = write_local_pair(service.directory, "low")
     (directory / "freq_ranges").write_text("5\n8\n")
-    (directory / "CALTAB_L1").write_bytes(LHC)
-    (directory / "CALTAB_R1").write_bytes(RHC)
-    service.path.write_text('{"version": 999}' if damage == "unsupported schema" else "{")
-    service.get = lambda *a, **k: pytest.fail("validated legacy pairs should be reused")
-
-    recovered, = service.load()
-    assert recovered.coefficient(50002.25, True) == 4
-    assert recovered.coefficient(50003.5, False) == 9
-    assert service.load()[0].generation == recovered.generation
-    assert (directory / "CALTAB_L1").read_bytes() == LHC
+    assert service.load() == ()
+    assert not service.path.exists()
 
 
 def test_rebuild_derived_coverage_from_verified_cached_data(service):

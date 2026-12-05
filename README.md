@@ -150,11 +150,11 @@ On Linux, configuration and recent workspace metadata live in
 including rollback state, live in `~/.local/share/NCU/ssddr/`. Temporary
 downloads use `~/.cache/NCU/ssddr/`. SSDDR respects XDG directory overrides.
 
-SSDDR automatically migrates legacy preferences, recent workspaces,
-calibration tables, and model bundles when it first opens each resource. If
-the new location already holds a resource, it takes precedence. SSDDR
-retains the legacy files for recovery. Observation archives, FITS products,
-and Astropy caches stay at their existing paths.
+The GUI, command line, and standalone builds use the same directories. A
+fresh installation starts with default preferences, an empty recent workspace
+list, and the factory models. Calibration tables use the usual download
+process. Observation archives, FITS products, and Astropy caches have their
+own paths.
 
 ## License and attribution
 

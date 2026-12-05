@@ -1249,8 +1249,9 @@ def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
     ([], False, True),
     (["--nocal", "--onoff"], True, False),
 ])
-def test_cli_reduction_options_take_precedence_over_legacy_ini(workspace_gui, monkeypatch, tmp_path,
-                                                             flags, on_off, calibrate):
+@pytest.mark.parametrize("use_legacy", [False, True], ids=["current-preferences", "damaged-legacy-preferences"])
+def test_cli_gui_startup_reads_only_current_preferences(workspace_gui, monkeypatch, tmp_path,
+                                                        flags, on_off, calibrate, use_legacy):
     import sys
 
     from PyQt6 import sip
@@ -1258,29 +1259,37 @@ def test_cli_reduction_options_take_precedence_over_legacy_ini(workspace_gui, mo
 
     from simpleSingleDishDataReductor import __main__
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
+    from simpleSingleDishDataReductor.directories import app_directories
 
-    path = tmp_path / "config" / "ssddr" / "preferences.ini"
+    directory = tmp_path / "config/ssddr" if use_legacy else app_directories().user_config_path
+    path = directory / "preferences.ini"
     path.parent.mkdir(parents=True)
     stale_flag = "false" if flags else "true"
-    path.write_text(f"[General]\nonoff={stale_flag}\nnocal={stale_flag}\n"
-                    "[BBC]\nLHC=4\nRHC=1\n[Appearance]\ntheme=light\n")
+    settings = (f"[General]\nonoff={stale_flag}\nnocal={stale_flag}\n"
+                "[BBC]\nLHC=4\nRHC=1\n[Appearance]\ntheme=light\n").encode()
+    if use_legacy:
+        settings += b"[broken\n"
+    path.write_bytes(settings)
     monkeypatch.setattr(sys, "argv", ["ssddr", *flags, *workspace_gui.archives])
 
     def inspect_window(app):
         window, = [widget for widget in app.topLevelWidgets() if isinstance(widget, mainWindowWidget)]
         try:
-            assert window.theme == "light"
+            assert window.theme == ("dark" if use_legacy else "light")
             assert len(window.workspace.entries) == len(workspace_gui.archives)
             for entry in window.workspace.entries.values():
                 assert entry.on_off is on_off
                 assert entry.calibrate is calibrate
-                assert entry.bbcs == (4, 1)
+                assert entry.bbcs == ((3, 2) if use_legacy else (4, 1))
         finally:
             window.close()
             sip.delete(window)
 
     monkeypatch.setattr(QApplication, "exec", inspect_window)
     __main__.main()
+    if use_legacy:
+        assert path.read_bytes() == settings
+        assert list(directory.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("on_off", [False, True])
@@ -2152,21 +2161,19 @@ def test_advanced_model_bundle_controls(workspace_gui, monkeypatch, tmp_path):
     assert "Version 2.0" in dialog.summary.text()
 
 
-def test_model_dialog_and_cli_open_same_migrated_bundle(workspace_gui, publish_model, tmp_path, capsys):
-    from simpleSingleDishDataReductor.directories import legacy_directories
+def test_model_dialog_and_cli_open_same_installed_bundle(workspace_gui, publish_model, tmp_path, capsys):
     from simpleSingleDishDataReductor.headless import main
     from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
-    legacy = BundleManager(legacy_directories().user_data_path / "models")
-    archive = tmp_path / "legacy.zip"
+    manager = BundleManager()
+    archive = tmp_path / "models.zip"
     archive.write_bytes(publish_model().archive)
-    identity = legacy.install(archive)
+    identity = manager.install(archive)
     window = workspace_gui.open(paths=[])
     window._show_model_bundles()
     dialog = window._model_dialog
-    wait_for_model_operation(dialog)
     assert f"Version {identity.version}" in dialog.summary.text()
-    assert dialog.manager.status() == legacy.status()
+    assert dialog.manager.status() == manager.status()
     assert main(["models", "status"]) == 0
     assert dialog.manager.status().active.describe() in capsys.readouterr().out
 

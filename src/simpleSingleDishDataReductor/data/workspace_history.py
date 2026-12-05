@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
-from ..directories import LegacyMigration, app_directories, legacy_directories
+from ..directories import app_directories
 from .automation import DecisionConfig
 from .batch import AutomationOptions
 from .workspace import Lifecycle, Workspace, file_identity
@@ -200,11 +200,7 @@ def workspace_settings(workspace, on_off, automation):
 
 class WorkspaceHistory:
     def __init__(self, path=None):
-        if path is None:
-            self.path = app_directories().user_config_path / "workspaces-v1.json"
-            LegacyMigration(legacy_directories().user_config_path / self.path.name, self.path).run()
-        else:
-            self.path = Path(path)
+        self.path = app_directories().user_config_path / "workspaces-v1.json" if path is None else Path(path)
 
     def load(self):
         try:

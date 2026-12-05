@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from PyQt6.QtCore import QByteArray, QSettings
 
-from ..directories import LegacyMigration, app_directories, legacy_directories
+from ..directories import app_directories
 
 logger = logging.getLogger(__name__)
 DEFAULT_BBCS = (3, 2)
@@ -56,11 +56,7 @@ def _open_settings(path):
 
 class BbcPreferences:
     def __init__(self, path=None):
-        if path is None:
-            self.path = app_directories().user_config_path / "preferences.ini"
-            LegacyMigration(legacy_directories().user_config_path / self.path.name, self.path).run()
-        else:
-            self.path = Path(path)
+        self.path = app_directories().user_config_path / "preferences.ini" if path is None else Path(path)
         self.settings = _open_settings(self.path)
         self._writable = True
         # QSettings parses ordinary INI sections lazily, even after sync().
@@ -79,10 +75,6 @@ class BbcPreferences:
         elif status != QSettings.Status.NoError:
             self._writable = False
             logger.warning("Could not read preferences from %s", self.path)
-        elif self._writable and self.path.exists() and str(version) != str(SCHEMA_VERSION):
-            # Schema 0 used the same keys without a version. Retain unknown keys.
-            self.settings.setValue(SCHEMA_KEY, SCHEMA_VERSION)
-            self._writable = self._sync(SCHEMA_KEY)
 
     def _invalid_encoding(self):
         try:
@@ -154,16 +146,13 @@ class BbcPreferences:
             logger.warning("Could not recover preferences from %s", self.path, exc_info=True)
             return False
 
-    def _sync(self, key):
-        self.settings.sync()
-        if self.settings.status() != QSettings.Status.NoError:
-            logger.warning("Could not save %s to %s", key, self.path)
-            return False
-        return True
-
     def _save(self, key, value):
         if not self._writable:
             return False
         self.settings.setValue(SCHEMA_KEY, SCHEMA_VERSION)
         self.settings.setValue(key, value)
-        return self._sync(key)
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            logger.warning("Could not save %s to %s", key, self.path)
+            return False
+        return True

@@ -43,8 +43,6 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         self.latest = None
         self._status = None
         self._worker = None
-        self._migrating = False
-        self._deferred_check = None
 
         layout = QtWidgets.QVBoxLayout(self)
         self.summary = self._label(layout, selectable=True)
@@ -74,12 +72,7 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
         layout.addWidget(close)
-        if self.manager.migration_pending():
-            self._migrating = True
-            self._start(lambda _: self.manager.migrate(), "Migrating installed model bundles…",
-                        self._migration_complete)
-        else:
-            self.refresh()
+        self.refresh()
 
     @staticmethod
     def _label(layout, *, selectable=False):
@@ -116,8 +109,6 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         return None
 
     def refresh(self):
-        if self._migrating:
-            return
         try:
             self._status = self.manager.status()
         except (OSError, ValueError) as exc:
@@ -175,22 +166,9 @@ class ModelBundlesDialog(QtWidgets.QDialog):
         self.progress.hide()
         self._sync_actions()
         self.idle.emit()
-        if self._deferred_check is not None:
-            manual = self._deferred_check
-            self._deferred_check = None
-            if self.parent().isVisible():
-                self.check_for_updates(manual=manual)
-
-    @QtCore.pyqtSlot(object, str)
-    def _migration_complete(self, _result, error):
-        self._migrating = False
-        self.feedback.setText(error)
-        self.refresh()
 
     def check_for_updates(self, *, manual=False):
         if self.busy:
-            if self._migrating:
-                self._deferred_check = manual
             return
         self._manual_check = manual
         self._start(lambda _: latest_compatible_release(self.repository.fetch()), "Checking for model updates…",

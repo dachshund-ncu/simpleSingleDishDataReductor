@@ -1,24 +1,19 @@
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import json
+import io
 from pathlib import Path
-from shutil import copyfile
 import sys
-from threading import Barrier
-from zipfile import ZipFile
 
 import pytest
 from PyQt6.QtCore import QByteArray
 
 from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
-from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+from simpleSingleDishDataReductor.data.calibration_cache import CHECK_INTERVAL, CalibrationCache
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.workspace import Workspace
 from simpleSingleDishDataReductor.data.workspace_history import WorkspaceHistory, WorkspaceRecord, workspace_settings
-from simpleSingleDishDataReductor.directories import LegacyMigration, app_directories, legacy_directories, temporary_cache
+from simpleSingleDishDataReductor.directories import app_directories, temporary_cache
 from simpleSingleDishDataReductor.headless import main
 from simpleSingleDishDataReductor.ml.bundles import BundleManager
-from simpleSingleDishDataReductor.ml.repository import ModelRepository, latest_compatible_release
 
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Uses Linux XDG directory conventions")
@@ -41,176 +36,142 @@ def test_platformdirs_defaults_and_xdg_overrides(tmp_path, monkeypatch):
     assert paths.user_cache_path == tmp_path / ".cache/NCU/ssddr"
 
 
-def test_preferences_and_recent_workspace_migrate_once(tmp_path):
-    old = legacy_directories().user_config_path
-    preferences = BbcPreferences(old / "preferences.ini")
-    geometry = QByteArray(b"window geometry")
-    assert preferences.save("LHC", 4) and preferences.save("RHC", 1)
-    assert preferences.save_theme("light") and preferences.save_window_geometry(geometry)
-    assert preferences.save_calibration_updates(False)
-    preferences.settings.setValue("Unknown/option", "keep")
-    preferences.settings.sync()
-    original = preferences.path.read_bytes()
+@pytest.fixture
+def calibration_http(monkeypatch, model_http):
+    for _, _, urls in CalibrationCache()._configured_bands():
+        model_http.responses[urls[0]] = b"1 2\n3 4\n"
+        model_http.responses[urls[1]] = b"1 3\n3 5\n"
+    monkeypatch.setattr("simpleSingleDishDataReductor.data.calibration_cache.requests.get", model_http.get)
+    return model_http
 
-    workspace = Workspace(tmp_path)
-    archive = tmp_path / "observation.tar.bz2"
-    archive.write_bytes(b"observation")
-    workspace.add([archive], on_off=False, bbcs=(4, 1))
-    old_history = WorkspaceHistory(old / "workspaces-v1.json")
-    record = old_history.save(WorkspaceRecord.new(), workspace_settings(workspace, False, None))
-    history = WorkspaceHistory()
-    assert history.path.read_bytes() == old_history.path.read_bytes()
-    assert history.load()[0].id == record.id
-    assert history.load()[0].settings["observations"][0]["archive"] == str(archive)
 
-    new = BbcPreferences()
-    assert new.path.read_bytes() == original
-    assert new.load() == (4, 1)
-    assert new.load_theme() == "light"
-    assert new.load_window_geometry() == geometry
-    assert not new.load_calibration_updates()
-    assert new.settings.value("Unknown/option") == "keep"
-    assert new.save_theme("dark")
-    assert BbcPreferences().load_theme() == "dark"
-    history.remove(record.id)
+def assert_default_stores(capsys):
+    preferences = BbcPreferences()
+    assert preferences.load() == (3, 2)
+    assert preferences.load_theme() == "dark"
+    assert preferences.load_window_geometry().isEmpty()
+    assert preferences.load_calibration_updates()
     assert WorkspaceHistory().load() == []
-    assert old_history.load()[0].id == record.id
-    assert preferences.path.read_bytes() == original and archive.read_bytes() == b"observation"
-
-
-def test_partial_migration_keeps_new_preferences_and_preserves_calibration(tmp_path):
-    legacy = legacy_directories()
-    old = BbcPreferences(legacy.user_config_path / "preferences.ini")
-    assert old.save("LHC", 1)
-    new = BbcPreferences(app_directories().user_config_path / "preferences.ini")
-    assert new.save("LHC", 4)
-    assert BbcPreferences().load() == (4, 2)
-    assert old.load() == (1, 2)
-
-    sources = tmp_path / "sources.ini"
-    sources.write_text("[band]\nminFreq=5\nmaxFreq=8\nlhcCaltab=https://example.test/left\n"
-                       "rhcCaltab=https://example.test/right\n")
-    local = tmp_path / "band"
-    local.mkdir()
-    for name in ("CALTAB_L1", "CALTAB_R1"):
-        (local / name).write_text("1 2\n3 4\n")
-    now = datetime(2026, 12, 5, tzinfo=timezone.utc)
-    old_cache = CalibrationCache(legacy.user_config_path / "caltabs", sources, clock=lambda: now)
-    prepared = old_cache.prepare_import(local)
-    old_cache.publish_import(prepared)
-    original = json.loads(old_cache.path.read_bytes())
-    original["checked_at_utc"] = now.isoformat()
-    old_cache.path.write_text(json.dumps(original))
-
-    def offline(*args, **kwargs):
-        pytest.fail("Migration must keep the last successful check and use local calibration")
-
-    cache = CalibrationCache(sources=sources, get=offline, clock=lambda: now)
-    tables = cache.load()
-    assert cache.directory == app_directories().user_data_path / "caltabs"
-    assert json.loads(cache.path.read_bytes()) == original
-    assert cache.refresh_if_due().total_seconds() == 86400
-    assert dataContainter(None)._calibration_service().path == cache.path
-    assert tables[0].generation == original["generation"]
-    assert json.loads(old_cache.path.read_bytes()) == original
-
-
-def test_raw_calibration_pairs_migrate_without_changing_legacy_files():
-    legacy = legacy_directories().user_config_path / "caltabs"
-    band = legacy / "band"
-    band.mkdir(parents=True)
-    (band / "freq_ranges").write_text("5 8\n")
-    for name in ("CALTAB_L1", "CALTAB_R1"):
-        (band / name).write_text("1 2\n3 4\n")
-    cache = CalibrationCache()
-    table, = cache.load()
-    assert table.coefficient(50002, True) == 3
-    assert cache.path.exists() and not (legacy / cache.path.name).exists()
-    assert CalibrationCache().load()[0].generation == table.generation
-
-
-def test_installed_remote_model_and_rollback_migrate_to_shared_cli_state(publish_model, model_http, capsys):
-    published = publish_model()
-    url = "https://models.example/catalog"
-    model_http.responses[url] = json.dumps(published.catalog).encode()
-    model_http.responses[published.metadata["archive"]["url"]] = published.archive
-    repository = ModelRepository(url=url, get=model_http.get)
-    legacy = BundleManager(legacy_directories().user_data_path / "models")
-    release = latest_compatible_release(repository.fetch())
-    repository.install(release, legacy)
-    original = legacy.state.read_bytes()
-    status = legacy.status()
-
+    assert CalibrationCache().load() == ()
     assert main(["models", "status"]) == 0
-    assert f"Previous bundle · {status.previous.version}" in capsys.readouterr().out
-    current = BundleManager()
-    assert current.directory == app_directories().user_data_path / "models"
-    assert current.state.read_bytes() == original
-    assert current.status() == status
-    assert current.load().identity.manifest_sha256 == published.manifest_sha256
-    assert main(["models", "rollback"]) == 0
-    assert BundleManager().status().active == status.previous
-    assert BundleManager().status().previous == status.active
-    assert legacy.state.read_bytes() == original
+    assert "Factory model bundle" in capsys.readouterr().out
+    paths = app_directories()
+    assert not paths.user_config_path.exists()
+    assert not paths.user_data_path.exists()
 
 
-def test_conflicting_model_state_remains_selected(publish_model, tmp_path):
-    legacy = BundleManager(legacy_directories().user_data_path / "models")
-    new = BundleManager(app_directories().user_data_path / "models")
-    archive = tmp_path / "models.zip"
-    archive.write_bytes(publish_model().archive)
-    legacy.install(archive)
-    new.directory.mkdir(parents=True)
-    new._publish({}, {})
-    assert BundleManager().status().factory
-    assert not legacy.status().factory
+@pytest.fixture
+def saved_stores(tmp_path, publish_model, calibration_http):
+    def save(config, model_directory, calibration_directory):
+        preferences = BbcPreferences(config / "preferences.ini")
+        assert preferences.save("LHC", 4)
+        assert preferences.save("RHC", 1)
+        assert preferences.save_theme("light")
+        assert preferences.save_window_geometry(QByteArray(b"window geometry"))
+        assert preferences.save_calibration_updates(False)
+
+        workspace = Workspace(tmp_path)
+        archive = tmp_path / "observation.tar.bz2"
+        archive.touch()
+        workspace.add([archive], on_off=False, bbcs=(4, 1))
+        history = WorkspaceHistory(config / "workspaces-v1.json")
+        record = history.save(WorkspaceRecord.new(), workspace_settings(workspace, False, None))
+
+        models = BundleManager(model_directory)
+        artifact = tmp_path / "models.zip"
+        artifact.write_bytes(publish_model().archive)
+        models.install(artifact)
+
+        now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        cache = CalibrationCache(calibration_directory, clock=lambda: now)
+        tables = cache.refresh()
+        calibration_http.calls.clear()
+        return record, models.status(), tables, now
+
+    return save
 
 
-def test_damaged_rollback_does_not_discard_valid_active_models(publish_model, tmp_path):
-    legacy = BundleManager(legacy_directories().user_data_path / "models")
-    archive = tmp_path / "models.zip"
-    archive.write_bytes(publish_model().archive)
-    identity = legacy.install(archive)
-    active, previous = legacy._slots()
-    previous["scan_annotator.onnx"] = b"damaged graph"
-    legacy._publish(active, previous)
-    original = legacy.state.read_bytes()
-
-    current = BundleManager()
-    assert current.load().identity == identity
-    assert current.status().previous is None
-    assert legacy.state.read_bytes() == original
-    with ZipFile(current.state) as migrated:
-        assert all(name.startswith("active/") for name in migrated.namelist())
+def file_states(*roots):
+    return {path: (path.stat().st_mtime_ns, path.read_bytes())
+            for root in roots for path in root.rglob("*") if path.is_file()}
 
 
-def test_migration_retries_incomplete_staging_and_serializes_startup(tmp_path):
-    source, destination = tmp_path / "legacy", tmp_path / "new/data"
-    source.write_bytes(b"persistent data")
-    migration = LegacyMigration(source, destination)
+@pytest.mark.parametrize("valid", [True, False], ids=["valid", "corrupt"])
+def test_legacy_directories_are_ignored(tmp_path, monkeypatch, saved_stores, calibration_http, capsys, valid):
+    config, data, cache = (tmp_path / kind / "ssddr" for kind in ("config", "data", "cache"))
+    if valid:
+        saved_stores(config, data / "models", config / "caltabs")
+    else:
+        files = {
+            config / "preferences.ini": b"[BBC]\nLHC=4\nRHC=\xff\n[broken\n",
+            config / "workspaces-v1.json": b"{",
+            config / "caltabs/dataset-v1.json": b"{",
+            data / "models/bundles-v1.zip": b"not a zip file",
+        }
+        for path, contents in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "existing").touch()
+    before = file_states(config, data, cache)
 
-    def interrupted(source, staged):
-        staged.write_bytes(b"partial")
-        raise OSError("interrupted")
+    def guard(operation):
+        def checked(path, *args, **kwargs):
+            if isinstance(path, (str, Path)):
+                candidate = Path(path)
+                assert not any(candidate.is_relative_to(root) for root in (config, data, cache)), candidate
+            return operation(path, *args, **kwargs)
+        return checked
 
-    migration.run(interrupted)
-    assert not destination.exists()
-    assert migration.pending()
-    barrier = Barrier(2)
-    calls = []
+    with monkeypatch.context() as checks:
+        checks.setattr(Path, "stat", guard(Path.stat))
+        checks.setattr(io, "open", guard(io.open))
+        assert_default_stores(capsys)
+        assert BundleManager().load().identity == BundleManager().status().active
+        with temporary_cache("check-") as directory:
+            assert Path(directory).parent == app_directories().user_cache_path
 
-    def startup():
-        barrier.wait()
+    assert not calibration_http.calls
+    assert file_states(config, data, cache) == before
 
-        def copy(source, staged):
-            calls.append(source)
-            copyfile(source, staged)
 
-        LegacyMigration(source, destination).run(copy)
-        return destination.read_bytes()
+def test_clean_initialization_downloads_calibration_to_ncu_data(calibration_http, capsys):
+    assert_default_stores(capsys)
 
-    with ThreadPoolExecutor(2) as pool:
-        first, second = pool.submit(startup), pool.submit(startup)
-        assert first.result() == second.result() == b"persistent data"
-    assert calls == [source] and not migration.pending()
-    assert source.read_bytes() == destination.read_bytes()
+    reducer = dataContainter(None)
+    assert not reducer.caltabsLoaded
+    assert reducer.download_caltabs()
+    cache = CalibrationCache()
+    assert cache.path == app_directories().user_data_path / "caltabs/dataset-v1.json"
+    assert cache.path.is_file()
+    assert [(table.coefficient(50002, True), table.coefficient(50002, False))
+            for table in dataContainter(None).caltabs] == [(3, 4)] * len(reducer.caltabs)
+    assert len(calibration_http.calls) == 2 * len(reducer.caltabs) > 0
+
+
+def test_valid_ncu_resources_survive_opening(saved_stores, calibration_http, capsys):
+    paths = app_directories()
+    config, data = paths.user_config_path, paths.user_data_path
+    record, status, tables, now = saved_stores(config, data / "models", data / "caltabs")
+    before = file_states(config, data)
+
+    preferences = BbcPreferences()
+    assert preferences.load() == (4, 1)
+    assert preferences.load_theme() == "light"
+    assert preferences.load_window_geometry() == QByteArray(b"window geometry")
+    assert not preferences.load_calibration_updates()
+    assert WorkspaceHistory().load() == [record]
+
+    cache = CalibrationCache(clock=lambda: now)
+    assert cache.refresh_if_due() == CHECK_INTERVAL
+    assert [table.generation for table in dataContainter(None).caltabs] == [table.generation for table in tables]
+    assert not calibration_http.calls
+
+    models = BundleManager()
+    assert models.status() == status
+    assert models.load().identity == status.active
+    assert main(["models", "status"]) == 0
+    output = capsys.readouterr().out
+    assert status.active.describe() in output
+    assert f"Previous bundle · {status.previous.version}" in output
+    assert file_states(config, data) == before

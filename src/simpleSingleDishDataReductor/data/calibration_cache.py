@@ -12,10 +12,9 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
-import numpy as np
 import requests
 
-from ..directories import LegacyMigration, app_directories, legacy_directories
+from ..directories import app_directories
 from .caltabClass import caltab, frequency_bounds
 
 logger = logging.getLogger(__name__)
@@ -136,21 +135,10 @@ class CalibrationCache:
         self.directory = (app_directories().user_data_path / "caltabs" if directory is None else Path(directory))
         self.sources = Path(sources) if sources is not None else Path(__file__).parents[1] / "caltabPaths.ini"
         self.path = self.directory / f"dataset-v{CACHE_VERSION}.json"
-        self._migration = (LegacyMigration(legacy_directories().user_config_path / "caltabs", self.path)
-                           if directory is None else None)
         self.get = get
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    @staticmethod
-    def _stage_legacy(source, staged):
-        legacy = CalibrationCache(source)
-        _, dataset = legacy._load_snapshot(recover=False)
-        if dataset is None:
-            raise ValueError("No valid legacy calibration snapshot or table pairs")
-        # Preserve snapshot provenance, including the paths of local imports.
-        staged.write_text(json.dumps(dataset, allow_nan=False), encoding="utf-8")
-
-    def _publish(self, dataset, *, migrate=False, replace_invalid=None):
+    def _publish(self, dataset, *, replace_invalid=None):
         temporary = None
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -161,17 +149,9 @@ class CalibrationCache:
                 stream.flush()
                 os.fsync(stream.fileno())
             with _PUBLICATION_LOCK:
-                if replace_invalid is not None:
-                    if self.path.read_bytes() != replace_invalid:
-                        return False
-                    os.replace(temporary, self.path)
-                elif migrate:
-                    try:
-                        os.link(temporary, self.path)
-                    except FileExistsError:
-                        return False
-                else:
-                    os.replace(temporary, self.path)
+                if replace_invalid is not None and self.path.read_bytes() != replace_invalid:
+                    return False
+                os.replace(temporary, self.path)
             return True
         except OSError as exc:
             raise OSError(f"Could not publish calibration cache at {self.path}: {exc}") from exc
@@ -187,71 +167,29 @@ class CalibrationCache:
         return _parse_dataset(dataset), dataset
 
     def load(self):
-        """Read a complete snapshot, falling back to usable legacy pairs."""
+        """Read a complete snapshot and repair derived coverage if needed."""
         tables, _ = self._load_snapshot(recover=True)
         return tables
 
     def _load_snapshot(self, *, recover):
-        if self._migration is not None:
-            self._migration.run(self._stage_legacy)
-        original = None
         try:
             original = self.path.read_bytes()
             dataset = json.loads(original.decode("utf-8"))
-            return _parse_dataset(dataset), dataset
+            try:
+                return _parse_dataset(dataset), dataset
+            except _CACHE_ERRORS:
+                tables = _parse_dataset(dataset, populate_coverage=True)
         except FileNotFoundError:
-            pass
+            return (), None
         except _CACHE_ERRORS:
             logger.warning("Invalid or incomplete calibration cache %s", self.path, exc_info=True)
-        if original is not None:
+            return (), None
+        if recover:
             try:
-                dataset = json.loads(original.decode("utf-8"))
-                tables = _parse_dataset(dataset, populate_coverage=True)
+                if not self._publish(dataset, replace_invalid=original):
+                    return self._read()
             except _CACHE_ERRORS:
-                pass
-            else:
-                return (self._publish_recovery(dataset, tables, original, legacy=False)
-                        if recover else (tables, dataset))
-
-        entries = []
-        try:
-            directories = sorted(self.directory.iterdir())
-        except FileNotFoundError:
-            return (), None
-        except OSError:
-            logger.warning("Could not inspect legacy cache %s", self.directory, exc_info=True)
-            return (), None
-        for directory in directories:
-            if directory.name.startswith(".") or not directory.is_dir():
-                continue
-            try:
-                entry = _entry(directory.name, np.loadtxt(directory / "freq_ranges"),
-                               [(directory / name).read_bytes() for name in POL_FILES])
-                _parse_dataset(self._dataset([entry]), populate_coverage=True)
-                entries.append(entry)
-            except (OSError, ValueError, TypeError):
-                logger.warning("Invalid or incomplete legacy calibration pair %s", directory, exc_info=True)
-        if not entries:
-            return (), None
-        dataset = self._dataset(entries)
-        try:
-            tables = _parse_dataset(dataset, populate_coverage=True)
-        except ValueError:
-            logger.warning("Invalid legacy calibration bands in %s", self.directory, exc_info=True)
-            return (), None
-        return (self._publish_recovery(dataset, tables, original, legacy=True)
-                if recover else (tables, dataset))
-
-    def _publish_recovery(self, dataset, tables, original, *, legacy):
-        try:
-            if self._publish(dataset, migrate=True, replace_invalid=original):
-                return tables, dataset
-            return self._read()
-        except _CACHE_ERRORS:
-            logger.warning("Using recovered calibration without publication", exc_info=True)
-        if legacy:
-            for table in tables:
-                table.generation = None
+                logger.warning("Using recovered calibration without publication", exc_info=True)
         return tables, dataset
 
     @staticmethod

@@ -2,6 +2,7 @@ import pytest
 from PyQt6.QtCore import QByteArray, QSettings
 
 from simpleSingleDishDataReductor.UI.preferences import BbcPreferences, SCHEMA_KEY, SCHEMA_VERSION
+from simpleSingleDishDataReductor.directories import app_directories
 
 
 def test_defaults_and_independent_persistence(tmp_path):
@@ -26,21 +27,22 @@ def test_invalid_preference_falls_back_independently(tmp_path, value):
         preferences.save("LHC", 0)
 
 
-def test_corrupt_preferences_are_backed_up_before_recovering_valid_settings(tmp_path):
-    path = tmp_path / "preferences.ini"
+def test_corrupt_preferences_are_backed_up_before_recovering_valid_settings():
+    path = app_directories().user_config_path / "preferences.ini"
+    path.parent.mkdir(parents=True)
     original = b"[BBC]\nLHC=4\nRHC=bad\n[Appearance]\ntheme=light\n[broken\n"
     path.write_bytes(original)
-    preferences = BbcPreferences(path)
+    preferences = BbcPreferences()
     assert preferences.load() == (4, 2)
     assert preferences.load_theme() == "light"
-    backup, = tmp_path.glob("preferences.ini.corrupt-*")
+    backup, = path.parent.glob("preferences.ini.corrupt-*")
     assert backup.read_bytes() == original
     recovered = path.read_bytes()
-    assert BbcPreferences(path).load() == (4, 2)
+    assert BbcPreferences().load() == (4, 2)
     assert path.read_bytes() == recovered
-    assert list(tmp_path.glob("preferences.ini.corrupt-*")) == [backup]
+    assert list(path.parent.glob("preferences.ini.corrupt-*")) == [backup]
     assert preferences.save("RHC", 1)
-    assert BbcPreferences(path).load() == (4, 1)
+    assert BbcPreferences().load() == (4, 1)
 
 
 
@@ -61,30 +63,28 @@ def test_theme_defaults_and_bbc_preferences_share_one_file(tmp_path):
         preferences.save_theme("invalid")
 
 
-@pytest.mark.parametrize("release", ["bbc-only", "with-appearance", "with-geometry"])
-def test_unversioned_preferences_migrate_once(tmp_path, release):
+def test_opening_unversioned_preferences_preserves_valid_settings(tmp_path):
     path = tmp_path / "preferences.ini"
     settings = QSettings(str(path), QSettings.Format.IniFormat)
     settings.setValue("BBC/LHC", 4)
     settings.setValue("BBC/RHC", 1)
     settings.setValue("Obsolete/key", "kept")
-    if release != "bbc-only":
-        settings.setValue("Appearance/theme", "light")
-    geometry = QByteArray(b"geometry") if release == "with-geometry" else QByteArray()
-    if geometry:
-        settings.setValue("Appearance/windowGeometry", geometry)
+    settings.setValue("Appearance/theme", "light")
+    geometry = QByteArray(b"geometry")
+    settings.setValue("Appearance/windowGeometry", geometry)
     settings.sync()
 
-    migrated = BbcPreferences(path)
-    assert migrated.load() == (4, 1)
-    assert migrated.load_theme() == ("dark" if release == "bbc-only" else "light")
-    assert migrated.load_window_geometry() == geometry
-    assert migrated.settings.value("Obsolete/key") == "kept"
-    assert migrated.settings.value(SCHEMA_KEY, type=int) == SCHEMA_VERSION
     saved = path.read_bytes()
     modified = path.stat().st_mtime_ns
-    assert BbcPreferences(path).load() == (4, 1)
+    preferences = BbcPreferences(path)
+    assert preferences.load() == (4, 1)
+    assert preferences.load_theme() == "light"
+    assert preferences.load_window_geometry() == geometry
     assert path.read_bytes() == saved and path.stat().st_mtime_ns == modified
+    assert preferences.save_theme("dark")
+    reopened = BbcPreferences(path)
+    assert reopened.settings.value("Obsolete/key") == "kept"
+    assert reopened.settings.value(SCHEMA_KEY, type=int) == SCHEMA_VERSION
 
 
 def test_incompatible_types_and_missing_keys_are_independent(tmp_path):
@@ -100,7 +100,6 @@ def test_incompatible_types_and_missing_keys_are_independent(tmp_path):
     assert preferences.load() == (3, 2)
     assert preferences.load_theme() == "light"
     assert preferences.load_window_geometry().isEmpty()
-    assert preferences.settings.value(SCHEMA_KEY, type=int) == SCHEMA_VERSION
 
 
 def test_newer_schema_is_read_only(tmp_path):
@@ -131,20 +130,6 @@ def test_recovery_failure_preserves_corrupted_file(tmp_path, monkeypatch):
     assert preferences.load() == (4, 2)
     assert not preferences.save("RHC", 1)
     assert path.read_bytes() == original
-
-
-def test_packaged_legacy_release_metadata_requires_no_migration():
-    from simpleSingleDishDataReductor.directories import legacy_directories
-
-    legacy = legacy_directories().user_config_path / "config.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text('{\n  "version": 1.14\n}')
-    preferences = BbcPreferences()
-    assert preferences.load() == (3, 2)
-    assert preferences.load_theme() == "dark"
-    assert preferences.load_window_geometry().isEmpty()
-    assert not preferences.path.exists()
-    assert legacy.read_text() == '{\n  "version": 1.14\n}'
 
 
 @pytest.mark.parametrize("damage", [b"line without an assignment\n", b"RHC=\xff\n"])

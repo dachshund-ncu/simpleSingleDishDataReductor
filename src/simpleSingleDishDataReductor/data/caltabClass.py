@@ -45,7 +45,7 @@ class caltab:
     def from_text(cls, label, bounds, members, generation):
         table = cls()
         table._initialize(label, bounds, [
-            (member["text"], f"{label} {member['name']} ({member['url'] or member.get('local_path') or 'legacy cache'})")
+            (member["text"], f"{label} {member['name']} ({member['url'] or member.get('local_path') or 'cached table'})")
             for member in members
         ])
         table.identities = tuple(f"{label}/{member['name']}" for member in members)
