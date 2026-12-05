@@ -5,6 +5,7 @@ param (
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+. "$PSScriptRoot/version.ps1"
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'Build the Windows installer on native x86_64 Windows.'
 }
@@ -40,9 +41,7 @@ try {
     & $iscc @defines packaging/windows/ssddr.iss
 
     $installer = "$work/$filename"
-    if ((Get-Item $installer).VersionInfo.ProductVersion -ne $version) {
-        throw 'Installer version metadata does not match pyproject.toml.'
-    }
+    Assert-WindowsVersion $installer $version
 
     $install = "$work/installed app"
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="{0}"' -f $install))
@@ -65,9 +64,7 @@ try {
         if ($upgrade.ExitCode -ne 0 -or (Test-Path $stale)) {
             throw 'The installer failed to replace the previous runtime.'
         }
-        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) {
-            throw 'SSDDR executable version metadata does not match pyproject.toml.'
-        }
+        Assert-WindowsVersion $exe $version
         $qt = (Get-ChildItem "$internal/PyQt6" -Recurse -Filter qwindows.dll).FullName
         $onnx = (Get-ChildItem "$internal/onnxruntime" -Recurse -Filter 'onnxruntime_pybind11_state*.pyd').FullName
         foreach ($binary in @($exe, $qt, $onnx)) {
