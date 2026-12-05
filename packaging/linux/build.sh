@@ -2,18 +2,19 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-output=$root/dist/fedora44
+source /etc/os-release
+case "$ID:$VERSION_ID:$(uname -m)" in
+    fedora:44:x86_64|fedora:45:x86_64) native_package=rpm ;;
+    ubuntu:22.04:x86_64|ubuntu:24.04:x86_64|ubuntu:26.04:x86_64) native_package=deb ;;
+    *) echo "Unsupported build distribution: $ID $VERSION_ID $(uname -m)" >&2; exit 1 ;;
+esac
+target=$ID$VERSION_ID
+output=$root/dist/$target
 standalone=$output/standalone/ssddr
 
 if [[ ${1:-} == clean ]]; then
     rm -rf -- "$output"
     exit
-fi
-
-source /etc/os-release
-if [[ $ID != fedora || $VERSION_ID != 44 || $(uname -m) != x86_64 ]]; then
-    echo "Build this distribution on Fedora 44 x86_64." >&2
-    exit 1
 fi
 
 export UV_GIT_LFS=true
@@ -41,6 +42,7 @@ case ${1:-} in
             "$standalone/ssddr" --headless models status
         ;;
     rpm)
+        [[ $native_package == rpm ]] || { echo "Build RPMs on the target Fedora release." >&2; exit 2; }
         release=${2:-1}
         if [[ ! $release =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             echo "Use a numeric RPM release, such as 1 or 1.1." >&2
@@ -74,8 +76,12 @@ case ${1:-} in
         mkdir -p -- "$output/rpm/x86_64"
         mv -- "$work"/RPMS/x86_64/*.rpm "$output/rpm/x86_64/"
         ;;
+    deb)
+        [[ $native_package == deb ]] || { echo "Build DEBs on the target Ubuntu release." >&2; exit 2; }
+        bash packaging/linux/build-deb.sh "$standalone" "$work" "$output/deb" "$target"
+        ;;
     *)
-        echo "Usage: $0 {standalone|rpm [release]|clean}" >&2
+        echo "Usage: $0 {standalone|rpm [release]|deb|clean}" >&2
         exit 2
         ;;
 esac

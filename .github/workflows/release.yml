@@ -1,0 +1,139 @@
+name: Release installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_GIT_LFS: 'true'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      matrix: ${{ steps.version.outputs.matrix }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          python3 packaging/release_assets.py ci
+          git log -1 --format='commit=%H' >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          lfs: true
+          persist-credentials: false
+      - run: |
+          git lfs install --local
+          git lfs fsck
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.7'
+      - run: uv sync --locked --managed-python --python 3.12.13
+      - name: Run unit and integration tests
+        run: |
+          export XDG_CACHE_HOME="$RUNNER_TEMP/ssddr-astronomy"
+          export SSDDR_ASTROPY_CACHE="$XDG_CACHE_HOME"
+          mkdir -p "$XDG_CACHE_HOME/astropy"
+          if ! uv run --locked --no-sync ssddr --headless prepare-astronomy; then
+            echo "::warning::Could not prime IERS B and DE430. The observational test fixture will report missing prerequisites."
+          fi
+          uv run --locked --no-sync pytest -q -rs tests/unit
+          for module in tests/integration/test_*.py; do
+            uv run --locked --no-sync pytest -q -rs "$module"
+          done
+
+  package:
+    needs: version
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.version.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          lfs: true
+          persist-credentials: false
+      - name: Verify LFS objects
+        shell: bash
+        run: |
+          git lfs install --local
+          git lfs fsck
+      - uses: astral-sh/setup-uv@v6
+        if: matrix.platform != 'linux'
+        with:
+          version: '0.11.7'
+      - name: Build and verify Linux package
+        if: matrix.platform == 'linux'
+        run: bash packaging/linux/container.sh "$TARGET"
+      - name: Build and verify Windows installer
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+      - name: Build and verify macOS disk image
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: bash packaging/macos/build.sh "${TARGET#macos-}"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/installers/${{ matrix.installer }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ vars.SSDDR_ARTIFACT_RETENTION_DAYS || 14 }}
+
+  checksums:
+    needs: [version, test, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ssddr-${{ needs.version.outputs.version }}-*
+          merge-multiple: true
+          path: dist/installers
+      - run: python3 packaging/release_assets.py checksums dist/installers SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          path: SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ vars.SSDDR_ARTIFACT_RETENTION_DAYS || 14 }}

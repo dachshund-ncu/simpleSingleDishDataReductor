@@ -1,0 +1,88 @@
+"""Exercise a frozen SSDDR executable from an isolated profile outside the checkout."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from release_assets import ROOT, read_version
+
+
+def verify(executable, platform, astronomy, cache):
+    with tempfile.TemporaryDirectory(prefix="ssddr-smoke-") as directory:
+        work = Path(directory)
+        env = os.environ.copy()
+        for key in ("PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
+                    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "VIRTUAL_ENV"):
+            env.pop(key, None)
+        env.update(HOME=str(work), USERPROFILE=str(work), XDG_CONFIG_HOME=str(work / "config"),
+                   XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"),
+                   QT_QPA_PLATFORM=platform, PYTHONNOUSERSITE="1")
+        if sys.platform == "win32":
+            # Use a clean runtime search path, preserving Windows system DLLs.
+            env["PATH"] = os.pathsep.join(str(Path(env["SystemRoot"]) / name) for name in ("System32", "."))
+        if cache:
+            shutil.copytree(cache / "astropy", work / "cache" / "astropy")
+        (work / "cache" / "astropy").mkdir(parents=True, exist_ok=True)
+        config = work / "config" / "astropy"
+        config.mkdir(parents=True)
+
+        def run(*arguments):
+            result = subprocess.run([str(executable), *map(str, arguments)], cwd=work, env=env,
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=180)
+            print(result.stdout, end="")
+            print(result.stderr, end="", file=sys.stderr)
+            return result
+
+        for arguments, expected in (
+            (("--version",), read_version()),
+            (("--help",), "usage:"),
+            (("--headless", "models", "status"), "Factory model bundle"),
+            (("--packaging-smoke-test",), "Application GUI and branding loaded"),
+        ):
+            result = run(*arguments)
+            result.check_returncode()
+            if expected not in result.stdout or (arguments == ("--version",) and result.stdout.strip() != expected):
+                raise RuntimeError(f"Expected {expected!r} from {arguments}")
+
+        if astronomy == "skip" and not cache:
+            print("Observational smoke test requires IERS B and DE430. Use --astronomy prepare or set SSDDR_ASTROPY_CACHE.")
+            return
+
+        result = run("--headless", "prepare-astronomy")
+        if astronomy == "if-available" and "Could not prepare astronomy data:" in result.stderr:
+            print("IERS B or DE430 could not be downloaded. Skipping observational FITS smoke test.")
+            return
+        result.check_returncode()
+
+        # Astropy consults the cache configured for this process. Disable internet
+        # and IERS refresh for the observational reduction after populating it.
+        (config / "astropy.cfg").write_text(
+            "[utils.data]\nallow_internet = False\n[utils.iers.iers]\nauto_download = False\n", encoding="ascii"
+        )
+        archive = ROOT / "tests" / "sample_data" / "g30p398_20160517.tar.bz2"
+        output = work / "reduction.fits"
+        run("--headless", archive, output, "--bbcs", "3", "2", "--accept", "1",
+            "--baseline", "100", "300", "--allow-grid-mismatch").check_returncode()
+        with output.open("rb") as fits:
+            if fits.read(9) != b"SIMPLE  =":
+                raise RuntimeError("Offline reduction did not produce a FITS file")
+        print("Representative FITS reduction passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--qt-platform", default={"win32": "windows", "darwin": "cocoa"}.get(sys.platform, "offscreen"))
+    parser.add_argument("--astronomy", choices=("skip", "if-available", "prepare"), default="skip")
+    args = parser.parse_args()
+    cache = os.getenv("SSDDR_ASTROPY_CACHE")
+    verify(args.executable.absolute(), args.qt_platform, args.astronomy, Path(cache) if cache else None)
+
+
+if __name__ == "__main__":
+    main()

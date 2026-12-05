@@ -1,4 +1,5 @@
 from importlib.metadata import distribution, packages_distributions
+import os
 from pathlib import Path
 import sys
 import sysconfig
@@ -17,6 +18,7 @@ for pattern in ("*.ini", "UI/styles/*.qss", "UI/icons/**/*.svg", "UI/branding/*"
                  for path in src.glob(pattern) if path.is_file())
 datas += collect_data_files("barycorrpy", includes=["data/hip2.dat"])
 datas += collect_data_files("astroquery", includes=["CITATION", "simbad/data/*.json"])
+datas.append((str(root / "README.md"), "documentation"))
 
 a = Analysis(
     [str(spec_dir / "entry.py")],
@@ -30,15 +32,16 @@ a = Analysis(
               "onnxruntime.quantization"],
 )
 
-# Keep wheel libraries private and let RPM resolve Fedora's system libraries.
-a.exclude_system_libraries()
-platform_plugins = {"libqxcb.so", "libqwayland.so", "libqoffscreen.so", "libqminimal.so"}
-unused_plugins = {"libqgtk3.so", "libqtiff.so"}
-a.binaries = [
-    entry for entry in a.binaries
-    if ("/plugins/platforms/" not in entry[0] or Path(entry[0]).name in platform_plugins)
-    and Path(entry[0]).name not in unused_plugins
-]
+if sys.platform == "linux":
+    # Keep wheel libraries private and let the native package resolve system libraries.
+    a.exclude_system_libraries()
+    platform_plugins = {"libqxcb.so", "libqwayland.so", "libqoffscreen.so", "libqminimal.so"}
+    unused_plugins = {"libqgtk3.so", "libqtiff.so"}
+    a.binaries = [
+        entry for entry in a.binaries
+        if ("/plugins/platforms/" not in entry[0] or Path(entry[0]).name in platform_plugins)
+        and Path(entry[0]).name not in unused_plugins
+    ]
 
 # Collect notices from wheels represented in the bundle, including Qt and SIP,
 # which share PyQt6's import namespace.
@@ -69,13 +72,31 @@ for project in sorted(projects):
             if source.is_file():
                 notices.append((f"licenses/{project}/{path}", str(source), "DATA"))
 
-# CPython's stdlib retains its full license in managed Python and system builds.
-python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
-if not python_license.is_file():
-    python_license = Path(sys.base_prefix) / "LICENSE"
+# Managed Python stores the license in the standard library or at its root.
+python_license = next(
+    (directory / name for directory in (Path(sysconfig.get_path("stdlib")), Path(sys.base_prefix))
+     for name in ("LICENSE.txt", "LICENSE") if (directory / name).is_file()),
+    None,
+)
+if python_license is None:
+    raise SystemExit("Could not locate the bundled CPython runtime license")
 notices.append(("licenses/CPython/LICENSE", str(python_license), "DATA"))
 
 pyz = PYZ(a.pure)
+exe_options = {}
+if sys.platform == "win32":
+    icon_dir = Path(os.environ["SSDDR_ICON_DIR"])
+    exe_options.update(icon=str(icon_dir / "ssddr.ico"), version=str(icon_dir / "version.txt"),
+                       hide_console="hide-early")
+elif sys.platform == "darwin":
+    exe_options["target_arch"] = os.environ["SSDDR_TARGET_ARCH"]
+
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ssddr", console=True,
-          strip=False, upx=False)
+          strip=False, upx=False, **exe_options)
 coll = COLLECT(exe, a.binaries, a.datas, notices, strip=False, upx=False, name="ssddr")
+if sys.platform == "darwin":
+    BUNDLE(coll, name="SSDDR.app", icon=str(Path(os.environ["SSDDR_ICON_DIR"]) / "ssddr.icns"),
+           bundle_identifier="pl.umk.astro.ssddr", version=distribution(package).version,
+           info_plist={"CFBundleName": "SSDDR", "CFBundleVersion": distribution(package).version,
+                       "LSBackgroundOnly": False, "NSHighResolutionCapable": True,
+                       "LSMinimumSystemVersion": "15.0"})

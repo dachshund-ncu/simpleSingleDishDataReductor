@@ -61,7 +61,69 @@
 - Keep tests offline with mocked HTTP and temporary config, cache, working and output directories. Observational tests require cached IERS B and DE430. Set `SSDDR_ASTROPY_CACHE` to a directory containing `astropy/download/url` if needed. The legacy numerical comparison also needs Git revision `2185bc6`. Report missing prerequisites. Use exact membership and metadata assertions and documented numerical tolerances. Legacy equivalence and readable FITS characterize behavior. Scientific validation requires independent evidence.
 - Run `uv lock --check`, `uvx ruff@0.15.10 check src tests` and `uv build` as applicable. CI verifies Python 3.11 and 3.12. Check CLI help and themes, branding, icons, calibration configuration and factory models from an installed wheel outside the checkout. For performance changes, record the affected stage, input, observing mode, dependency versions and timing method.
 
-## Standalone Fedora packaging
+## Standalone packaging
 
-- On Fedora 44 x86_64, run `./packaging/linux/build.sh standalone` then `./packaging/linux/build.sh rpm` after Git LFS setup. The onedir spec and hooks are under `packaging/pyinstaller`. The RPM spec and build entry point are under `packaging/linux`. Outputs are in `dist/fedora44` and the script's `clean` command removes them.
-- From outside the checkout, run the frozen binary with `--help`, `--headless models status`, `--headless prepare-astronomy` and an offline observational reduction. Check offscreen GUI startup, inspect the RPM with `rpm -qip`, `rpm -qlp` and `rpm -qpR`, and test DNF installation, update and removal in disposable Fedora 44. Verify the desktop file with `desktop-file-validate`.
+- `packaging/pyinstaller/ssddr.spec` and its Astropy hook define the shared
+  onedir bundle. The native package scripts use managed Python 3.12.13 and the
+  locked `packaging` group. Install Git LFS and uv 0.11.7, then run
+  `git lfs install && git lfs pull`. Intel macOS uses the last available native
+  ONNX Runtime wheel, 1.23.2. Both factory models are exercised in the frozen
+  runtime smoke test on every target.
+- On Linux x86_64 with rootless Podman and Python 3.11 or newer, run one target
+  at a time. The wrapper builds as an unprivileged user in the matching image
+  and installs the result into a second disposable container for verification.
+
+  ```sh
+  bash packaging/linux/container.sh ubuntu22.04
+  bash packaging/linux/container.sh ubuntu24.04
+  bash packaging/linux/container.sh ubuntu26.04
+  bash packaging/linux/container.sh fedora44
+  bash packaging/linux/container.sh fedora45
+  ```
+
+  For a native build on the target distribution, run
+  `./packaging/linux/build.sh standalone` then
+  `./packaging/linux/build.sh rpm` on Fedora or
+  `./packaging/linux/build.sh deb` on Ubuntu. The native Linux scripts put
+  outputs in `dist/<target>/` and require that distribution's build tools
+  (compiler, binutils, desktop-file-utils and rpm-build or dpkg-deb) and runtime
+  libraries. Consult `packaging/linux/container-entry.sh` for the package lists.
+- On a disposable native Windows x86_64 system with PowerShell 7 and Inno
+  Setup 6, run `pwsh -File packaging/windows/build.ps1`. The script installs
+  the resulting package in a temporary location and verifies its uninstaller.
+- On macOS 15 or newer with native Apple Silicon or Intel and Xcode command-line
+  tools, run `bash packaging/macos/build.sh arm64` or
+  `bash packaging/macos/build.sh x86_64` on the corresponding host. The script
+  verifies the mounted DMG and its ad-hoc bundle signature.
+- Each verified target lands in `dist/installers/`. On resumption, build only
+  missing targets. If just the Linux verification stage failed, rerun with
+  `--verify-only` to reuse its pending package in `dist/<target>/pending/`.
+  Rebuild if the package inputs changed. Set `SSDDR_ASTROPY_CACHE` to the
+  parent of a populated `astropy/download/url` tree for offline smoke tests.
+  Build verification covers metadata, startup, CLI help and factory inference.
+  It also covers offline reduction and FITS export when IERS B and DE430
+  are available. Test desktop integration separately on clean user systems.
+
+## Tagged installer builds
+
+- `.github/workflows/release.yml` uses the RT4SV++ tag convention with two or
+  three numeric components and optional `v`. The tag must match the project
+  version in `pyproject.toml`. Push a new tag on a committed revision containing
+  the workflow. With authorization to create and push the tag, run
+
+  ```sh
+  version=$(python3 packaging/release_assets.py version)
+  git tag -a "v$version" -m "SSDDR $version"
+  git push origin "refs/tags/v$version"
+  ```
+
+- Once the workflow is on the default branch, use **Actions → Release
+  installers → Run workflow** to test a branch.
+  Eight parallel jobs upload verified installers individually. The checksum
+  job requires every package and the source test job to succeed. Retrieve
+  the eight installers and `SHA256SUMS.txt` from the successful run. Use
+  **Re-run failed jobs** to retain successful target artifacts.
+- Create the GitHub Release manually against the same tag, write its notes,
+  attach the verified files manually and publish when ready. Include the
+  corresponding sources required by the bundled GPL and LGPL components
+  when distributing the installers.
