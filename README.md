@@ -12,48 +12,41 @@ SSDDR reduces spectral observations from the Nicolaus Copernicus University
 
 ## Install and run
 
-### Fedora 44 x86_64 RPM
+Choose the installer matching your operating system and CPU from the GitHub
+release. The installers include Python, Qt, and the factory models.
 
-From the directory containing the RPM, install it with DNF. Open **Simple Single
-Dish Data Reductor** from the Science menu or run `ssddr` in a terminal.
+| Platform | Installer | Installation |
+| --- | --- | --- |
+| Ubuntu 22.04, 24.04 or 26.04, x86_64 | Matching `*-ubuntu*-amd64.deb` | `sudo apt install ./<installer>.deb` |
+| Fedora 44 or 45, x86_64 | Matching `*.fc44.x86_64.rpm` or `*.fc45.x86_64.rpm` | `sudo dnf install ./<installer>.rpm` |
+| Windows x86_64 | `*-windows-x86_64-setup.exe` | Run Setup and open SSDDR from the Start Menu. |
+| macOS 15 or later, Apple Silicon or Intel | `*-macos-arm64.dmg` or `*-macos-x86_64.dmg` | Open the image and drag SSDDR into Applications. |
 
-```sh
-sudo dnf install ./ssddr-*.fc44.x86_64.rpm
-ssddr --headless prepare-astronomy
-ssddr --headless --help
-```
+The macOS builds use an ad-hoc signature and have no Developer ID signature
+or notarization. Gatekeeper can block the first launch of a downloaded app.
+After verifying the download, use **System Settings → Privacy & Security →
+Open Anyway** if macOS offers that option.
 
-Run astronomy preparation with internet access as the user who will run SSDDR.
-It populates Astropy's user cache with IERS B and the JPL DE430 kernel (about
-115 MiB) used by the reader. Astropy also ships IERS and leap-second tables and
-may refresh them online. For offline-only use after priming the cache, set
-`allow_internet = False` under `[utils.data]` and `auto_download = False` under
-`[utils.iers.iers]` in the user's Astropy configuration.
+Install the newer package or replace the app bundle to upgrade. Use
+`sudo apt remove ssddr`, `sudo dnf remove ssddr`, Windows **Installed apps**,
+or move the macOS app to Trash to uninstall. User preferences, calibration
+tables, model bundles, astronomy data and FITS products stay in their user
+directories.
 
-Install a newer RPM with the same DNF command. Run `sudo dnf remove ssddr` to
-uninstall. Preferences, astronomy and calibration caches, model bundles, and
-FITS products stay in their existing locations.
+Run `ssddr` or open **Simple Single Dish Data Reductor** from the Linux
+application menu. For command-line use on Windows, run the installed
+`ssddr.exe`. On macOS, use `/Applications/SSDDR.app/Contents/MacOS/ssddr`.
 
-To build on Fedora 44 x86_64, use uv 0.11.7, Git LFS, `rpm-build`, and
-`desktop-file-utils`. The build uses a temporary environment with managed
-Python 3.12.13 and the locked packaging group.
+Before the first offline observation, run the installed executable with
+`--headless prepare-astronomy` while online. This caches IERS B and the JPL
+DE430 kernel (about 115 MiB) for the current user. After preparing the cache,
+offline-only users can set `allow_internet = False` under `[utils.data]` and
+`auto_download = False` under `[utils.iers.iers]` in their Astropy configuration.
 
-```sh
-git lfs install
-./packaging/linux/build.sh standalone
-./packaging/linux/build.sh rpm
-```
-
-Artifacts are under `dist/fedora44/standalone/ssddr/` and
-`dist/fedora44/rpm/x86_64/`. Use `./packaging/linux/build.sh clean` to remove them.
-The RPM carries third-party notices in `/usr/share/licenses/ssddr`.
-When redistributing the RPM, also provide the corresponding sources required by
-its bundled GPL and LGPL components, including PyQt6, Qt, barycorrpy and fitsio.
-
-To replace the application icon when building from source, replace
-`src/simpleSingleDishDataReductor/UI/icons/deathstardeleter.svg` and rebuild.
-Qt, the local desktop installer, and the standalone and RPM builds use this
-asset.
+Verify downloaded installers against `SHA256SUMS.txt` with
+`sha256sum -c SHA256SUMS.txt` on Linux or `shasum -a 256 -c SHA256SUMS.txt` on
+macOS when all eight installers are present. On Windows, compare
+`Get-FileHash <installer> -Algorithm SHA256` with the matching line.
 
 ### Python checkout
 
