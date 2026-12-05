@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Reduction help</title></head>
+<body>
+<h2><a name="start"></a>Getting started</h2>
+<p>Open an observation, check its observing mode and BBCs, and review the
+LHC scans. Build a stack, finish LHC and review its spectrum, then repeat
+for RHC. Finishing RHC writes the FITS product and opens the combined view.</p>
+
+<h2><a name="open"></a>Opening observations</h2>
+<p>Use <b>Add observation archives…</b> or pass archive paths to
+<tt>ssddr</tt>, for example <tt>ssddr first.tar.bz2 second.tar.bz2</tt>.
+One archive passed on the command line opens directly. Archives added from
+the GUI and multiple archives passed on the command line appear in the
+workspace before they are processed. Select a row, set its observing
+mode and choose <b>Start reduction</b>. The same archive path keeps its
+existing entry, including when selected through a symbolic link.</p>
+<p>Choose <b>Back to workspace</b> at any stage. <b>Resume reduction</b>
+restores the previous stage, scan index, pending plot selections and
+plot ranges. Scientific state stays with the observation. Add more
+archives whenever you need them. <b>File → Reload archive</b> explicitly
+reinitializes the selected reduction after confirmation.</p>
+<p><b>Review reduction</b> opens the final LHC, RHC, I and V spectra.
+Choose <b>Edit LHC</b> or <b>Edit RHC</b> to reopen the saved scans,
+accepted residuals, fit settings, stack, final-spectrum edits and calibration
+in the usual reduction views. Opening a saved result preserves its status.
+The first scientific edit moves the observation to <b>In progress</b>.</p>
+<p>Choose <b>Finish LHC</b> or <b>Finish RHC</b> and then
+<b>Finish revision</b> to confirm your changes. Confirm both summaries
+if you edited both polarizations. Accepted stack changes rebuild the
+affected final spectrum. An unchanged polarization keeps its published
+spectrum and calibration. The revised FITS is published immediately to
+the previous destination by default, after validation.</p>
+<p>The final spectra screen shows applied calibration, warnings and the FITS path.
+The workspace highlights completed entries with warnings and lists the reasons.
+<b>Advanced → Observation properties</b> shows read-only metadata with
+a standard Copy shortcut and a <b>Copy selection</b> button.</p>
+<p>Right-click an archive to start, resume, review, reset or remove it.
+<b>Reset reduction</b> discards the retained session, including drafts,
+after confirmation. The archive returns to <b>Not started</b> with its
+observing mode and calibration setting intact. Published FITS and JSON
+files remain on disk and are listed as historical exports. Choose
+<b>Start reduction</b> to load the archive again.</p>
+<p>Sessions are retained in memory until you close the workspace. Closing
+asks for confirmation when reductions are unfinished. Exported files
+remain available after closing.</p>
+
+<h2><a name="modes"></a>Observing modes</h2>
+<p>Frequency-switch is the default. Select <b>On-off</b> before starting
+an archive from the workspace. <tt>ssddr --onoff</tt> sets the initial mode
+for the archives on the command line. In an open reduction,
+<b>Advanced → On-off data reduction</b> reinitializes that observation in
+the selected mode after confirmation.</p>
+
+<h2><a name="bbc"></a>BBC and polarization selection</h2>
+<p>Choose a baseband converter in <b>Advanced → BBC for LHC</b> or
+<b>BBC for RHC</b> before stacking. The context above the controls shows the
+active polarization and BBC. Changing the active BBC resets its current
+scan stack. The BBC for the active polarization is locked when you open
+its summary.</p>
+<p><b>Finish polarization</b> saves LHC and starts RHC. <b>Return to LHC</b>
+from either RHC view opens a fresh LHC stack. Confirming the prompt when
+RHC work is present clears its scan decisions and editable spectrum.
+The saved LHC result is kept until its replacement is confirmed.</p>
+
+<h2><a name="navigation"></a>Scan navigation</h2>
+<p>Use the toolbar arrows or Left and Right to step through scans.
+Navigation wraps at the first and last scan. Inspect the scan, fitted
+baseline, residual and stack preview alongside the time diagnostics.</p>
+
+<h2><a name="decisions"></a>Scan acceptance and rejection</h2>
+<p><b>Add to stack</b> accepts the fitted residual. <b>Discard from stack</b>
+rejects the current scan. Both normally advance to the next scan.
+<b>Remove from stack</b> rejects a previously accepted scan while keeping
+the current scan in view. With a nonempty stack the summary can open
+automatically after all scans are decided. Use <b>Finish LHC</b> or
+<b>Finish RHC</b> to review the stack explicitly.</p>
+
+<h2><a name="automatic"></a>Threshold-based automatic scan selection</h2>
+<p>Choose <b>Automatic mode</b> and click the total flux diagnostic to set a
+threshold. Inspect the preview, then select <b>Process scans</b> or press A.
+This replaces the scan decisions using values strictly below the threshold
+for the active BBC. If any scans are accepted, the summary opens.</p>
+
+<h2><a name="baseline"></a>Baseline fitting</h2>
+<p>In the scan view, select <b>Fit polynomial mode</b> and click pairs of
+channel bounds around the regions to use for the baseline. Select
+<b>Perform Polyfit</b> to apply the bounds and refresh the fit preview.
+In the summary, use <b>Fit Polynomial</b> and <b>Perform Fit</b> on the
+velocity plot to edit the stacked spectrum. Keep emission outside the
+fit regions. The order keys run the fit with the active bounds.</p>
+<p>Baseline fits exclude 1% of the channels at each end by default, rounded
+down to whole channels with a minimum of one channel per side. The fit
+uses the remaining finite continuum samples and is evaluated across the
+full spectrum. Use <b>Advanced → Baseline edge exclusion…</b> to change
+the fraction for subsequent fits in the active session.</p>
+
+<h2><a name="channels"></a>Channel removal and interpolation</h2>
+<p>Choose <b>Remove channels</b>, click pairs of bounds and select
+<b>Perform Removal</b> to replace the covered samples by interpolation.
+Use channel coordinates on the scan plot and velocity coordinates on
+the final plot. Intervals covering zero channel centers have no effect.
+<b>Cancel Removal</b> restores the scan's original samples. A scan edit that changes samples
+clears its previous decision, so review the scan again. In the summary, <b>Abandon changes</b> restores the original stack mean while retaining the applied calibration.</p>
+
+<h2><a name="stack"></a>Stack and final spectrum editing</h2>
+<p>The summary starts from the mean of the accepted residuals. Review the
+final spectrum and make any baseline or channel edits before confirming.
+Use <b>Zoom</b> and <b>Set default range</b> to inspect the spectrum.
+<b>Return to scan edit</b> reopens the scan view. Add and Discard then
+advance without reopening the summary. Use the Finish button to
+rebuild the summary from the stack.</p>
+
+<h2><a name="calibration"></a>Calibration</h2>
+<p>When an archive opens or reloads, the application checks table coverage
+for both selected BBCs. On opening a polarization summary it applies the
+table factor in Jy/K when available. It interpolates within coverage and
+uses the nearest endpoint for a finite epoch outside coverage. The status
+bar shows the coverage, factor and endpoint epoch. The calibration plot
+highlights the observation epoch. If an endpoint factor was applied, the
+summary warning names the epoch that supplied it.</p>
+<p><b>Advanced → Download caltabs</b> refreshes the available tables.
+Use <b>Use calibrations</b> to apply an available table factor,
+<b>Set cal coeff manually</b> for a manual factor, or
+<b>Cancel calibrations</b> to restore antenna temperature in K.
+</p>
+<p>For an offline import, choose <b>Advanced → Load caltabs manually…</b>.
+Select a directory containing <tt>CALTAB_M</tt> or <tt>CALTAB_X</tt>,
+or select a band directory directly. Each imported band must contain
+both <tt>CALTAB_L1</tt> and <tt>CALTAB_R1</tt>. Each data row starts
+with MJD minus 50000 and the Jy/K coefficient. Review each table’s
+coverage before confirming. Other valid cached bands are retained.</p>
+<p><b>Disable automatic calibration</b> sets the workspace default for unstarted
+archives. It starts checked with <tt>ssddr --nocal</tt> and unchecked otherwise.
+In the <b>Auto calibration</b> column, a checked box enables automatic calibration
+for that archive. Use <b>Use workspace calibration default</b> to clear an override.
+New archives inherit the current default. Started reductions keep their setting.
+These choices apply for the current run.</p>
+<p>With automatic calibration disabled, the reducer skips table access, coverage
+prompts and automatic factor application. Manual calibration and uncalibrated
+FITS export remain available.</p>
+
+<h2><a name="export"></a>FITS and JSON export</h2>
+<p><b>Finish reduction</b> in the RHC summary writes the FITS file with
+both polarizations before showing the completed plots.
+<b>Advanced → Save scans to json</b> exports the current merged scan spectra
+for all BBCs.
+The default output location is the directory where the application was
+launched. Use <b>Choose FITS destination…</b> to set a different path.
+For an existing FITS file, choose another path, explicitly replace the file
+or cancel. Automatic reduction can replace existing FITS files when
+<b>Force overwrite</b> is enabled. When several reductions in a forced
+batch use the same path, the last successful publication owns it.
+Input archives are protected. If another reduction replaces your FITS,
+open your retained result and use <b>Publish FITS…</b> to save it again.</p>
+<p>If FITS export fails, the previously published FITS remains available and your reduction stays in progress with both
+polarizations available. Correct the problem and choose
+<b>Retry FITS export</b> from the RHC summary. The workspace records
+completion after the file is published.</p>
+
+<h2><a name="shortcuts"></a>Keyboard shortcuts</h2>
+<table border="1" cellspacing="0" cellpadding="5" width="100%">
+<tr><th>Shortcut</th><th>Action</th><th>Applicable view</th></tr>
+<tr><td>Ctrl+O</td><td>Add observation archives</td><td>All views</td></tr>
+<tr><td>Ctrl+Shift+W</td><td>Back to workspace</td><td>Reduction and review</td></tr>
+<tr><td>Enter</td><td>Start, resume or review the selected archive</td><td>Workspace table</td></tr>
+<tr><td>Left / Right</td><td>Previous / next scan</td><td>Scan selection and polarization review</td></tr>
+<tr><td>K</td><td>Add to stack</td><td>Scan selection</td></tr>
+<tr><td>D</td><td>Discard from stack</td><td>Scan selection</td></tr>
+<tr><td>F</td><td>Baseline fitting mode</td><td>Scan and summary</td></tr>
+<tr><td>R</td><td>Channel removal mode</td><td>Scan and summary</td></tr>
+<tr><td>I</td><td>Automatic selection mode</td><td>Scan selection</td></tr>
+<tr><td>I</td><td>Zoom mode</td><td>Polarization summary</td></tr>
+<tr><td>A</td><td>Process scans after setting a threshold</td><td>Automatic mode</td></tr>
+<tr><td>1–9</td><td>Fit with polynomial order 1–9</td><td>Scan and summary</td></tr>
+<tr><td>T</td><td>Fit with polynomial order 10</td><td>Scan and summary</td></tr>
+<tr><td>B</td><td>Reset the spectrum plot range</td><td>Polarization summary</td></tr>
+<tr><td>N</td><td>Finish polarization, reduction or revision</td><td>Polarization summary</td></tr>
+<tr><td>P</td><td>Back to workspace</td><td>Completed spectra and revision views</td></tr>
+</table>
+
+<h2><a name="warnings"></a>Warnings and troubleshooting</h2>
+<ul>
+<li>If an archive fails to open, check the archive and observing mode.
+The entry stays available for retry. Other reductions remain available.</li>
+<li>If the stack is empty, accept scans or adjust the automatic selection
+threshold before finishing the polarization. If a fit fails, check the
+selected baseline regions and polynomial order.</li>
+<li>If automatic calibration is unavailable, check the BBC's frequency
+band and the observation epoch. You can refresh the tables, apply a manual
+factor or work in K.</li>
+<li>A spectral grid warning means the selected LHC and RHC grids differ.
+With equal dimensions and consistent units, FITS export remains available.
+Stokes I and V combine corresponding channels on the LHC reference grid
+without alignment or resampling. Review the individual grids before
+interpreting the combined spectra. Unequal dimensions or mixed K and Jy
+block combination and export. The individual spectra remain available.</li>
+</ul>
+</body>
+</html>

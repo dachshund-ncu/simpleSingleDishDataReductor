@@ -1,56 +1,78 @@
-'''
-Class, that holds the whole data
-'''
+"""Qt-independent observation reduction session and compatibility API."""
 
-import tarfile
-from .caltabClass import caltab
-from ncu_salsa_rt4 import ScanSet as observation
-import os
+from dataclasses import replace
+import logging
+from operator import index as integer_index
+from pathlib import Path
+
 import numpy as np
-import configparser
-from astropy.io import fits
-import platformdirs
+from ..directories import app_directories
+from .calibration_cache import CalibrationCache
+from .caltabClass import CalibrationProvenance
+from .exports import observation_stem, pad_coordinate, write_fits, write_json
+from .numerics import (
+    DEFAULT_EDGE_FRACTION, channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels,
+    polynomial_baseline, validate_edge_fraction,
+)
+from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
+from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
+from .session import DEFAULT_BBCS, Polarization, ReductionSelection
+
+logger = logging.getLogger(__name__)
+
 
 class dataContainter:
     def __init__(self,
-                 software_path: str,
+                 software_path: str | None,
                  target_filename: str | None = None,
-                 onOff: bool = False):
+                 onOff: bool = False,
+                 load_calibration: bool = True, *, bbcs=DEFAULT_BBCS, calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION):
         self.isOnOff = onOff
-        '''
-        CHECK CONFIGURATION FILES
-        '''
         self.caltabs = []
-        self.DE_CAT = software_path
-        self.configDir = platformdirs.user_config_dir('ssddr')
-        self.__load_caltabs_wrapper()
+        self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
+        self.configDir = str(app_directories().user_config_path)
+        self.calibration_cache = calibration_cache
 
-        '''
-        Initializes dataContainer class
-        '''
-        self.bbcs_used = []
+        self.bbcs_used = [None, None]
+        self.applied_coefficients = dict(LHC=None, RHC=None)
+        self._working_pol = None
         self.noOfBBC = 4
-        self.actualBBC = 1
+        if len(bbcs) != 2 or any(type(bbc) is not int or not 1 <= bbc <= self.noOfBBC for bbc in bbcs):
+            raise ValueError("Two one-based BBC selections between 1 and 4 are required.")
+        self._selection = ReductionSelection(tuple(bbcs))
+        self.applied_provenance = dict(LHC=None, RHC=None)
+        self.available_calibration = {}
+        self.saved_calibration = {}
+        self.polarization_reviews: dict[Polarization, PolarizationReview] = {}
+        self.revision_polarization: Polarization | None = None
+        self.revision_needs_calibration = False
+        self.revised_polarizations: set[Polarization] = set()
+        self._confirmed_revisions: set[Polarization] = set()
+        self._revision_drafts: dict[Polarization, PolarizationDraft] = {}
+        self._accepted_baselines: dict[int, BaselineSettings] = {}
+        self._clear_decision_details()
+        self._final_edits = []
+        self.set_edge_fraction(edge_fraction)
         self.fitOrder = 10
-        self.tmpDirName = '.tmpSimpleDataReductor'
         self.fitBoundsChannels = [ 
             [10, 824],
             [1224, 2872],
             [3272, 4086]
         ]
         if target_filename is not None:
-            self.obs = observation(target_filename, self.isOnOff, debug=True)
-            self.zTab = self.__getZData()
-            self.tsysTab = self.__getTsysData()
-            self.totalFluxTab = self.__getTotalFluxData()
-            self.timeTab = self.__getTimeData()
-            self.mergedTimeTab = self.__getMergedTimeData()
+            self.obs = load_observation(target_filename, self.isOnOff)
+            validate_observation(self.obs, self.noOfBBC, self.isOnOff)
+            diagnostic = diagnostics(self.obs, self.noOfBBC)
+            self.zTab = diagnostic.zenith_deg
+            self.tsysTab = diagnostic.system_temperature_k
+            self.totalFluxTab = diagnostic.total_amplitude
+            self.startEpoch = diagnostic.start_mjd
+            self.timeTab = diagnostic.scan_hours
+            self.mergedTimeTab = diagnostic.pair_hours
             self.velTab = self.__generateVelTab()
-            self.properCaltabIndex = self.findProperCaltabIndex()
             self.scans_proceed = self.__makeScansProceedTable()
 
         
-        # -- FINAL SPECTRUM --
         self.finalFitBoundChannels = [
             [10,900],
             [1100, 2038]
@@ -58,467 +80,818 @@ class dataContainter:
         self.stack = []
         self.scansInStack = []
         
-        self.meanStack: list | np.ndarray = []
-        self.finalFitRes: list | np.ndarray = []
+        self.meanStack = np.empty(0)
+        self._final_unscaled = np.empty(0)
+        self._final_baseline = None
+        self._final_fit_trace = None
         self.finalRHC = []
         self.finalLHC = []
-        # --------------------
-        # --- calibration ---
-        self.calCoeffLHC = 1.0
-        self.calCoeffRHC = 1.0
+        self.calCoeffLHC = None
+        self.calCoeffRHC = None
+        if load_calibration:
+            self.__load_caltabs_wrapper()
 
-    def download_caltabs(self):
-        '''
-        Downloads caltabs from the server
-        '''
-        self.caltabs_backup = self.caltabs
-        self.caltabs = []
-        if self.__tryToLoadCaltabs():
-            self.__copy_caltabs_to_config(os.path.join(self.configDir, 'caltabs'))
-            self.properCaltabIndex = self.findProperCaltabIndex()
-            return True
-        else:
-            self.caltabs = self.caltabs_backup
+    @property
+    def caltabsLoaded(self) -> bool:
+        return bool(self.caltabs)
+
+    def _calibration_service(self):
+        if self.calibration_cache is None:
+            self.calibration_cache = CalibrationCache(sources=Path(self.DE_CAT) / "caltabPaths.ini")
+        return self.calibration_cache
+
+    def replace_calibration_tables(self, tables):
+        """Adopt a stable collection of table objects treated as read-only."""
+        self.caltabs = tuple(tables)
+        for pol in self.available_calibration:
+            setattr(self, f"calCoeff{pol}", None)
+        self.available_calibration.clear()
+        for pol, draft in self._revision_drafts.items():
+            self._revision_drafts[pol] = replace(draft, available=None, available_factor=None)
+
+    def download_caltabs(self) -> bool:
+        try:
+            self.replace_calibration_tables(self._calibration_service().refresh())
+        except (OSError, ValueError):
+            logger.exception("Could not update calibration tables")
             return False
-        
-    def __load_caltabs_wrapper(self):
-        '''
-        Loads the caltab files upon startup
-        '''
-        self.caltabs = []
-        caldir = os.path.join(self.configDir, 'caltabs')
-        if not os.path.exists(caldir):
-            os.makedirs(caldir, exist_ok=True)
-        print(f"-----> Searching for caltabs in {os.path.join(self.configDir, 'caltabs')}...")
-        self.__read_caltabs_from_config(os.path.join(self.configDir, 'caltabs'))
-        if len(self.caltabs) == 0:
-            self.caltabsLoaded = False
-            print(f"-----> No caltabs found. I suggest to try download them.")
-            print(f"--------> Just go to advanced -> download caltabs")
-        else:
-            self.caltabsLoaded = True
-        print("-----------------------------------------")
+        return True
 
-    def __read_caltabs_from_config(self, directory: str):
-        '''
-        Simply reads the caltab from config files
-        '''
-        dirs = []
-        for root, dir, file in os.walk(directory):
-            for dir_single in dir:
-                dirs.append(os.path.join(directory, dir_single))
-        
-        for directory_single in dirs:
-            self.caltabs.append(caltab(os.path.basename(directory_single), 
-                                       [os.path.join(directory_single, 'CALTAB_L1'), os.path.join(directory_single, 'CALTAB_R1')],
-                                        np.loadtxt(os.path.join(directory_single, 'freq_ranges')) ) )
-        
-    def __copy_caltabs_to_config(self, directory):
-        '''
-        Copies the caltabs to the .config/ssddr directory
-        '''
-        for c in self.caltabs:
-            target_dir = os.path.join(directory, c.label)
-            if not os.path.exists(target_dir):
-                os.mkdir(target_dir)
-            c.save_caltab(target_dir)
-            with open(os.path.join(target_dir, 'freq_ranges'), 'w+') as freq_file:
-                freq_file.write(f"{c.freqRange[0]}\n")
-                freq_file.write(f"{c.freqRange[1]}")
+    def __load_caltabs_wrapper(self):
+        self.replace_calibration_tables(self._calibration_service().load())
+
+    def export_scans(self, *, destination=None, overwrite=True) -> str:
+        payload = [
+            {f"BBC_{bbc}": spectrum.tolist() for bbc, spectrum in enumerate(scan.pols, start=1)}
+            for scan in self.obs.mergedScans
+        ]
+        return write_json(destination or observation_stem(self.obs) + "_scans.json", payload, overwrite=overwrite)
+
+    def export_final_spectrum(self, *, destination=None, overwrite=True) -> str:
+        label = f"BBC_{self.actualBBC}"
+        return write_json(destination or f"{observation_stem(self.obs)}_{label}.json",
+                          {label: self.finalFitRes.tolist()}, overwrite=overwrite)
 
     def save_scans_to_json(self) -> str | None:
-        """
-        Simply save opened and processed scans to the .json file
-        Returns saved filename (if succesful) or None (if failed)
-        """
         try:
-            import json
-            data_to_save: list[dict] = []
-            for scan_index, scan_pair in enumerate(self.obs.mergedScans):
-                dict_to_save = {}
-                for bbc_index, singular_scan in enumerate(scan_pair.pols):
-                    dict_to_save[f"BBC_{bbc_index+1}"] = singular_scan.tolist()
-                data_to_save.append(dict_to_save)
-            fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + "_scans.json"
-            with open(fname, 'w') as json_file:
-                json.dump(data_to_save, json_file, indent=4)
-            return fname
-        except:
+            return self.export_scans()
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not export scans")
             return None
 
     def save_final_spectrum_to_json(self) -> str | None:
         try:
-            import json
-            save_dict = {
-                f"BBC_{self.actualBBC}": self.finalFitRes.tolist(),
-            }
-            fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + f"_BBC_{self.actualBBC}.json"
-            with open(fname, "w") as json_file:
-                json.dump(save_dict, json_file, indent=4)
-            return fname
-        except Exception as e:
-            print(e)
+            return self.export_final_spectrum()
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not export final spectrum")
             return None
 
-    def fitChebyForScan(self, bbc, order, scannr):
-        '''
-        Fits polynomial for specified BBC, with specified order and for 
-        specified scan, returns tables X and Y with polynomial and fit residuals
-        '''
-        polyTabX, polyTabY, self.polyTabResiduals = self.obs.mergedScans[scannr].fit_cheby(bbc, order, self.fitBoundsChannels)
-        if not self.isOnOff:
-            return polyTabX, polyTabY, self.__halveResiduals(self.polyTabResiduals)
-        else:
-            return polyTabX, polyTabY, self.polyTabResiduals#self.__halveResiduals(self.polyTabResiduals)
+    def set_edge_fraction(self, fraction):
+        validate_edge_fraction(fraction)
+        self.edge_fraction = fraction
 
-    def __halveResiduals(self, residuals):
-        chanCnt = int(len(residuals) / 2)
-        self.tmpHalvedRes = (residuals[:chanCnt] - residuals[chanCnt:]) / 2.0
-        return self.tmpHalvedRes
-
-    def __openTheArchive(self, tarName):
-        '''
-        Opens the archive and lists the insides of it
-        '''
-        print("-----> Loading archive \"" + tarName + "\"...")
-        archive = tarfile.open(tarName, 'r')
-        # ---- securing from odd number of scans ---
-        self.scansList = archive.getnames()
-        self.fullScansList = self.scansList
-        if len(self.scansList) % 2 != 0:
-            self.scansList = self.scansList[:-1]
-        # ------------------------------------------
-        # --- securing from an event, where temporary dir was not removed ---
-        try:
-            os.mkdir(self.tmpDirName)
-        except FileExistsError:
-            for i in os.listdir(self.tmpDirName):
-                os.remove(os.path.join(self.tmpDirName, i))
-        # ------------------------------------------
-        archive.extractall(path='./' + self.tmpDirName)
+    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
+        spectrum = self.obs.mergedScans[scannr].pols[bbc - 1]
+        if ranges is None:
+            ranges = self.fitBoundsChannels
+        fraction = self.edge_fraction if edge_fraction is None else edge_fraction
+        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff, edge_fraction=fraction)
 
     def calculateFitRMS(self, data):
-        sum = 0.0
-        no = 0
-        '''
-        for i in self.fitBoundsChannels:
-            sum += np.sum( data[i[0]:i[1]] * data[i[0]:i[1]])
-            no += (i[1] - i[0])
-        '''
-        for i in data:
-            sum += i*i
-        no = len(data)      
-        return np.sqrt( (1.0 / no) * sum)
+        return fit_rms(data)
 
     def alternateRMSCalc(self, data):
-        if len(data) < 1024:
-            return -1
-        sum = 0.0
-        no = 0.0
-        bounds = [ [20, 400], [len(data) - 400, len(data) - 20]]
-        for i in bounds:
-            sum += np.sum( data[i[0]:i[1]] * data[i[0]:i[1]])
-            no += (i[1] - i[0])
-        return np.sqrt( (1.0 / no) * sum)
+        return edge_rms(data)
 
+    def _scan_contribution(self, scan_index, baseline=None):
+        if not 0 <= scan_index < len(self.scans_proceed):
+            raise ValueError("Scan index is outside the observation.")
+        if baseline is None:
+            _, _, residuals = self.fitChebyForScan(self.actualBBC, self.fitOrder, scan_index)
+        else:
+            _, _, residuals = self.fitChebyForScan(
+                self.actualBBC, baseline.order, scan_index, baseline.bounds, edge_fraction=baseline.edge_fraction,
+            )
+        return self._validated_contribution(residuals)
 
-    def __getZData(self):
-        ztb = [90.0 - scan.EL for scan in self.obs.scans]
-        #print(ztb)
-        return np.asarray(ztb)
-    
-    def __getTsysData(self):
-        tsystb = []
-        for i in range(self.noOfBBC):
-            tsystb.append([scan.tsys[i] / 1000.0 for scan in self.obs.scans])
-        return np.asarray(tsystb)
+    def _validated_contribution(self, residuals):
+        if residuals.shape != self.velTab[self.actualBBC - 1].shape:
+            raise ValueError("Scan residuals do not match the selected BBC grid.")
+        if not residuals.size or not np.isfinite(residuals).all():
+            raise ValueError("Cannot stack a scan with empty or nonfinite residuals.")
+        return residuals.copy()
 
-    def __getTotalFluxData(self):
-        totalFlux = []
-        for i in range(self.noOfBBC):
-            totalFlux.append( [np.sum(np.sqrt(scan.pols[i] * scan.pols[i])) for scan in self.obs.mergedScans])
-        return np.asarray(totalFlux)
+    def addToStack(self, scan_index: int, *, baseline: BaselineSettings | None = None) -> None:
+        """Accept or replace this scan using its current data and fit settings."""
+        residuals = self._scan_contribution(scan_index, baseline)
+        settings = self._baseline_settings(self.fitBoundsChannels) if baseline is None else baseline
+        self._accept_contribution(scan_index, residuals, settings)
 
-    def __getTimeData(self):
-        time = np.asarray([i.mjd for i in self.obs.scans])
-        self.startEpoch = time.min()
-        return (time - self.startEpoch) * 24.0
-
-    def __getMergedTimeData(self):
-        time = np.asarray([i.mjd for i in self.obs.mergedScans])
-        time -= self.startEpoch
-        time *= 24
-        return time
-
-    def addToStack(self, scan_index: int) -> None:
-        if self.__checkIfStacked(scan_index):
-            print(f"-----> scan no. {scan_index + 1} is already stacked!")
-            return
+    def _accept_contribution(self, scan_index, residuals, baseline):
+        if scan_index in self.scansInStack:
+            position = self.scansInStack.index(scan_index)
+            if (self.revision_polarization and np.array_equal(self.stack[position], residuals)
+                    and self._accepted_baselines.get(scan_index) == baseline):
+                return
+            self.stack[position] = residuals
+        else:
+            self.stack.append(residuals)
+            self.scansInStack.append(scan_index)
+        self._accepted_baselines[scan_index] = baseline
+        self._mark_revision()
         self.scans_proceed[scan_index] = 'ADDED'
-        x,y,residuals, = self.fitChebyForScan(self.actualBBC, self.fitOrder, scan_index)
-        self.stack.append(residuals)
-        self.scansInStack.append(scan_index)
+        self._rejection_reasons.pop(scan_index, None)
+        self._record_scan_override(scan_index)
+        self._reset_working_spectrum()
 
     def discardFromStack(self, scanIndex):
-        self.scans_proceed[scanIndex] = 'DISCARDED'
+        if self._rejection_reasons.get(scanIndex) == "Operator rejected":
+            return
+        self._remove_contribution(scanIndex, 'DISCARDED')
+        self._rejection_reasons[scanIndex] = "Operator rejected"
+        self._record_scan_override(scanIndex)
 
-    def calculateSpectrumFromStack(self):
-        if len(self.stack) == 0:
-            return [-1]
+    def _record_scan_override(self, scan_index):
+        if scan_index in self._scan_proposals:
+            self._scan_overrides.add(scan_index)
+            self._mark_revision()
+
+    def _clear_decision_details(self):
+        self._scan_rfi = {}
+        self._rejection_reasons = {}
+        self._proposal_bbc = None
+        self._scan_proposals = {}
+        self._scan_overrides = set()
+        self._final_proposal = None
+        self._original_final_input = None
+
+    def scan_proposal(self, scan_index):
+        """Return the original decision and optional full-channel labels."""
+        return self._scan_proposals.get(scan_index)
+
+    def scan_segmentation(self, scan_index):
+        """Return display labels for the BBC on which they were proposed."""
+        proposal = self.scan_proposal(scan_index)
+        if proposal is not None and self._proposal_bbc == self.actualBBC:
+            return proposal.labels
+        return None
+
+    def scan_rejection_reason(self, scan_index):
+        return self._rejection_reasons.get(scan_index, "")
+
+    def scan_rfi_edits(self, scan_index):
+        return tuple(self._scan_rfi.get(scan_index, ()))
+
+    def scan_was_overridden(self, scan_index):
+        return scan_index in self._scan_overrides
+
+    @property
+    def final_proposal(self):
+        return self._final_proposal
+
+    @property
+    def original_final_input(self):
+        return self._original_final_input
+
+    @property
+    def final_fit_trace(self):
+        return self._final_fit_trace
+
+    @property
+    def final_edit_steps(self):
+        return tuple(self._final_edits)
+
+    def scan_review_baseline(self, scan_index):
+        if self._proposal_bbc != self.actualBBC:
+            return None
+        proposal = self.scan_proposal(scan_index)
+        if proposal is not None:
+            return self._accepted_baselines.get(scan_index, proposal.baseline)
+        return None
+
+    def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal) -> None:
+        """Validate an input decision before changing the scan or its contribution."""
+        scan_index = integer_index(scan_index)
+        if not 0 <= scan_index < len(self.scans_proceed):
+            raise ValueError("Scan index is outside the observation.")
+        if scan_index in self._scan_proposals:
+            raise ValueError("This scan already has an original proposal.")
+        if self._proposal_bbc not in (None, self.actualBBC):
+            raise ValueError("The original proposals belong to another BBC.")
+        scan = self.obs.mergedScans[scan_index]
+        raw = scan.pols[self.actualBBC - 1]
+        labels = proposal.labels
+        if labels is not None:
+            labels = tuple(integer_index(label) for label in labels)
+            if len(labels) != raw.size:
+                raise ValueError("Segmentation labels must match the merged scan channels.")
+        rfi = tuple(tuple(bounds) for bounds in proposal.rfi)
+        baseline = proposal.baseline
+        if baseline is not None:
+            baseline = BaselineSettings(integer_index(baseline.order),
+                                        tuple(tuple(bounds) for bounds in baseline.bounds), baseline.edge_fraction)
+            channel_mask(raw.size, baseline.bounds, offset=1)
+            if baseline.order < 0:
+                raise ValueError("Baseline order must be nonnegative.")
+        if proposal.accepted and baseline is None:
+            raise ValueError("An accepted scan needs baseline settings.")
+        removal = channel_mask(raw.size, rfi, offset=1)
+        try:
+            edited = interpolate_channels(raw, removal)
+            if proposal.accepted:
+                _, _, residuals = fit_scan_residual(
+                    edited, baseline.bounds, baseline.order, on_off=self.isOnOff, edge_fraction=baseline.edge_fraction,
+                )
+                contribution = self._validated_contribution(residuals)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            raise ScanFitError(str(exc)) from exc
+        stored = replace(proposal, baseline=baseline, labels=labels, rfi=rfi)
+        if rfi:
+            raw[:] = edited
+            self._scan_rfi.setdefault(scan_index, []).append(rfi)
+        if proposal.accepted:
+            self._accept_contribution(scan_index, contribution, baseline)
         else:
-            self.meanStack = np.mean(self.stack, axis=0)
-            self.finalFitRes = self.meanStack.copy()
-            return self.finalFitRes
+            self._remove_contribution(scan_index, 'DISCARDED')
+            self._rejection_reasons[scan_index] = proposal.reason or "Proposal rejected"
+        self._mark_revision()
+        self._proposal_bbc = self.actualBBC
+        self._scan_proposals[scan_index] = stored
+
+    def _remove_contribution(self, scan_index, status):
+        if not 0 <= scan_index < len(self.scans_proceed):
+            raise ValueError("Scan index is outside the observation.")
+        if scan_index in self.scansInStack:
+            position = self.scansInStack.index(scan_index)
+            self.scansInStack.pop(position)
+            self.stack.pop(position)
+            self._accepted_baselines.pop(scan_index, None)
+            self._reset_working_spectrum()
+        if status != self.scans_proceed[scan_index]:
+            self._mark_revision()
+        self.scans_proceed[scan_index] = status
+        self._rejection_reasons.pop(scan_index, None)
+
+    def stack_mean(self):
+        """Return the accepted mean without changing the editable spectrum."""
+        if not self.stack:
+            return np.empty(0)
+        return np.mean(self.stack, axis=0)
+
+    def _require_stack_mean(self):
+        mean = self.stack_mean()
+        if not mean.size or not np.isfinite(mean).all():
+            raise ValueError("A finite, nonempty stack is required to finish a polarization.")
+        return mean
+
+    def calculateSpectrumFromStack(self, pol=None):
+        mean = self._require_stack_mean()
+        self._reset_working_spectrum()
+        self._working_pol = pol
+        if pol is not None and pol != self.revision_polarization:
+            self.applied_coefficients[pol] = self.applied_provenance[pol] = None
+        self.meanStack = mean
+        self._final_unscaled = mean.copy()
+        return self.finalFitRes
+
+    def apply_final_proposal(self, proposal: FinalProposal) -> None:
+        """Prepare the stack and final edits together, committing only on success."""
+        if self._final_proposal is not None:
+            raise ValueError("This polarization already has an original final proposal.")
+        pol = self.selection.polarization
+        mean = self._require_stack_mean()
+        labels = proposal.labels
+        if labels is not None:
+            labels = tuple(integer_index(label) for label in labels)
+            if len(labels) != mean.size:
+                raise ValueError("Final segmentation labels must match the stack channels.")
+        bounds = tuple(tuple(interval) for interval in proposal.rfi)
+        edited = interpolate_channels(mean, channel_mask(mean.size, bounds))
+        baseline = proposal.baseline
+        trace = None
+        if baseline is not None:
+            baseline = BaselineSettings(integer_index(baseline.order),
+                                        tuple(tuple(interval) for interval in baseline.bounds), baseline.edge_fraction)
+            trace = self._evaluate_final_baseline(self.actualBBC, edited, baseline)
+            edited = edited - trace.polynomial
+        factor = None if proposal.coefficient is None else float(proposal.coefficient)
+        if proposal.calibration is not None and factor is None:
+            raise ValueError("Calibration provenance requires a coefficient.")
+        if factor is not None:
+            self._validate_calibration_factor(factor)
+            self._scaled_spectrum(edited, factor)
+        if not np.isfinite(edited).all():
+            raise ValueError("Final edits give nonfinite spectrum values.")
+        self._mark_revision()
+        self._reset_working_spectrum()
+        self._working_pol = pol
+        self.meanStack = mean
+        self._final_unscaled = edited
+        self._final_baseline = baseline
+        if bounds:
+            self._final_edits.append(bounds)
+        if baseline is not None:
+            self._final_edits.append(baseline)
+            self.finalFitBoundChannels = [list(interval) for interval in baseline.bounds]
+        self._final_fit_trace = trace
+        original = mean.copy()
+        original.setflags(write=False)
+        self._original_final_input = (self.actualBBC, original)
+        self._final_proposal = replace(proposal, baseline=baseline, rfi=bounds, coefficient=factor, labels=labels)
+        self.applied_coefficients[pol] = factor
+        self.applied_provenance[pol] = (
+            None if factor is None else proposal.calibration or CalibrationProvenance("MANUAL")
+        )
 
     def deleteFromStack(self, scanIndex):
-        if not self.__checkIfStacked(scanIndex):
-            print(f"-----> scan no. {scanIndex+1} was not stacked, so it cannot be removed!")
-            return
-        i = self.scansInStack.index(scanIndex)
-        self.scansInStack.pop(i)
-        self.stack.pop(i)
-        self.scans_proceed[scanIndex] = 'DISCARDED'
+        self.discardFromStack(scanIndex)
 
-    def __checkIfStacked(self, indexNo):
-        if indexNo in self.scansInStack:
-            return True
-        else:
-            return False
-    
+    def auto_select(self, threshold):
+        """Replace decisions using the original merged-scan amplitude diagnostic."""
+        if not np.isfinite(threshold):
+            raise ValueError("Automatic selection needs a finite threshold.")
+        selected = self.totalFluxTab[self.actualBBC - 1] < threshold
+        indices = np.flatnonzero(selected).tolist()
+        contributions = [self._scan_contribution(scan) for scan in indices]
+        baseline = self._baseline_settings(self.fitBoundsChannels)
+        decisions = ['ADDED' if keep else 'DISCARDED' for keep in selected]
+        if (self.revision_polarization and decisions == self.scans_proceed
+                and indices == self.scansInStack
+                and self._accepted_baselines == dict.fromkeys(indices, baseline)
+                and all(np.array_equal(a, b) for a, b in zip(self.stack, contributions, strict=True))):
+            return bool(indices)
+        self._mark_revision()
+        self.stack = contributions
+        self.scansInStack = indices
+        self._accepted_baselines = dict.fromkeys(indices, baseline)
+        self.scans_proceed = decisions
+        self._rejection_reasons = {i: "Amplitude threshold" for i, keep in enumerate(selected) if not keep}
+        self._scan_overrides.update(self._scan_proposals)
+        self._reset_working_spectrum()
+        return bool(indices)
+
     def setLHCTab(self):
         self.LHCTab = np.mean(self.stack, axis=0)
     def setRHCTab(self):
         self.RHCTab = np.mean(self.stack, axis=0)
 
     def __generateVelTab(self):
-        '''
-        It is to make and return proper array of Radial Velocity, with respect to the local standard of rest (LSR)
-        Generally, the data is rotated to this frame upon loading, so here we are just generating the table straightfoward
-        Nothing really complicated
-        '''
-        velocity = self.obs.scans[0].vlsr # km/s
-        restfreq = self.obs.scans[0].rest # MHz
-        if not self.isOnOff:
-            freq_rang = self.obs.scans[0].bw / 2.0 # MHz
-            nchans = self.obs.scans[0].NNch / 2.0
-        else:
-            freq_rang = self.obs.scans[0].bw
-            nchans = self.obs.scans[0].NNch
+        scan = self.obs.scans[0]
+        self.freqTab = np.array([
+            self._frequency_grid(bbc) for bbc in range(1, len(scan.rest) + 1)
+        ])
+        # FITS rows run in increasing frequency. The working spectrum is reversed.
+        return -299792.458 * (self.freqTab[:, ::-1] / np.asarray(scan.rest)[:, None] - 1.0)
 
-        c = 299792.458 # km/s
-        beta = velocity / c
-        gamma  = 1.0 / np.sqrt(1.0 - beta**2.0)
-        fcentr = restfreq * (gamma * (1.0 - beta))
-        fbegin = fcentr - freq_rang / 2.0
-        fend = fcentr + freq_rang / 2.0
-        #self.auto_prepared_to_fft = zeros((4, self.NN), dtype=complex128) # docelowa
-        freqsTab = np.zeros((4, int(nchans)), dtype=np.float64)
-        velsTab = np.zeros((4, int(nchans)), dtype=np.float64)
-        for i in range(len(fbegin)):
-            freqsTab[i] = np.linspace(fbegin[i], fend[i], int(nchans))
-            velsTab[i] = - c * ( (freqsTab[i] / restfreq[i] ) - 1.0 )
-            velsTab[i] = velsTab[i][::-1]
-        return velsTab
+    def _frequency_grid(self, bbc: int) -> np.ndarray:
+        return frequency_grid_mhz(self.obs.scans[0], bbc, self.isOnOff)
 
-    def remove_channels(
-            self,
-            bbc_index: int,
-            scan_index: int,
-            remove_tab: list[list[int]]) -> None:
-        self.obs.mergedScans[scan_index].remove_channels(bbc_index, remove_tab)
-    
-    def cancel_removal(
-            self,
-            bbc_index: int,
-            scan_index: int):
-        self.obs.mergedScans[scan_index].cancel_remove(bbc_index)
-    
-    def fitChebyToFinalSpec(self, BBC):
-        fitVels, fitData = self.__getDataFromRanges(BBC, self.finalFitBoundChannels)
-        poly = np.polyfit(fitVels, fitData, self.fitOrder)
-        polytabX = np.linspace(self.velTab.min(), self.velTab.max(), len(self.meanStack))
-        polytabY = np.polyval(poly, polytabX)
-        self.finalFitRes -= polytabY
+    def remove_channels(self, bbc_index, scan_index, remove_tab):
+        scan = self.obs.mergedScans[scan_index]
+        spectrum = scan.pols[bbc_index - 1]
+        bounds = tuple(tuple(interval) for interval in remove_tab)
+        mask = channel_mask(len(spectrum), bounds, offset=1)
+        interpolated = interpolate_channels(spectrum, mask)
+        if not np.array_equal(interpolated, spectrum, equal_nan=True):
+            self._remove_contribution(scan_index, 'NOT_PROCEEDED')
+            spectrum[:] = interpolated
+            if bbc_index == self.actualBBC:
+                self._scan_rfi.setdefault(scan_index, []).append(bounds)
+                self._record_scan_override(scan_index)
+            self._mark_revision()
 
-    def __getDataFromRanges(self, BBC, ranges):
-        fitData = []
-        fitVels = []
-        for i in ranges:
-            fitData.extend(self.finalFitRes[i[0]:i[1]])
-            fitVels.extend(self.velTab[BBC-1][i[0]:i[1]])
-        #print(len(fitVels), len(fitData))
-        return fitVels, fitData
-    
+    def cancel_removal(self, bbc_index, scan_index):
+        scan = self.obs.mergedScans[scan_index]
+        edited = not np.array_equal(scan.pols[bbc_index - 1], scan.backupPols[bbc_index - 1], equal_nan=True)
+        if edited or (bbc_index == self.actualBBC and scan_index in self._scan_rfi):
+            self._remove_contribution(scan_index, 'NOT_PROCEEDED')
+            scan.pols[bbc_index - 1][:] = scan.backupPols[bbc_index - 1]
+            if bbc_index == self.actualBBC:
+                self._scan_rfi.pop(scan_index, None)
+                self._record_scan_override(scan_index)
+            self._mark_revision()
+
+    @property
+    def finalFitRes(self):
+        coefficient = self.applied_coefficients.get(self._working_pol)
+        if coefficient is None:
+            return self._final_unscaled.copy()
+        return self._final_unscaled * coefficient
+
+    @finalFitRes.setter
+    def finalFitRes(self, spectrum):
+        coefficient = self.applied_coefficients.get(self._working_pol)
+        unscaled = np.array(spectrum, dtype=float, copy=True)
+        if coefficient is not None:
+            unscaled /= coefficient
+        if not np.array_equal(self._final_unscaled, unscaled, equal_nan=True):
+            self._mark_revision()
+        self._final_unscaled = unscaled
+
+    def fitChebyToFinalSpec(self, BBC, ranges=None):
+        spectrum = self._final_unscaled
+        if ranges is None:
+            ranges = self.finalFitBoundChannels
+        baseline = self._baseline_settings(ranges)
+        trace = self._evaluate_final_baseline(BBC, spectrum, baseline)
+        fitted = spectrum - trace.polynomial
+        if baseline != self._final_baseline or not np.array_equal(spectrum, fitted, equal_nan=True):
+            self._mark_revision()
+            self._final_edits.append(baseline)
+        self._final_unscaled = fitted
+        self._final_baseline = baseline
+        self._final_fit_trace = trace
+
+    def _evaluate_final_baseline(self, bbc, spectrum, settings):
+        axis = self.velTab[bbc - 1]
+        mask = channel_mask(len(axis), settings.bounds, inclusive=False)
+        polynomial, mask = polynomial_baseline(
+            axis, spectrum, mask, settings.order, edge_fraction=settings.edge_fraction, return_mask=True,
+        )
+        return FinalFitTrace(spectrum, mask, polynomial)
+
     def convertVelsToChannels(self, BBC, velTab):
-        chanTab = []
-        for i in velTab:
-            minChan = -1
-            maxChan = -1
-            # find minChan
-            for j in range(len(self.velTab[BBC])):
-                if i[0] < self.velTab[BBC][j]:
-                    minChan = j
-                    break
-            # find maxChan
-            for j in range(len(self.velTab[BBC])):
-                if i[1] < self.velTab[BBC][j]:
-                    maxChan = j
-                    break
-            
-            if i[0] > self.velTab[BBC].max():
-                minChan = len(self.velTab[BBC])-1
+        """Map physical intervals to inclusive, zero-based indices in array order."""
+        axis = self.velTab[BBC]
+        differences = np.diff(axis)
+        if not len(axis) or not np.isfinite(axis).all() or not (
+            (differences > 0).all() or (differences < 0).all()
+        ):
+            raise ValueError("The velocity grid must be finite and strictly monotonic.")
+        channels = []
+        for bounds in velTab:
+            if len(bounds) != 2 or not np.isfinite(bounds).all():
+                raise ValueError("Velocity bounds must be finite pairs.")
+            lower, upper = sorted(bounds)
+            selected = np.flatnonzero((axis >= lower) & (axis <= upper))
+            if selected.size:
+                channels.append([int(selected[0]), int(selected[-1])])
+        return channels
 
-            if i[1] > self.velTab[BBC].max():
-                maxChan = len(self.velTab[BBC])-1
-
-            if minChan != -1 and maxChan != -1:
-                chanTab.append([minChan, maxChan])
-        return chanTab
-    
     def removeChansOnFinalSpectrum(self, channelsToRemove):
-        for i in channelsToRemove:
-            minChan = i[0]
-            maxChan = i[1]
-            print(f'------> Removing from channels {minChan} to {maxChan}')
-            for j in range(minChan, maxChan, 1):
-                self.finalFitRes[j] = self.__interpolateFinal(minChan, maxChan, j)
+        bounds = tuple(tuple(interval) for interval in channelsToRemove)
+        mask = channel_mask(len(self._final_unscaled), bounds)
+        edited = interpolate_channels(self._final_unscaled, mask)
+        if not np.array_equal(edited, self._final_unscaled, equal_nan=True):
+            self._mark_revision()
+            self._final_edits.append(bounds)
+        self._final_unscaled = edited
 
-    def __interpolateFinal(self, minChan, maxChan, j):
-        '''
-        interpolate between specified channels for channel j
-        '''
-        y1 = self.finalFitRes[minChan]
-        x1 = minChan
-        y2 = self.finalFitRes[maxChan]
-        x2 = maxChan
-        a = (y1-y2) / (x1 - x2)
-        b = y1 - a * x1
-        return a * j + b
-    
     def cancelChangesFinal(self):
-        print(f'------> cancelling all of the changes!')
-        self.finalFitRes = self.meanStack.copy()
-    
-    def clearStack(self, pol='LHC'):
-        if pol == 'LHC':
-            self.finalLHC = self.finalFitRes.copy()
-        elif pol == 'RHC':
-            self.finalRHC = self.finalFitRes.copy()
-        
+        if self._final_edits or not np.array_equal(self._final_unscaled, self.meanStack):
+            self._mark_revision()
+        self._final_unscaled = self.meanStack.copy()
+        self._final_baseline = None
+        self._final_fit_trace = None
+        self._final_edits.clear()
+
+    def _reset_working_spectrum(self):
+        if self._working_pol is not None and self._working_pol != self.revision_polarization:
+            pol = self._working_pol
+            self.applied_coefficients[pol], self.applied_provenance[pol] = self.saved_calibration.get(pol, (None, None))
+        self._working_pol = None
+        self.meanStack = np.empty(0)
+        self._final_unscaled = np.empty(0)
+        self._final_baseline = None
+        self._final_fit_trace = None
+        self._final_edits.clear()
+
+    def _baseline_settings(self, bounds):
+        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds), self.edge_fraction)
+
+    def _polarization_review(self):
+        index = self.actualBBC - 1
+        edited = {}
+        for scan_index, scan in enumerate(self.obs.mergedScans):
+            if scan is not None and not np.array_equal(scan.pols[index], scan.backupPols[index], equal_nan=True):
+                spectrum = scan.pols[index].copy()
+                spectrum.setflags(write=False)
+                edited[scan_index] = spectrum
+        return PolarizationReview(
+            self.actualBBC, tuple(self.scans_proceed), tuple(self.scansInStack), tuple(self.stack),
+            self._accepted_baselines.copy(), self._baseline_settings(self.fitBoundsChannels),
+            self._final_baseline, edited, self.meanStack, self._final_unscaled,
+            tuple(tuple(interval) for interval in self.finalFitBoundChannels),
+            {scan: tuple(edits) for scan, edits in self._scan_rfi.items()}, self._rejection_reasons.copy(),
+            self._proposal_bbc, self._scan_proposals.copy(), frozenset(self._scan_overrides),
+            self._final_proposal, tuple(self._final_edits), self._original_final_input, self._final_fit_trace,
+        )
+
+    def _mark_revision(self):
+        if self.revision_polarization is not None:
+            self.revised_polarizations.add(self.revision_polarization)
+            self._confirmed_revisions.discard(self.revision_polarization)
+
+    @property
+    def unconfirmed_revisions(self):
+        return self.revised_polarizations - self._confirmed_revisions
+
+    def _snapshot_revision(self, pol):
+        return PolarizationDraft(
+            self._polarization_review(), (self.applied_coefficients[pol], self.applied_provenance[pol]),
+            self.available_calibration.get(pol), getattr(self, f"calCoeff{pol}"), self.revision_needs_calibration,
+        )
+
+    def _restore_edited_scans(self, bbc, edited):
+        index = bbc - 1
+        for scan_index, scan in enumerate(self.obs.mergedScans):
+            scan.pols[index][:] = edited.get(scan_index, scan.backupPols[index])
+
+    def open_revision(self, pol: Polarization):
+        """Activate the retained reduction or draft for this polarization."""
+        origin = self.revision_polarization
+        if origin == pol:
+            return
+        if origin is not None:
+            self._revision_drafts[origin] = self._snapshot_revision(origin)
+        draft = self._revision_drafts.get(pol)
+        if draft is None:
+            draft = PolarizationDraft(self.polarization_reviews[pol], self.saved_calibration[pol],
+                                      self.available_calibration.get(pol), getattr(self, f"calCoeff{pol}"))
+        record = draft.review
+        self.revision_polarization = pol
+        self.revision_needs_calibration = draft.needs_calibration
+        self._selection = replace(self.selection.with_bbc(pol, record.bbc), polarization=pol)
+        self._restore_edited_scans(record.bbc, record.edited_scans)
+        self.scans_proceed = list(record.decisions)
+        self.scansInStack = list(record.accepted)
+        self.stack = list(record.residuals)
+        self._accepted_baselines = record.accepted_baselines.copy()
+        self.fitOrder = record.scan_baseline.order
+        self.fitBoundsChannels = [list(bounds) for bounds in record.scan_baseline.bounds]
+        self.finalFitBoundChannels = [list(bounds) for bounds in record.final_bounds]
+        self.meanStack = record.mean
+        self._final_unscaled = record.final_unscaled
+        self._final_baseline = record.final_baseline
+        self._final_edits = list(record.final_edits)
+        self._scan_rfi = {scan: list(edits) for scan, edits in record.scan_rfi.items()}
+        self._rejection_reasons = record.rejection_reasons.copy()
+        self._proposal_bbc = record.proposal_bbc
+        self._scan_proposals = record.scan_proposals.copy()
+        self._scan_overrides = set(record.scan_overrides)
+        self._final_proposal = record.final_proposal
+        self._original_final_input = record.original_final_input
+        self._final_fit_trace = record.final_fit_trace
+        self._working_pol = pol if record.final_unscaled.size else None
+        self.applied_coefficients[pol], self.applied_provenance[pol] = draft.applied
+        self.available_calibration.pop(pol, None)
+        if draft.available is not None:
+            self.available_calibration[pol] = draft.available
+        setattr(self, f"calCoeff{pol}", draft.available_factor)
+
+    @property
+    def has_editable_final(self):
+        return self._working_pol == self.selection.polarization and bool(self._final_unscaled.size)
+
+    def confirm_revision(self, pol):
+        """Save the editable candidate pending publication with the other polarization."""
+        if pol != self.revision_polarization or not self.has_editable_final:
+            raise ValueError(f"{pol} needs a final spectrum from its current stack.")
+        if pol in self.revised_polarizations:
+            self._revision_drafts[pol] = self._snapshot_revision(pol)
+            self._confirmed_revisions.add(pol)
+
+    def publish_revisions(self, destination, *, overwrite, before_publish=None):
+        if not self.revised_polarizations or self.unconfirmed_revisions:
+            raise ValueError("Confirm the summaries for all revised polarizations before exporting.")
+        spectra = [self.finalLHC, self.finalRHC]
+        bbcs = self.bbcs_used.copy()
+        calibration = self.saved_calibration.copy()
+        for index, pol in enumerate(("LHC", "RHC")):
+            if pol in self.revised_polarizations:
+                draft = self._revision_drafts[pol]
+                factor, _ = draft.applied
+                spectrum = draft.review.final_unscaled
+                spectra[index] = spectrum.copy() if factor is None else spectrum * factor
+                bbcs[index] = draft.review.bbc
+                calibration[pol] = draft.applied
+        coefficients = {pol: pair[0] for pol, pair in calibration.items()}
+        provenance = {pol: pair[1] for pol, pair in calibration.items()}
+        path = self._write_fits(*spectra, *bbcs, coefficients, provenance,
+                                destination=destination, overwrite=overwrite, before_publish=before_publish)
+
+        self.finalLHC, self.finalRHC = spectra
+        self.bbcs_used = bbcs
+        self.saved_calibration = calibration
+        self.applied_coefficients.update(coefficients)
+        self.applied_provenance.update(provenance)
+        for pol in self.revised_polarizations:
+            self.polarization_reviews[pol] = self._revision_drafts[pol].review
+        self.revised_polarizations.clear()
+        self._confirmed_revisions.clear()
+        self._revision_drafts.clear()
+        self.revision_polarization = None
+        self.revision_needs_calibration = False
         self.clearStackedData()
-    
-    def clearStackedData(self):
-        self.meanStack = []
+        return path
+
+    def clearStack(self, pol='LHC', *, export=False, destination=None, overwrite=True, before_publish=None):
+        spectrum = self.finalFitRes
+        if spectrum.shape != self.velTab[self.actualBBC - 1].shape or not np.isfinite(spectrum).all():
+            raise ValueError(f"A finite {pol} spectrum on the selected grid is required.")
+        if self._working_pol not in (None, pol):
+            raise ValueError("The editable spectrum belongs to the other polarization.")
+        review = self._polarization_review()
+        path = None
+        if pol == 'RHC':
+            args = (np.asarray(self.finalLHC), spectrum, self.bbcs_used[0], self.actualBBC)
+            if export:
+                if destination is None and overwrite and before_publish is None:
+                    path = self._export_fits(*args)
+                else:
+                    path = self._export_fits(*args, destination=destination, overwrite=overwrite,
+                                             before_publish=before_publish)
+            else:
+                coefficients, _ = self._result_calibration("RHC")
+                self._validate_polarizations(*args, coefficients=coefficients)
+        setattr(self, f"final{pol}", spectrum)
+        self.bbcs_used[0 if pol == 'LHC' else 1] = self.actualBBC
+        self.saved_calibration[pol] = (self.applied_coefficients[pol], self.applied_provenance[pol])
+        self.polarization_reviews[pol] = review
+        self._working_pol = None
+        self.clearStackedData()
+        return path
+
+    def clearStackedData(self, *, retain_proposals=False):
+        self._reset_working_spectrum()
         self.stack = []
         self.scansInStack = []
-        self.finalFitRes = []
+        self._accepted_baselines.clear()
+        if retain_proposals:
+            self._scan_rfi.clear()
+            self._rejection_reasons.clear()
+            self._scan_overrides.update(self._scan_proposals)
+        else:
+            self._clear_decision_details()
         self.scans_proceed = self.__makeScansProceedTable()
 
+    @property
+    def selection(self) -> ReductionSelection:
+        return self._selection
+
+    @property
+    def actualBBC(self) -> int:
+        return self.selection.bbcs[self.selection.index]
+
+    @actualBBC.setter
+    def actualBBC(self, bbc: int) -> None:
+        if not hasattr(self, "_selection"):
+            self._selection = ReductionSelection()
+        pol = self.selection.polarization
+        if self.available_calibration.pop(pol, None) is not None:
+            setattr(self, f"calCoeff{pol}", None)
+        self._selection = self.selection.with_bbc(pol, bbc)
+
+    def select_bbc(self, polarization: Polarization, bbc: int) -> None:
+        if polarization not in ("LHC", "RHC"):
+            raise ValueError(f"Unknown polarization: {polarization}")
+        if not isinstance(bbc, (int, np.integer)) or not 1 <= bbc <= len(self.velTab):
+            raise ValueError(f"BBC {bbc} is outside the observation.")
+        if self.revision_polarization == polarization:
+            if bbc == self.actualBBC:
+                return
+            self._mark_revision()
+            self.revision_needs_calibration = True
+            self.applied_coefficients[polarization] = self.applied_provenance[polarization] = None
+            self._restore_edited_scans(bbc, {})
+        if polarization == self.selection.polarization:
+            self.clearStackedData(retain_proposals=self.revision_polarization == polarization)
+        if self.available_calibration.pop(polarization, None) is not None:
+            setattr(self, f"calCoeff{polarization}", None)
+        self._selection = self.selection.with_bbc(polarization, bbc)
+
+    def select_polarization(self, polarization: Polarization, *, fresh_scans=False) -> None:
+        if polarization not in ("LHC", "RHC"):
+            raise ValueError(f"Unknown polarization: {polarization}")
+        if self.revision_polarization is not None:
+            self.open_revision(polarization)
+        elif polarization != self.selection.polarization:
+            self.clearStackedData()
+            self._selection = replace(self.selection, polarization=polarization)
+            if fresh_scans:
+                self._restore_edited_scans(self.actualBBC, {})
+
     def setActualBBC(self, BBC):
-        self.actualBBC = BBC
+        if BBC != self.actualBBC:
+            self.clearStackedData()
+            self.actualBBC = BBC
+
+    def _validate_polarizations(self, lhc, rhc, lhc_bbc, rhc_bbc, *, coefficients=None):
+        if lhc_bbc is None or rhc_bbc is None:
+            raise ValueError("Both polarizations must be reduced before combining them.")
+        lhc_grid, rhc_grid = self.velTab[lhc_bbc - 1], self.velTab[rhc_bbc - 1]
+        if lhc.shape != rhc.shape:
+            raise ValueError(
+                f"Polarization dimensions differ (LHC {lhc.shape}, RHC {rhc.shape}). "
+                "Channel-wise Stokes and the shared FITS table require equal dimensions."
+            )
+        if (lhc.ndim != 1 or not lhc.size or lhc.shape != lhc_grid.shape
+                or rhc.shape != rhc_grid.shape
+                or lhc.shape != self.freqTab[lhc_bbc - 1].shape
+                or rhc.shape != self.freqTab[rhc_bbc - 1].shape
+                or not np.isfinite(lhc).all() or not np.isfinite(rhc).all()):
+            raise ValueError("Both polarizations need finite spectra matching their BBC grid dimensions.")
+        coefficients = self.applied_coefficients if coefficients is None else coefficients
+        if (coefficients['LHC'] is None) != (coefficients['RHC'] is None):
+            raise ValueError("Both polarizations must have the same calibration units (K or Jy).")
+
+    def final_grid_differences(self):
+        """Return max coordinate differences for a mismatch, or None for a match."""
+        return self._grid_differences(*self.bbcs_used)
+
+    def selected_grid_differences(self):
+        """Return max coordinate differences for the current BBC selections."""
+        return self._grid_differences(*self.selection.bbcs)
+
+    def _grid_differences(self, lhc_bbc, rhc_bbc):
+        lhc, rhc = lhc_bbc - 1, rhc_bbc - 1
+        velocity_difference = float(np.max(np.abs(self.velTab[lhc] - self.velTab[rhc])))
+        frequency_difference = float(np.max(np.abs(self.freqTab[lhc] - self.freqTab[rhc])))
+        rest = self.obs.scans[0].rest
+        if rest[lhc] == rest[rhc] and velocity_difference <= 1e-9 and frequency_difference <= 1e-9:
+            return None
+        return velocity_difference, frequency_difference
 
     def getFinalPols(self):
-        I = (self.finalLHC / 2.0) + (self.finalRHC / 2.0)
-        V  = self.finalRHC - self.finalLHC
-        return I, V, self.finalLHC, self.finalRHC
-    
-    def __tryToLoadCaltabs(self):
-        '''
-        Tries to load caltab from a server
-        adresses are loaded from the config file
-        '''
-        try:
-            confile = configparser.ConfigParser()
-            confile.read(os.path.join(self.DE_CAT,'caltabPaths.ini'))
-            for i in confile.sections():
-                tab_paths = [confile[i]['lhcCaltab'], confile[i]['rhcCaltab']]
-                freq_ranges = [ float(confile[i]['minFreq']), float(confile[i]['maxFreq'])]
-                self.caltabs.append(caltab(i, tab_paths, freq_ranges))
-            self.caltabsLoaded = True
-            return True
-        except:
-            self.caltabsLoaded = False
-            return False
-    
-    def findProperCaltabIndex(self):
-        '''
-        Assumes the data is loaded
-        '''
-        properIndex = int(1e9)
-        for i in range(len(self.caltabs)):
-            if self.caltabs[i].inRange(self.obs.scans[0].rest[0] / 1000.0):
-                properIndex = i
-        return properIndex
-    
-    def findCalCoefficients(self) -> bool:
-        '''
-        Finds proper caltab coefficient, based on mean epoch of the acquired data
-        returns:
-            True - if the caltab is longer than current epoch
-            False - if the caltab is shorter
-        '''
-        date = self.obs.mjd
-        if self.properCaltabIndex == int(1e9):
-            self.calCoeffLHC = 1.0
-            self.calCoeffRHC = 1.0
-            return True
-        else:
-            self.calCoeffLHC = self.caltabs[self.properCaltabIndex].findCoeffs(date)[0]
-            self.calCoeffRHC = self.caltabs[self.properCaltabIndex].findCoeffs(date)[1]
-            self.printCalibrationMessage(self.calCoeffLHC, self.calCoeffRHC, date, lhc=True)
-            if self.caltabs[self.properCaltabIndex].getMaxEpoch() < date:
-                return False
-            else:
-                return True
+        lhc, rhc = np.asarray(self.finalLHC), np.asarray(self.finalRHC)
+        coefficients, _ = self._result_calibration()
+        self._validate_polarizations(lhc, rhc, *self.bbcs_used, coefficients=coefficients)
+        return lhc / 2.0 + rhc / 2.0, rhc - lhc, lhc, rhc
 
-    def printCalibrationMessage(self, calCoeffLHC, calCoeffRHC, epoch, lhc=True):
-        print('-----------------------------------------')
-        print(f'-----> CALIBRATION PROMPT:')
-        if self.properCaltabIndex == -1:
-            print(f'-----> Did not fint any suitable caltab!')
-            print('-----------------------------------------')
-            return
-        print(f'-----> Using {self.caltabs[self.properCaltabIndex].label} to calibrate the data')
-        print(f'-----> (LHC): Coefficient is {calCoeffLHC} for MJD {int(epoch)}')
-        print(f'-----> (RHC): Coefficient is {calCoeffRHC} for MJD {int(epoch)}')
-        if lhc==True:
-            maxEpoch = self.caltabs[self.properCaltabIndex].lhcMJDTab.max()
-            minEpoch = self.caltabs[self.properCaltabIndex].lhcMJDTab.min()
-        else:
-            maxEpoch = self.caltabs[self.properCaltabIndex].rhcMJDTab.max()
-            minEpoch = self.caltabs[self.properCaltabIndex].rhcMJDTab.min()
+    def findProperCaltabIndex(self, bbc=None):
+        bbc = self.actualBBC if bbc is None else bbc
+        frequency = self.obs.scans[0].rest[bbc - 1] / 1000.0
+        matches = [i for i, table in enumerate(self.caltabs) if table.inRange(frequency)]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple calibration tables cover BBC {bbc} at {frequency:g} GHz.")
+        return matches[0] if matches else None
 
-        if epoch < maxEpoch and epoch > minEpoch:
-            print(f'-----> Epoch is placed between MJD {minEpoch} and {maxEpoch}')
-            print(f'-----> Looks OK')
-        else:
-            print(f'-----> Epoch is placed OUTSIDE caltab (MJD from {minEpoch} to {maxEpoch})')
-            print(f'-----> Check CAREFULLY if this is ok.')
-        print('-----------------------------------------')
-    
-    def calibrate(self, lhc = True):
-        if lhc:
-            self.meanStack *= self.calCoeffLHC
-            self.finalFitRes *= self.calCoeffLHC
-        else:
-            self.meanStack *= self.calCoeffRHC
-            self.finalFitRes *= self.calCoeffRHC
+    def findCalCoefficients(self, lhc=True, *, use_nearest=False, bbc=None):
+        """Return the table and valid coefficient for the active BBC and polarization."""
+        bbc = self.actualBBC if bbc is None else bbc
+        table_index = self.findProperCaltabIndex(bbc)
+        if table_index is None:
+            raise ValueError(f"No calibration table covers BBC {bbc}.")
+        table = self.caltabs[table_index]
+        return table, table.coefficient(self.obs.mjd, lhc, use_nearest=use_nearest)
+
+    def prepare_table_calibration(self, lhc=True, *, use_nearest=False):
+        pol = 'LHC' if lhc else 'RHC'
+        self.available_calibration.pop(pol, None)
+        setattr(self, f"calCoeff{pol}", None)
+        bbc = self.selection.bbcs[0 if lhc else 1]
+        table, coefficient = self.findCalCoefficients(lhc, use_nearest=use_nearest, bbc=bbc)
+        source = table.provenance(self.obs.mjd, lhc)
+        self.available_calibration[pol] = (coefficient, source)
+        setattr(self, f"calCoeff{pol}", coefficient)
+        if source.method == "ENDPOINT":
+            logger.warning("%s %s BBC %s uses factor %g from MJD %g for observation MJD %g",
+                           table.label, pol, bbc, coefficient, source.epochs[0], self.obs.mjd)
+        return table, source
+
+    def calibrate(self, lhc=True, coefficient=None):
+        pol = 'LHC' if lhc else 'RHC'
+        source = CalibrationProvenance("MANUAL")
+        if coefficient is None:
+            coefficient = self.calCoeffLHC if lhc else self.calCoeffRHC
+            available = self.available_calibration.get(pol)
+            if available is not None and available[0] == coefficient:
+                source = available[1]
+        self._validate_calibration_factor(coefficient)
+        if not self._final_unscaled.size or self._working_pol not in (None, pol):
+            raise ValueError(f"No editable {pol} spectrum is available for calibration.")
+        scaled = self._scaled_spectrum(self._final_unscaled, coefficient)
+        if (self.applied_coefficients[pol], self.applied_provenance[pol]) != (coefficient, source):
+            self._mark_revision()
+        self._working_pol = pol
+        self.applied_coefficients[pol] = float(coefficient)
+        self.applied_provenance[pol] = source
+        return scaled
+
+    @staticmethod
+    def _validate_calibration_factor(coefficient):
+        if coefficient is None or not np.isfinite(coefficient) or coefficient <= 0:
+            raise ValueError("Calibration coefficients must be finite and positive.")
+
+    @staticmethod
+    def _scaled_spectrum(spectrum, coefficient):
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled = spectrum * coefficient
+        if not np.isfinite(scaled).all():
+            raise ValueError("Calibration gives nonfinite spectrum values.")
+        return scaled
+
+    def uncalibrate(self, lhc=True):
+        pol = 'LHC' if lhc else 'RHC'
+        if self._working_pol == pol:
+            if self.applied_coefficients[pol] is not None:
+                self._mark_revision()
+            self.applied_coefficients[pol] = None
+            self.applied_provenance[pol] = None
         return self.finalFitRes
-    
-    def uncalibrate(self, lhc = True):
-        if lhc:
-            self.meanStack = self.meanStack / self.calCoeffLHC
-            self.finalFitRes = self.finalFitRes / self.calCoeffLHC
-        else:
-            self.meanStack = self.meanStack / self.calCoeffRHC
-            self.finalFitRes = self.finalFitRes / self.calCoeffRHC
-        return self.finalFitRes
-    
-    def __makeScansProceedTable(self):
-        returned_tab = []
-        for i in range(len(self.obs.mergedScans)):
-            returned_tab.append('NOT_PROCEEDED')
-        return returned_tab
+
+    def __makeScansProceedTable(self) -> list[str]:
+        return ["NOT_PROCEEDED"] * len(self.obs.mergedScans)
     
     def checkIfAllScansProceeded(self):
         if 'NOT_PROCEEDED' in self.scans_proceed:
@@ -527,123 +900,54 @@ class dataContainter:
             return True
     
     def setFitOrder(self, fitOrder):
+        if self.fitOrder != fitOrder:
+            self._mark_revision()
         self.fitOrder = fitOrder
-        print("-----> Fit order changed to", fitOrder)
-    
-    def saveReducedDataToFits(self):
-        # -- filename --
-        fname = self.obs.scans[0].sourcename + '_' + str(round(self.obs.mjd,3)).replace(".", "") + ".fits"
-        print(f"-----> Saving results to file {fname}...")
-        # -- data tables --
-        polLHC = np.array(self.finalLHC, dtype=np.float64)
-        polRHC = np.array(self.finalRHC, dtype=np.float64)
-        columnPol1 = fits.Column(name='Pol 1', format='E', array=polLHC[::-1])
-        columnPol2 = fits.Column(name='Pol 2', format='E', array=polRHC[::-1])
-        # -- headers --
-        primaryHeader = self.__constructPrimaryHeader()
-        dataHeader = fits.BinTableHDU.from_columns([columnPol1, columnPol2])
-        self.__addToSecondaryHeader(dataHeader.header)
-        # -- filesave --
-        hdul = fits.HDUList([primaryHeader, dataHeader])
-        hdul.writeto(fname, overwrite=True)
 
-    '''
-    Methods to help generate FITS file
-    '''
-    def __constructPrimaryHeader(self):
-        hdr = fits.Header()
-        hdr['ORIGIN']   = ('TCfA    '             , "Torun Centre for Astronomy" )                                                                 
-        hdr['SOFTWARE'] = ('MYLOVE  '             , "16k channel Autocorrelator Spectrometer")              
-        hdr['VERSION']  = ('1.0  '             , "Software release version.")                
-        hdr['AUTHOR']   = ('Michal Durjasz (TCfA)', "Software author.")                         
-        hdr['CONTACT']  = ('md@astro.umk.pl'    , "Contact to software author.")
-        primaryHDU = fits.PrimaryHDU(header=hdr)
-        return primaryHDU
+    def set_scan_fit_bounds(self, bounds):
+        if self.fitBoundsChannels != bounds:
+            self._mark_revision()
+        self.fitBoundsChannels = bounds
     
-    def __addToSecondaryHeader(self, hdr):
-        fscan = self.obs.scans[0]
-        hdr['AUTHOR'] = ('Michal Durjasz')
-        hdr['INSTRUME'] = ('MYLOVE')
-        hdr['TELESCOP'] = ('RT4     ')
-        hdr['ORIGIN'] = ('TRAO    ')
-        hdr['OBSERVER'] = ('Michal Durjasz')
-        hdr['OBJECT'] = (fscan.sourcename, 'Name of the observed object')
-        hdr['EQUINOX'] = (2000.0, 'Equinox of celestial coordinate system')
-        strRA, strDEC = self.__makeRAandDECstring(fscan)
-        hdr['SRC_RA'] = (strRA, 'RA of source')
-        hdr['SRC_DEC'] = (strDEC, 'DEC of source')
-        hdr['DATE-OBS'] = (fscan.isotime, 'Format: \'yyyy-mm-ddTHH:MM:SS[.sss]\'')
-        hdr['FREQ'] = (float(fscan.rest[0]) * 10**6, 'Frequency in HZ')
-        FCENTR, FBEGIN, FEND = self.__calculateFbeginAndRest(float(fscan.vlsr[0]), float(fscan.rest[0]) * 10**6, fscan.bw[0] / 2.0)
-        hdr['FRQ_BEG'] = (FBEGIN, 'Frequency at the beginning [MHz].')
-        hdr['FRQ_MID'] = (FCENTR, 'Frequency at the middle of the spectrum.')
-        hdr['FRQ_END'] = (FEND, 'Frequency at the end of the spectrum [MHz].')
-        if not self.isOnOff:
-            hdr['FRQ_RANG'] = (float(fscan.bw[0]/2.0), 'Bandwidth [MHz] ')
-        else:
-            hdr['FRQ_RANG'] = (float(fscan.bw[0]), 'Bandwidth [MHz] ')
-        hdr['VSYS'] = (float(fscan.vlsr[0]), 'System velocity in km/s.')
-        hdr['DOPP_VSU'] = (0.0, 'Suns velocity')
-        hdr['DOPP_VOB'] = (0.0, 'Observers velocity.')
-        hdr['DOPP_VTO'] = (0.0, 'Finall Doppler velocity for source')
-        hdr['RESTFRQ'] = float(fscan.rest[0]) * 10 ** 6
-        # --------------- UWAGI MOLEKUŁY ---------
-        if fscan.rest[0] < 6034.0:
-            hdr['MOLECULE'] = 'exOH 6031'
-        elif fscan.rest[0] > 6034.0 and fscan.rest[0] < 6100.0:
-            hdr['MOLECULE'] = 'exOH 6035'
-        elif fscan.rest[0] > 6100.0 and fscan.rest[0] < 7000.0:
-            hdr['MOLECULE'] = 'CH3OH 6668'
-        elif fscan.rest[0] > 7000.0 and fscan.rest[0] < 13000.0:
-            hdr['MOLECULE'] = 'CH3OH 12178'
-        else:
-            hdr['MOLECULE'] = 'H20 22235'   
-        # -------------------------------------------------
-        hdr['TIME'] = fscan.isotime,
-        hdr['AZ'] = round(fscan.AZ,4)
-        hdr['Z'] = round(90.0 - fscan.EL,4)
-        hdr['SCAN_TYP'] = 'FINAL   '
-        hdr['TSYS1'] = (float(fscan.tsys[self.bbcs_used[0]-1]) / 1000.0, 'Measured Tsys pol 1')
-        hdr['TSYS2'] = (float(fscan.tsys[self.bbcs_used[1]-1]) / 1000.0, 'Measured Tsys pol 2')
-    
-    def __calculateFbeginAndRest(self, Vlsr, restFreq, bw):
-        c = 299792.458
-        restFreq  /= 1e6
-        beta = Vlsr / c
-        gamma = 1.0 / np.sqrt(1.0-beta**2.0)
-        FCENTR = float(restFreq) * (gamma * (1.0-beta))
-        FBEGIN = float(FCENTR) - float(bw) / 2.0
-        FEND = float(FCENTR) + float(bw) / 2.0
-        return FCENTR, FBEGIN, FEND
+    def _result_calibration(self, pending=None):
+        coefficients = self.applied_coefficients.copy()
+        provenance = self.applied_provenance.copy()
+        for pol, (factor, source) in self.saved_calibration.items():
+            if pol != pending:
+                coefficients[pol], provenance[pol] = factor, source
+        return coefficients, provenance
 
-    def __makeRAandDECstring(self, fscan):
-        str_rah = self.append0(str(fscan.rah))
-        str_ram = self.append0(str(fscan.ram))
-        str_ras = self.append0(str(fscan.ras))
+    def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, *, pending="RHC", destination=None, overwrite=True,
+                     before_publish=None):
+        coefficients, provenance = self._result_calibration(pending)
+        return self._write_fits(lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance,
+                                destination=destination, overwrite=overwrite, before_publish=before_publish)
 
-        str_decd = self.append0(str(fscan.decd))
-        str_decm = self.append0(str(fscan.decm))
-        str_decs = self.append0(str(fscan.decs))
-        # '06h08m53s'
-        # '21d38m29s'
-        strRA = str_rah + 'h' + str_ram + 'm' + str_ras + 's'
-        strDEC = str_decd + 'd' + str_decm + 'm' + str_decs + 's'
-        return strRA, strDEC
-    
+    def _write_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance, *, destination, overwrite,
+                    before_publish=None):
+        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc, coefficients=coefficients)
+        matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
+        options = {} if destination is None and overwrite else dict(destination=destination, overwrite=overwrite)
+        if before_publish is not None:
+            options["before_publish"] = before_publish
+        return write_fits(
+            self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
+            self.freqTab, self.velTab, coefficients, matches, provenance, **options,
+        )
+
+    def saveReducedDataToFits(self, *, destination=None, overwrite=True, before_publish=None):
+        if self.revised_polarizations:
+            raise ValueError("Confirm and publish the revised polarizations before exporting.")
+        return self._export_fits(np.asarray(self.finalLHC), np.asarray(self.finalRHC), *self.bbcs_used,
+                                 pending=None, destination=destination, overwrite=overwrite,
+                                 before_publish=before_publish)
+
     def append0(self, napis):
-        if napis[0] != '-':
-            if len(napis) == 1:
-                napis = '0' + napis
-            return napis
-        else:
-            if len(napis) == 2:
-                napis = napis[0] + '0' + napis[1]
-            return napis
-    
-    def calculateSNR(self):
-        spectr = self.calculateSpectrumFromStack()
-        if len(spectr) == 1 and spectr[0] == -1:
+        return pad_coordinate(napis)
+
+    def calculateSNR(self, spectrum=None):
+        spectr = self.stack_mean() if spectrum is None else spectrum
+        if not spectr.size:
             return 0
         noise = self.alternateRMSCalc(spectr)
-        snr = spectr.max() / noise
-        return snr
+        return spectr.max() / noise if noise > 0 else np.nan

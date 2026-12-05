@@ -1,0 +1,89 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      UV_GIT_LFS: 'true'
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Git LFS
+        run: |
+          if ! git lfs version; then
+            sudo apt-get update
+            sudo apt-get install -y git-lfs
+            git lfs version
+          fi
+          git lfs install
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.7'
+          enable-cache: true
+      - run: uv python install "${{ matrix.python }}"
+      - run: uv lock --check
+      - run: uv sync --locked --python "${{ matrix.python }}"
+      - run: uv run --locked --no-sync --python "${{ matrix.python }}" pytest -q tests/unit
+      - run: uvx ruff@0.15.10 check src tests
+      - run: uv build --python "${{ matrix.python }}"
+      - name: Check installed wheel
+        shell: bash
+        run: |
+          smoke="$(mktemp -d)"
+          UV_PROJECT_ENVIRONMENT="$smoke/venv" uv sync --offline --locked --no-dev --no-install-project --python "${{ matrix.python }}"
+          uv pip install --offline --no-deps --python "$smoke/venv/bin/python" dist/*.whl
+          sdist=("$PWD"/dist/*.tar.gz)
+          cd "$smoke"
+          env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/ssddr --help
+          env -u DISPLAY -u WAYLAND_DISPLAY venv/bin/python -m simpleSingleDishDataReductor --help
+          QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$smoke/config" XDG_DATA_HOME="$smoke/data" \
+            XDG_CACHE_HOME="$smoke/cache" venv/bin/python - "${sdist[0]}" <<'PY'
+          from importlib.metadata import distribution
+          from importlib.resources import files
+          from importlib.util import find_spec
+          import sys
+          from tarfile import open as open_tar
+
+          import numpy as np
+          from PyQt6.QtCore import QSize
+          from PyQt6.QtWidgets import QApplication
+
+          from simpleSingleDishDataReductor.application import application_release, repository_url
+          from simpleSingleDishDataReductor.UI.icons import application_icon
+          from simpleSingleDishDataReductor.ml.bundles import BundleManager
+
+          app = QApplication([])
+          assert not application_icon().pixmap(QSize(32, 32)).isNull()
+          assert application_release() == distribution("simpleSingleDishDataReductor").version
+          assert repository_url() == "https://github.com/dachshund-ncu/simpleSingleDishDataReductor"
+          package = files("simpleSingleDishDataReductor")
+          assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
+          ui = package.joinpath("UI")
+          for theme in ("light", "dark"):
+              assert "QPushButton" in ui.joinpath("styles", f"{theme}.qss").read_text(encoding="utf-8")
+          assert ui.joinpath("branding", "logo-umk-en.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+          assert ui.joinpath("branding", "RT4SVPP-LICENSE.md").is_file()
+          for icon in ("deathstardeleter", "satellite-dish-solid", "check-solid", "xmark-solid", "rotate-left-solid",
+                       "weight-scale-solid-white", "weight-scale-solid-red"):
+              assert "<svg" in ui.joinpath("icons", f"{icon}.svg").read_text(encoding="utf-8")
+          assert any(
+              entry.name == "ssddr" and entry.group == "gui_scripts"
+              for entry in distribution("simpleSingleDishDataReductor").entry_points
+          )
+          factory = package.joinpath("ml", "factory")
+          with open_tar(sys.argv[1]) as archive:
+              for name in ("manifest.json", "scan_annotator.onnx", "final_scan_annotator.onnx",
+                           "LICENSE.txt", "ATTRIBUTION.md"):
+                  [member] = [item for item in archive.getmembers() if item.name.endswith("/ml/factory/" + name)]
+                  assert archive.extractfile(member).read() == factory.joinpath(name).read_bytes()
+          assert all(find_spec(name) is None for name in ("torch", "tensorflow", "nvidia"))
+          bundle = BundleManager().load()
+          for model, channels, classes in ((bundle.scan, 4096, 4), (bundle.final, 2048, 3)):
+              assert model.predict(np.zeros((2, channels))).shape == (2, channels, classes)
+          PY

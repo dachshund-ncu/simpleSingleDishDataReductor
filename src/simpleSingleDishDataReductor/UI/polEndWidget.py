@@ -3,17 +3,17 @@ This class holds widget for polarization reduction end
 '''
 
 
+from math import isfinite
+
 from PyQt6 import QtCore, QtWidgets, QtGui
 from .ui_elements.customButton import custom_button
-from .ui_elements.custom_widget import custom_widget
 from .moreEfficentFigureTemplate import templateFigurePG
-import pyqtgraph as pg
-from .ui_elements.customLeftBarWidget import cWidget
+from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
-from .ui_elements.custom_widget import CustomWidgetSemiTransparent
-from .icons import *
+from .ui_elements.custom_widget import Panel
+from .icons import bind_icon
 
-class polEndWidget(custom_widget):
+class polEndWidget(QtWidgets.QWidget):
     def __init__(self):
         '''
         Initializing the widget
@@ -22,11 +22,10 @@ class polEndWidget(custom_widget):
         super().__init__()
         self.setVisible(False)
         self.layout = QtWidgets.QGridLayout(self)
-        self.layout.setSpacing(5)
-        self.layout.setContentsMargins(0,0,0,0)
+        self.layout.setSpacing(8)
+        self.layout.setContentsMargins(8, 8, 8, 8)
         self.newPolEndFig = polEndFigurePG(self)
         self.calCoeffFig = calTabFigure(self)
-        self.__wrapFiguresInWidgets()
         self.__declareNecessaryButtons()
         self.__addIconsToButtons()
         self.__placeNecessaryButtons()
@@ -63,84 +62,69 @@ class polEndWidget(custom_widget):
         self.calCoeffFig.plotUsedCalCoeff(x,y)
 
     def __declareNecessaryButtons(self):
-        self.leftWidget = cWidget()#QtWidgets.QWidget()
+        self.leftWidget = QtWidgets.QWidget()#QtWidgets.QWidget()
+        self.leftWidget.setProperty("reductionSidebar", True)
         self.vboxLeftWidget = QtWidgets.QVBoxLayout(self.leftWidget)
         self.vboxLeftWidget.setContentsMargins(0,0,0,0)
         # buttons
-        self.goToNextPol = custom_button("  Finish polarization")
+        self.goToNextPol = custom_button("  Finish polarization", role="primary")
         self.backToPol = custom_button("  Return to scan edit")
-        self.cancelCalibrations = custom_button("  Cancel calibrations")
+        self.backToLhc = custom_button("Return to LHC")
+        self.backToLhc.hide()
+        self.cancelCalibrations = custom_button("  Cancel calibrations", role="danger")
         self.useCalibrations = custom_button("  Use calibrations")
         self.setManualCal =  custom_button("  Set cal coeff manually")
         self.removeChannels = custom_button("  Remove channels")
         self.fitPolynomial = custom_button("  Fit Polynomial")
         self.performFit = custom_button("  Perform Fit")
         self.performRemoval = custom_button("  Perform removal")
-        self.reverseChanges = custom_button("  Abandon changes")
+        self.reverseChanges = custom_button("  Abandon changes", role="danger")
         self.zoomButton = custom_button("  Zoom")
         self.setDefaultRangeButton = custom_button("  Set default range")
         self.save_to_json_btn = custom_button("Save to JSON")
+        self.context_label = QtWidgets.QLabel()
+        self.context_label.setObjectName("reductionContext")
+        self.vboxLeftWidget.addWidget(self.context_label)
         # buttons placing
         self.vboxLeftWidget.addWidget(self.goToNextPol)
-        self.vboxLeftWidget.addWidget(self.backToPol)
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.fitPolynomial)
         self.vboxLeftWidget.addWidget(self.removeChannels)
         self.vboxLeftWidget.addWidget(self.zoomButton)
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.useCalibrations)
         self.vboxLeftWidget.addWidget(self.cancelCalibrations)
         self.vboxLeftWidget.addWidget(self.setManualCal)
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.setDefaultRangeButton)
         self.vboxLeftWidget.addWidget(self.reverseChanges)
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addSpacing(8)
         self.vboxLeftWidget.addWidget(self.performFit)
         self.vboxLeftWidget.addWidget(self.performRemoval)
         self.vboxLeftWidget.addStretch()
         # self.vboxLeftWidget.addWidget(self.save_to_json_btn)
 
     def __addIconsToButtons(self):
-        self.backToPol.setIcon(rotate_icon)
-        self.goToNextPol.setIcon(paper_plane)
-        self.useCalibrations.setIcon(weight_white)
-        self.cancelCalibrations.setIcon(weight_red)
-        self.performRemoval.setIcon(minus_solid_icon)
-        self.reverseChanges.setIcon(ban_icon)
-        self.performFit.setIcon(confirmation_icon)
-        self.setManualCal.setIcon(gears_icon)
-        self.fitPolynomial.setIcon(chart_line_icon)
-        self.removeChannels.setIcon(eraser_icon)
-        self.zoomButton.setIcon(magn_glass_icon)
-        self.setDefaultRangeButton.setIcon(house_icon)
-
-    def __wrapFiguresInWidgets(self):
-        self.newPolEndFigWidget = CustomWidgetSemiTransparent()
-        layoutTMP = QtWidgets.QVBoxLayout(self.newPolEndFigWidget)
-        layoutTMP.setContentsMargins(0,0,0,0)
-        layoutTMP.addWidget(self.newPolEndFig)
-        # --
-        self.calCoeffFigWidget = CustomWidgetSemiTransparent()
-        layoutTMP = QtWidgets.QVBoxLayout(self.calCoeffFigWidget)
-        layoutTMP.setContentsMargins(0, 0, 0, 0)
-        layoutTMP.addWidget(self.calCoeffFig)
-
+        bind_icon(self.backToPol, "rotate-left-solid")
+        bind_icon(self.goToNextPol, "paper-plane-regular")
+        bind_icon(self.useCalibrations, "weight-scale-solid-white")
+        bind_icon(self.cancelCalibrations, "weight-scale-solid-red")
+        bind_icon(self.performRemoval, "minus-solid")
+        bind_icon(self.reverseChanges, "ban-solid")
+        bind_icon(self.performFit, "check-solid")
+        bind_icon(self.setManualCal, "gears-solid")
+        bind_icon(self.fitPolynomial, "chart-line-solid")
+        bind_icon(self.removeChannels, "eraser-solid")
+        bind_icon(self.zoomButton, "magnifying-glass-plus-solid")
+        bind_icon(self.setDefaultRangeButton, "house-solid")
 
     def __placeNecessaryButtons(self):
         self.layout.addWidget(self.leftWidget, 0,0, 4, 1)
-        self.layout.addWidget(self.newPolEndFigWidget, 0,1,3,4)
-        self.layout.addWidget(self.calCoeffFigWidget, 3,1,1,4)
+        self.layout.addWidget(Panel(content=self.newPolEndFig), 0, 1, 3, 1)
+        self.layout.addWidget(Panel(content=self.calCoeffFig), 3, 1)
 
         [self.layout.setRowStretch(i, 1) for i in range(self.layout.rowCount())]
-        [self.layout.setColumnStretch(i, 1) for i in range(self.layout.columnCount())]
+        self.layout.setColumnStretch(1, 1)
 
     def __setOtherBeginnerSettings(self):
         self.fitPolynomial.setCheckable(True)
@@ -167,8 +151,7 @@ class polEndWidget(custom_widget):
         self.setFitDone()
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(True)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
-        print("-----> Polynomial fit mode is ACTIVE!")
+        self.newPolEndFig.set_zoom_enabled(False)
     @QtCore.pyqtSlot()
     def setRemoveChansMode(self):
         self.polyFitMode = False
@@ -180,8 +163,7 @@ class polEndWidget(custom_widget):
         self.setRemoveDone()
         self.performRemoval.setVisible(True)
         self.performFit.setVisible(False)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=False, y=False)
-        print("-----> Channel removal mode is ACTIVE!")
+        self.newPolEndFig.set_zoom_enabled(False)
     @QtCore.pyqtSlot()
     def setZoomMode(self):
         self.polyFitMode = False
@@ -193,8 +175,7 @@ class polEndWidget(custom_widget):
         self.setZoomDone()
         self.performRemoval.setVisible(False)
         self.performFit.setVisible(False)
-        self.newPolEndFig.pSpec.setMouseEnabled(x=True, y=True)
-        print("-----> Zoom mode is ACTIVE!")
+        self.newPolEndFig.set_zoom_enabled(True)
     @QtCore.pyqtSlot()
     def setDefaultRange(self):
         """
@@ -204,15 +185,18 @@ class polEndWidget(custom_widget):
         self.newPolEndFig.autoRangeSpectrumPlot()
 
     def __onClick(self, event):
-        green = (0,150,0)
-        red = (255, 127, 80)
-        try:
-            mp = self.newPolEndFig.pSpec.vb.mapSceneToView(event.scenePos())
-            x = mp.x()
-        except:
+        if event.isAccepted():
             return
-        if x is None:
+        plot = self.newPolEndFig.pSpec
+        position = event.scenePos()
+        legend = plot.legend
+        if legend.isVisible() and legend.sceneBoundingRect().contains(position):
+            for sample, label in legend.items:
+                if label.sceneBoundingRect().contains(position):
+                    sample.mouseClickEvent(event)
+                    break
             return
+        x = plot.vb.mapSceneToView(position).x()
         if self.polyFitMode:
             if self.fitDone:
                 self.fitBoundChannels = []
@@ -226,7 +210,7 @@ class polEndWidget(custom_widget):
                 self.fitBoundChannels.append(self.tmpChans)
                 self.tmpChans = []
                 self.clickedOnce = False
-            self.newPolEndFig.drawVline(x, green)
+            self.newPolEndFig.drawVline(x, "accepted")
 
         elif self.removeChannelsMode:
             if self.removeDone:
@@ -240,7 +224,7 @@ class polEndWidget(custom_widget):
                 self.removeChannelsTab.append(self.tmpChans)
                 self.tmpChans = []
                 self.clickedOnce = False
-            self.newPolEndFig.drawVline(x, red)
+            self.newPolEndFig.drawVline(x, "removal")
 
     def __resetClickable(self):
         self.removeLines()
@@ -261,49 +245,104 @@ class polEndWidget(custom_widget):
         self.newPolEndFig.clearVlines()
 
     def setFluxLabel(self, calCoeff):
-        if calCoeff == 1:
+        if calCoeff is None:
             self.newPolEndFig.setLabelY("Antenna Temperature (K)")
         else:
-            self.newPolEndFig.setLabelY("F = " + str(round(calCoeff,2)) + ' * Ta')
+            self.newPolEndFig.setLabelY(f"Flux density (Jy), F = {calCoeff:g} × Ta")
 
 class polEndFigurePG(templateFigurePG):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.__setUpNewFigure()
         self.__makeCrossHair()
+        self.reset_curve_visibility()
         
         # -- private
         self.__vlineTab = []
 
     def __setUpNewFigure(self):
-        self.pSpec = self.addPlot()
-        self.pSpec.showGrid(x=True, y=True, alpha=0.2)
-        cyan = (255,255,255)
-        self.spectrumPlot = self.pSpec.plot([0,1], pen=cyan, name="specPlot")
-        self.pSpec.setMouseEnabled(x=False, y=False)
+        self.pSpec = self.add_themed_plot()
+        self.original_plot = self.curve(self.pSpec, [], "muted", ignore_bounds=True)
+        self.spectrumPlot = self.curve(self.pSpec, [0, 1], "spectrum")
+        self.polynomial_plot = self.curve(self.pSpec, [], "fit", width=2, ignore_bounds=True)
+        self.segmentation_points = [
+            self.point_curve(self.pSpec, [], role, size=4, ignore_bounds=True) for _, role in SEGMENTATION_STYLES
+        ]
+        self.fit_samples_plot = self.point_curve(self.pSpec, [], "fit", symbol="x", size=8, ignore_bounds=True)
+        self.rfi_samples_plot = self.point_curve(self.pSpec, [], "removal", symbol="d", size=8, ignore_bounds=True)
+        self._review_overlays = (
+            self.original_plot, self.polynomial_plot, self.fit_samples_plot, self.rfi_samples_plot,
+            *self.segmentation_points,
+        )
+        self.add_legend(self.pSpec, offset=(-12, 12))
+        self.set_zoom_enabled(False)
         self.pSpec.setLabel(axis='bottom', text="Velocity (km/s)")
         # -
         self.pSpec.scene().setMoveDistance(100)
         # -
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.pSpec.setCursor(cursor)
-        # -
-        #self.pSpec.vb.autoRange(padding = 0.1, items=[self.spectrumPlot])
+
+    def reset_curve_visibility(self):
+        self.spectrumPlot.show()
+        self.xCross.hide()
+        for item in self._review_overlays:
+            item.hide()
 
     def plotSpectrum(self, x, y):
         self.spectrumPlot.setData(x,y)
-        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot])
+        self.autoRangeSpectrumPlot()
     
+    def set_zoom_enabled(self, enabled):
+        # Mouse zoom is independent of continuous auto-ranging.
+        if not enabled:
+            self.pSpec.disableAutoRange()
+        self.pSpec.setMouseEnabled(x=enabled, y=enabled)
+        self.pSpec.setMenuEnabled(enabled)
+
     def autoRangeSpectrumPlot(self):
-        self.pSpec.vb.autoRange(padding=0.05, items=[self.spectrumPlot])
+        self.pSpec.vb.autoRange(padding=0.05, items=(self.spectrumPlot, *self._review_overlays))
+
+    def set_final_review(self, axis, original, labels, trace, scale, result, rfi_mask):
+        if original is None:
+            self.original_plot.setData([], [])
+        else:
+            original = original * scale
+            self.original_plot.setData(axis, original)
+        set_segmentation_points(self.segmentation_points, axis, original, labels)
+        self.rfi_samples_plot.setData(axis[rfi_mask], result[rfi_mask])
+        if trace is None:
+            self.polynomial_plot.setData([], [])
+            self.fit_samples_plot.setData([], [])
+        else:
+            self.polynomial_plot.setData(axis, trace.polynomial * scale)
+            self.fit_samples_plot.setData(axis[trace.mask], trace.spectrum[trace.mask] * scale)
+
+        legend = self.pSpec.legend
+        entries = [(self.spectrumPlot, "Current spectrum")]
+        if original is not None:
+            entries.append((self.original_plot, "Original stack"))
+        if labels is not None:
+            entries.extend((item, f"Predicted {name.lower()}")
+                           for item, (name, _) in zip(self.segmentation_points, SEGMENTATION_STYLES, strict=True))
+        if trace is not None:
+            entries.extend(((self.fit_samples_plot, "Samples used in last fit"),
+                            (self.polynomial_plot, "Last fitted polynomial")))
+        if rfi_mask.any():
+            entries.append((self.rfi_samples_plot, "Applied RFI channels"))
+        if entries != [(sample.item, label.text) for sample, label in legend.items]:
+            legend.clear()
+            for item, name in entries:
+                legend.addItem(item, name)
 
     def plotSpecWOAutoRange(self, x,y):
         self.spectrumPlot.setData(x,y)
     
-    def drawVline(self, pos, wcolor):
-        penw = pg.mkPen(color=wcolor, width=3, style=QtCore.Qt.PenStyle.DashLine)
-        self.__vlineTab.append(pg.InfiniteLine(pos=pos, angle=90.0, pen=penw))
-        self.pSpec.addItem(self.__vlineTab[len(self.__vlineTab)-1] )
+    def drawVline(self, pos, role):
+        self.__vlineTab.append(self.marker(self.pSpec, pos, role, dashed=True))
+
+    def selection_lines(self):
+        return tuple((line.value(), self._colored_items[line][0]) for line in self.__vlineTab)
 
     def clearVlines(self):
         [self.pSpec.removeItem(i) for i in self.__vlineTab]
@@ -313,15 +352,14 @@ class polEndFigurePG(templateFigurePG):
         self.pSpec.setLabel(axis='left', text=label)
     
     def __makeCrossHair(self):
-        penw = pg.mkPen(color=(128, 128, 128), width=2)
-        self.xCross = pg.InfiniteLine(pos=0.0, angle=90.0, pen=penw)
-        self.pSpec.addItem(self.xCross)
+        self.xCross = self.marker(self.pSpec, 0.0, "cursor")
         self.pSpec.scene().sigMouseMoved.connect(self.__mouseMovedEvent)
 
     def __mouseMovedEvent(self, event):
         mp = self.pSpec.vb.mapSceneToView(event)
         x = mp.x()
         self.xCross.setValue(x)
+        self.xCross.show()
 
 class calTabFigure(templateFigurePG):
     def __init__(self, parent=None):
@@ -329,18 +367,16 @@ class calTabFigure(templateFigurePG):
         self.__setUpNewFigure()
         #self.setVisible(True)
     def __setUpNewFigure(self):
-        self.pCalCoeffs = self.addPlot()
-        self.pCalCoeffs.showGrid(x=True, y=True, alpha=0.2)
-        # --
-        cyan = (255,255,255)
-        limePen = (255,0,0)
-        # --
-        self.caltabPlot = self.pCalCoeffs.plot([0], symbol='+', symbolSize=6, symbolBrush=cyan, pen=None)
-        self.usedCalCoeffPlot = self.pCalCoeffs.plot([0], symbol='o', symbolSize=12, symbolBrush=limePen, pen=None)
-        # --
-        self.pCalCoeffs.setLabel(axis='bottom', text="MJD")
+        self.pCalCoeffs = self.add_themed_plot()
+        self.caltabPlot = self.point_curve(self.pCalCoeffs, [0], "spectrum", symbol="+")
+        self.usedCalCoeffPlot = self.point_curve(self.pCalCoeffs, [], "fit", size=10)
+        self.pCalCoeffs.setLabel(axis='bottom', text="MJD · highlighted point at observation epoch")
+        self.pCalCoeffs.setLabel(axis='left', text="Jy/K")
     def plotCaltab(self, x,y):
         self.caltabPlot.setData(x,y)
     
     def plotUsedCalCoeff(self, x,y):
-        self.usedCalCoeffPlot.setData([x], [y])
+        if y is None or not isfinite(x):
+            self.usedCalCoeffPlot.setData([], [])
+        else:
+            self.usedCalCoeffPlot.setData([x], [y])

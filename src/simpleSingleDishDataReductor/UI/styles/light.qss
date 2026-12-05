@@ -1,0 +1,122 @@
+QMenuBar::item, QHeaderView::section, QTabBar::tab {
+    color: @secondary_text@;
+}
+
+QMenu::item:selected:enabled:!checked {
+    background-color: #e7d9df;
+}
+
+QMenu::item:checked:selected, QToolButton:checked:hover:enabled,
+QPushButton:checked:hover:enabled {
+    background-color: @selection_hover@;
+}
+
+QPushButton {
+    background-color: transparent;
+    border-width: 1px;
+    border-color: @outline@;
+    border-radius: 16px;
+    color: @accent@;
+}
+
+QPushButton:hover:enabled {
+    background-color: #f5e5ed;
+}
+
+QPushButton:pressed:enabled {
+    background-color: #edd9e4;
+}
+
+QToolButton:checked:enabled, QPushButton:checked:enabled {
+    background-color: @selection@;
+    color: @selected_text@;
+}
+
+QPushButton:disabled {
+    border-color: @divider@;
+    color: @disabled@;
+}
+
+QPushButton[role="primary"]:disabled {
+    background-color: #e8dae0;
+    border-color: transparent;
+}
+
+QWidget[reductionSidebar="true"] QPushButton[role="primary"]:enabled {
+    color: @accent@;
+}
+
+QWidget[reductionSidebar="true"] QPushButton:hover:enabled {
+    background-color: #f5e5ed;
+}
+
+QWidget[reductionSidebar="true"] QPushButton:pressed:enabled {
+    background-color: #edd9e4;
+}
+
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    border-width: 1px;
+    border-radius: 4px;
+}
+
+QLineEdit:hover:enabled:!focus, QPlainTextEdit:hover:enabled:!focus, QTextEdit:hover:enabled:!focus,
+QSpinBox:hover:enabled:!focus, QDoubleSpinBox:hover:enabled:!focus, QComboBox:hover:enabled:!focus {
+    border-color: @text@;
+}
+
+QCheckBox::indicator, QAbstractItemView::indicator {
+    border-radius: 2px;
+}
+
+QCheckBox::indicator:unchecked:enabled, QAbstractItemView::indicator:unchecked:enabled {
+    background-color: transparent;
+    border-color: @secondary_text@;
+}
+
+QCheckBox::indicator:unchecked:hover:enabled, QAbstractItemView::indicator:unchecked:hover:enabled {
+    background-color: #f5e5ed;
+}
+
+QTabBar::tab:selected:enabled {
+    color: @accent@;
+}
+
+QTabBar::tab:disabled {
+    color: @disabled@;
+}
+
+QTabBar::tab:focus:enabled {
+    background-color: #eadce3;
+}
+
+QProgressBar {
+    background-color: @menu@;
+}
+
+QProgressBar::chunk {
+    background-color: #c786a1;
+}
+
+QToolTip {
+    background-color: #372e33;
+    color: #fceef4;
+    border: 1px solid #372e33;
+    border-radius: 4px;
+}
+
+QPushButton[role="danger"]:enabled {
+    color: #8c2033;
+}
+
+QLabel[hotBbc="true"], QLabel#gridWarning {
+    color: #8c2033;
+}
+
+QWidget#bbcRow[hotBbc="true"][activeBbc="false"], QLabel#gridWarning {
+    background-color: #f8dce2;
+}
+
+QPushButton#workspaceStatus[lifecycle="NOT_STARTED"] { color: #854000; }
+QPushButton#workspaceStatus[lifecycle="IN_PROGRESS"] { color: #164b98; }
+QPushButton#workspaceStatus[lifecycle="COMPLETED"] { color: #17613c; }
+QPushButton#workspaceStatus[lifecycle="COMPLETED_WARNING"] { color: #9d2148; }

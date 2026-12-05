@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case ${1:-} in
+    install|update|uninstall)
+        if [[ $# != 1 ]]; then
+            printf 'Usage: %s {install|update|uninstall}\n' "$0" >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf 'Usage: %s {install|update|uninstall}\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+app_id=pl.umk.astro.ssddr
+package=simplesingledishdatareductor
+data_home=${XDG_DATA_HOME:-}
+if [[ $data_home != /* ]]; then
+    data_home=${HOME:?}/.local/share
+fi
+applications=$data_home/applications
+theme=$data_home/icons/hicolor
+icons=$theme/scalable/apps
+desktop_file=$applications/$app_id.desktop
+icon_file=$icons/$app_id.svg
+
+if [[ $1 == uninstall ]]; then
+    installed_tools=$(uv tool list)
+    if [[ $installed_tools =~ (^|$'\n')$package[[:blank:]] ]]; then
+        uv tool uninstall "$package"
+    fi
+    rm -f -- "$desktop_file" "$icon_file"
+    if [[ -d $theme ]]; then
+        touch -- "$theme"
+    fi
+    exit 0
+fi
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source_dir=$(dirname -- "$script_dir")
+executable=$(uv tool dir --bin)/ssddr
+case $executable in
+    /*) ;;
+    *) printf 'uv must report an absolute tool executable directory.\n' >&2; exit 1 ;;
+esac
+case $executable in
+    *[=$'\n\r']*)
+        printf 'The uv tool executable path contains a character unsupported in desktop Exec paths.\n' >&2
+        exit 1
+        ;;
+esac
+
+# Escape the quoted Exec argument, then escape it again for the desktop string.
+exec_arg=${executable//\\/\\\\}
+exec_arg=${exec_arg//\"/\\\"}
+exec_arg=${exec_arg//\$/\\\$}
+exec_arg=${exec_arg//\`/\\\`}
+exec_arg=${exec_arg//\\/\\\\}
+exec_arg=${exec_arg//%/%%}
+exec_arg=${exec_arg//$'\t'/\\t}
+exec_line="\"$exec_arg\""
+if [[ $executable == *%* ]]; then
+    # GLib checks the command's existence before expanding percent escapes.
+    exec_line="/usr/bin/env -- $exec_line"
+fi
+
+# Rebuild from this checkout even if the package version has not changed.
+UV_GIT_LFS=true uv tool install --reinstall "$source_dir"
+if [[ ! -x $executable ]]; then
+    printf 'Installed executable not found: %s\n' "$executable" >&2
+    exit 1
+fi
+
+mkdir -p -- "$applications" "$icons"
+desktop_tmp=$(mktemp -- "$applications/.$app_id.XXXXXX")
+trap 'rm -f -- "$desktop_tmp"' EXIT
+while IFS= read -r line; do
+    if [[ $line == 'Exec=@SSDDR_EXEC@' ]]; then
+        printf 'Exec=%s\n' "$exec_line"
+    else
+        printf '%s\n' "$line"
+    fi
+done < "$script_dir/$app_id.desktop.in" > "$desktop_tmp"
+chmod 644 -- "$desktop_tmp"
+install -m 644 -- "$source_dir/src/simpleSingleDishDataReductor/UI/icons/deathstardeleter.svg" "$icon_file"
+touch -- "$theme"
+mv -fT -- "$desktop_tmp" "$desktop_file"
+printf 'Installed application menu entry: %s\n' "$desktop_file"

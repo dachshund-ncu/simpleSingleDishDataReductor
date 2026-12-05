@@ -1,0 +1,41 @@
+QMenu::item:checked:selected {
+    background-color: @primary_hover@;
+}
+
+QPushButton {
+    background-color: @panel@;
+    border-color: @outline@;
+}
+
+QPushButton:disabled {
+    background-color: @disabled_surface@;
+    border-color: @divider@;
+}
+
+QLineEdit:hover:enabled, QPlainTextEdit:hover:enabled, QTextEdit:hover:enabled,
+QSpinBox:hover:enabled, QDoubleSpinBox:hover:enabled, QComboBox:hover:enabled {
+    background-color: @hover@;
+}
+
+QProgressBar {
+    background-color: @hover@;
+}
+
+QToolTip {
+    background-color: #141414;
+    color: white;
+    border: 1px solid #555555;
+}
+
+QPushButton[role="danger"]:enabled, QLabel[hotBbc="true"], QLabel#gridWarning {
+    color: #ffb5bd;
+}
+
+QWidget#bbcRow[hotBbc="true"][activeBbc="false"], QLabel#gridWarning {
+    background-color: #4b262e;
+}
+
+QPushButton#workspaceStatus[lifecycle="NOT_STARTED"] { color: #ffc184; }
+QPushButton#workspaceStatus[lifecycle="IN_PROGRESS"] { color: #9dcaff; }
+QPushButton#workspaceStatus[lifecycle="COMPLETED"] { color: #95dfae; }
+QPushButton#workspaceStatus[lifecycle="COMPLETED_WARNING"] { color: #ff9aab; }

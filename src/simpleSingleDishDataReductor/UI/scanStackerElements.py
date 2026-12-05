@@ -1,12 +1,9 @@
 from .moreEfficentFigureTemplate import templateFigurePG
+from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 import pyqtgraph as pg
 from PyQt6 import QtGui
 from PyQt6 import QtCore
 import numpy as np
-import warnings
-warnings.filterwarnings("ignore", category=RuntimeWarning, message="All-NaN slice encountered")
-
-pg.setConfigOptions(antialias=True)
 
 class newScanStackingFigure(templateFigurePG):
     def __init__(self, parent=None):
@@ -17,47 +14,26 @@ class newScanStackingFigure(templateFigurePG):
         self.vlineTabZoom = []
         self.pTop.setMouseEnabled(x=False, y=False)
         self.pZoom.setMouseEnabled(x=False, y=False)
-        self.setBackground(None)
 
     def mouseClicked(self, event):
         mp = self.pTop.vb.mapSceneToView(event.scenePos())
-        print(f"Clicked: {mp.x()}")
 
     def __setUpNewFigure(self):
         # self.newScanFigure()
-        self.pTop = self.addPlot(name='TopPlot')
+        self.pTop = self.add_themed_plot(name='TopPlot')
         self.nextRow()
-        self.pZoom = self.addPlot(name='ZoomPlot')
+        self.pZoom = self.add_themed_plot(name='ZoomPlot')
         self.pTop.setXLink(self.pZoom)
-        # -
-        self.pTop.showGrid(x=True, y=True, alpha=0.2)
-        self.pZoom.showGrid(x=True, y=True, alpha=0.2)
-        # PENS
-        cyan = (0, 180, 180)
-        red2 = (255, 127, 80)
-        grey = (137, 137, 137)
-        green = (191, 255, 0)
-        red = (255, 0, 0)
-        blue = (0, 0, 255)
-        black = (0, 0, 0)
-        # --
-
-        self.fullYScanPlots = {
-            "continuum": self.pTop.plot([], pen=cyan),
-            "emission": self.pTop.plot([], pen=green),
-            "rfi": self.pTop.plot([], pen=grey),
-            "edge": self.pTop.plot([], pen=blue)
-        }
-
-        self.zoomedYScanPlots = {
-            "continuum": self.pZoom.plot([], pen=cyan),
-            "emission": self.pZoom.plot([], pen=green),
-            "rfi": self.pZoom.plot([], pen=grey),
-            "edge": self.pZoom.plot([], pen=blue)
-        }
-
-        self.fitChebyPlotShadow = self.pZoom.plot([], pen=pg.mkPen(black, width=4))
-        self.fitChebyPlot = self.pZoom.plot([], pen=pg.mkPen(red, width=3))
+        self.pZoom.setLabel("bottom", "Channel (one-based)")
+        roles = {"continuum": "continuum", "emission": "emission", "rfi": "muted", "edge": "blue"}
+        self.fullYScanPlots = {key: self.curve(self.pTop, [], role) for key, role in roles.items()}
+        self.zoomedYScanPlots = {key: self.curve(self.pZoom, [], role) for key, role in roles.items()}
+        self.segmentation_points = [
+            self.point_curve(self.pZoom, [], role, size=4)
+            for _, role in SEGMENTATION_STYLES
+        ]
+        self.fitChebyPlotShadow = self.curve(self.pZoom, [], "view", width=4)
+        self.fitChebyPlot = self.curve(self.pZoom, [], "fit", width=2)
         # --
         self.pTop.disableAutoRange()
         self.pZoom.disableAutoRange()
@@ -71,12 +47,13 @@ class newScanStackingFigure(templateFigurePG):
         self.pTop.setCursor(cursor)
         self.pZoom.setCursor(cursor)
 
+    def set_segmentation(self, channels, spectrum, labels):
+        """Overlay proposed classifications while keeping fit-mask colors visible."""
+        set_segmentation_points(self.segmentation_points, channels, spectrum, labels)
+
     def __makeCrossHair(self):
-        penw = pg.mkPen(color=(128, 128, 128), width=2)
-        self.xTopCross = pg.InfiniteLine(pos=0.0, angle=90.0, pen=penw)
-        self.xZoomCross = pg.InfiniteLine(pos=0.0, angle=90.0, pen=penw)
-        self.pTop.addItem(self.xTopCross)
-        self.pZoom.addItem(self.xZoomCross)
+        self.xTopCross = self.marker(self.pTop, 0.0, "cursor")
+        self.xZoomCross = self.marker(self.pZoom, 0.0, "cursor")
         self.pTop.scene().sigMouseMoved.connect(self.__mouseMovedEvent)
 
     def __mouseMovedEvent(self, event):
@@ -85,18 +62,18 @@ class newScanStackingFigure(templateFigurePG):
         self.xTopCross.setValue(x)
         self.xZoomCross.setValue(x)
 
-    def drawVline(self, pos, wcolor):
-        penw = pg.mkPen(color=wcolor, width=3, style=QtCore.Qt.PenStyle.DashLine)
-        self.vlineTabTop.append(pg.InfiniteLine(pos=pos, angle=90.0, pen=penw))
-        self.vlineTabZoom.append(pg.InfiniteLine(pos=pos, angle=90.0, pen=penw))
-        self.pTop.addItem(self.vlineTabTop[len(self.vlineTabTop) - 1])
-        self.pZoom.addItem(self.vlineTabZoom[len(self.vlineTabZoom) - 1])
+    def drawVline(self, pos, role):
+        self.vlineTabTop.append(self.marker(self.pTop, pos, role, dashed=True))
+        self.vlineTabZoom.append(self.marker(self.pZoom, pos, role, dashed=True))
+
+    def selection_lines(self):
+        return tuple((line.value(), self._colored_items[line][0]) for line in self.vlineTabTop)
 
     def clearVlines(self):
         [self.pTop.removeItem(i) for i in self.vlineTabTop]
         [self.pZoom.removeItem(i) for i in self.vlineTabZoom]
-        vlineTabTop = []
-        vlineTabZoom = []
+        self.vlineTabTop.clear()
+        self.vlineTabZoom.clear()
 
     def __autoscaleZoomedPlotY(self):
         '''
@@ -104,6 +81,8 @@ class newScanStackingFigure(templateFigurePG):
         the zoomedYScanPlot, because we want it zoomed ;)
         '''
         x, y = self.fitChebyPlot.getData()
+        if y is None or not y.size:
+            return
         max = y.max()
         min = y.min()
         diff = max - min
@@ -122,17 +101,20 @@ class newScanStackingFigure(templateFigurePG):
         y = []
         for key in self.fullYScanPlots.keys():
             tmp_x, tmp_y = self.fullYScanPlots[key].getData()
-            x.extend(tmp_x)
-            y.extend(tmp_y)
+            if tmp_x is not None and tmp_y is not None:
+                x.extend(tmp_x)
+                y.extend(tmp_y)
         x = np.asarray(x)
         y = np.asarray(y)
-        # replace nans with 9
+        # Use zero for gaps when estimating the legacy plot range.
         x[np.isnan(x)] = 0.0
         y[np.isnan(y)] = 0.0
         return x, y
 
     def autoscale(self):
-        x, y = self.gather_data_from_plot_d()
+        _, y = self.gather_data_from_plot_d()
+        if not y.size:
+            return
         diff = abs(y.max() - y.min())
         maxRange = y.max() + 0.05 * diff
         minRange = y.min() - 0.05 * diff
@@ -141,21 +123,17 @@ class newScanStackingFigure(templateFigurePG):
 
 class stackedSpectrumFigure(templateFigurePG):
     def __init__(self, parent=None):
-        super().__init__()
+        super().__init__(parent)
         self.__setUpNewFigure()
         self.p.setMouseEnabled(x=False, y=False)
-        self.setBackground(None)
 
     def __setUpNewFigure(self):
         # self.newScanFigure()
-        self.p = self.addPlot(name='Stacked Plot')
-        # --
-        self.p.showGrid(x=True, y=True, alpha=0.2)
-        # --
-        orange = (255, 165, 0)
-        silver = (128, 128, 128)
-        self.spectrumToStackPlot = self.p.plot([np.nan], pen=silver)
-        self.stackPlot = self.p.plot([np.nan], pen=orange)
+        self.p = self.add_themed_plot(name='Stacked Plot')
+        self.add_legend(self.p, offset=(-12, 12))
+        self.spectrumToStackPlot = self.curve(self.p, [np.nan], "muted", name="Current residual")
+        self.stackPlot = self.curve(self.p, [np.nan], "stack", name="Stack mean")
+        self.p.setLabel("bottom", "Stack channel (zero-based)")
         self.p.scene().setMoveDistance(100)
         # -
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
@@ -164,54 +142,38 @@ class stackedSpectrumFigure(templateFigurePG):
 
 class otherPropsFigure(templateFigurePG):
     def __init__(self, parent=None):
-        super().__init__()
+        super().__init__(parent)
         self.__setUpNewFigure()
         self.pTSys.setMouseEnabled(x=False, y=False)
         self.pTotal.setMouseEnabled(x=False, y=False)
         self.totalFluxPoints = []
         self.__makeHorizontalCrossHair()
-        self.setBackground(None)
 
     def clear_plots(self):
         for item in self.totalFluxPoints:
             self.pTotal.removeItem(item)
         self.totalFluxPoints = []
-        self.tsysPlot.setData([np.nan])
-        self.actualTsysPlot.setData([np.nan])
-        self.dot1Tsys.setData([np.nan])
-        self.dot2Tsys.setData([np.nan])
+        self.tsysPlot.setData([])
+        self.actualTsysPlot.setData([])
+        self.dot1Tsys.setData([])
+        self.dot2Tsys.setData([])
 
     def __setUpNewFigure(self):
-        self.pTSys = self.addPlot(name='tsysPlot')
+        self.pTSys = self.add_themed_plot(name='tsysPlot')
         self.nextRow()
-        self.pTotal = self.addPlot(name='totalPlot')
+        self.pTotal = self.add_themed_plot(name='totalPlot')
         self.pTSys.setXLink(self.pTotal)
-        # -
-        self.pTSys.showGrid(x=True, y=True, alpha=0.2)
-        self.pTotal.showGrid(x=True, y=True, alpha=0.2)
-        # ---
-        # ---
-        blue = (100, 100, 255)
-        lime = (0, 255, 0)
-        magenta = (255, 0, 255)
-        self.tsysPlot = self.pTSys.plot([np.nan], symbol='o', symbolSize=6, symbolBrush=blue, pen=None)
-        self.actualTsysPlot = self.pTSys.plot([np.nan], symbol='o', symbolSize=6, symbolBrush=lime, pen=None)
-        # self.totalFluxPlot = self.pTotal.plot([0,1], symbol='o', symbolSize=6, symbolBrush=blue, pen=None)
-        # dots
-        self.dot1Tsys = self.pTSys.plot([np.nan], symbol='o', symbolSize=7, symbolBrush=magenta, pen=None)
-        self.dot2Tsys = self.pTSys.plot([np.nan], symbol='o', symbolSize=7, symbolBrush=magenta, pen=None)
-        self.dotTF = self.pTotal.plot([np.nan], symbol='o', symbolSize=7, symbolBrush=magenta, pen=None)
-        # lines
-
-        self.tsysVline = pg.InfiniteLine(pos=0.0, angle=90.0, pen=magenta)
-        self.totalFluxVline = pg.InfiniteLine(pos=0.0, angle=90.0, pen=magenta)
-
-        self.pTSys.addItem(self.tsysVline)
-        self.pTotal.addItem(self.totalFluxVline)
+        self.tsysPlot = self.point_curve(self.pTSys, [], "blue")
+        self.actualTsysPlot = self.point_curve(self.pTSys, [], "accepted")
+        self.dot1Tsys = self.point_curve(self.pTSys, [], "current", size=7)
+        self.dot2Tsys = self.point_curve(self.pTSys, [], "current", size=7)
+        self.dotTF = self.point_curve(self.pTotal, [], "current", size=7)
+        self.tsysVline = self.marker(self.pTSys, 0.0, "current")
+        self.totalFluxVline = self.marker(self.pTotal, 0.0, "current")
         self.dotTF.setZValue(50)
 
         self.pTSys.setLabel(axis='left', text="Tsys (K)")
-        self.pTotal.setLabel(axis='left', text="Total flux")
+        self.pTotal.setLabel(axis='left', text="Original scan amplitude sum")
         self.pTotal.setLabel(axis='bottom', text="Hours since start")
         # --
         self.pTotal.scene().setMoveDistance(100)
@@ -222,37 +184,35 @@ class otherPropsFigure(templateFigurePG):
         self.pTSys.setCursor(cursor)
 
     def appendToTotalFluxPool(self, x, y):
-        blue = (100, 100, 255)
-        eee = pg.ScatterPlotItem([x], [y], symbol='o', symbolSize=6, symbolBrush=blue, pen=None)
-        eee.setBrush(blue)
-        self.pTotal.addItem(eee)
-        self.totalFluxPoints.append(eee)
+        point = pg.ScatterPlotItem([x], [y], symbol="o", size=6, pen=None)
+        self.color_item(point, "blue", "setBrush")
+        self.pTotal.addItem(point)
+        self.totalFluxPoints.append(point)
 
     def setTotalFluxStacked(self, index):
-        if index >= len(self.totalFluxPoints):
-            return
-        limePen = (0, 255, 0)
-        self.totalFluxPoints[index].setBrush(limePen)
+        if index < len(self.totalFluxPoints):
+            self.color_item(self.totalFluxPoints[index], "accepted", "setBrush")
 
     def setTotalFluxDiscarded(self, index):
-        if index >= len(self.totalFluxPoints):
-            return
-        redPen = (192, 10, 10)
-        self.totalFluxPoints[index].setBrush(redPen)
+        if index < len(self.totalFluxPoints):
+            self.color_item(self.totalFluxPoints[index], "rejected", "setBrush")
 
     def setDataForIndex(self, index, x, y):
         self.totalFluxPoints[index].setData([x], [y])
 
     def setTotalFluxDefaultBrush(self):
-        blue = (100, 100, 255)
-        [point.setBrush(blue) for point in self.totalFluxPoints]
+        for point in self.totalFluxPoints:
+            self.color_item(point, "blue", "setBrush")
+
+    def amplitude_roles(self):
+        return tuple(self._colored_items[point][0] for point in self.totalFluxPoints)
+
+    def restore_amplitude_roles(self, roles):
+        for point, role in zip(self.totalFluxPoints, roles, strict=True):
+            self.color_item(point, role, "setBrush")
 
     def __makeHorizontalCrossHair(self):
-        blue = (100, 100, 255)
-        penw = pg.mkPen(color=blue, width=2)
-        self.yTFCross = pg.InfiniteLine(pos=0.0, angle=0.0, pen=penw)
-        # self.xZoomCross = pg.InfiniteLine(pos=0.0, angle=90.0, pen=blue)
-        self.pTotal.addItem(self.yTFCross)
+        self.yTFCross = self.marker(self.pTotal, 0.0, "blue", angle=0)
         self.pTotal.scene().sigMouseMoved.connect(self.__mouseMovedEventTF)
 
     def __mouseMovedEventTF(self, event):

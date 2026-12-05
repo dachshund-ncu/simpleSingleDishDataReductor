@@ -1,8 +1,0 @@
-PyQt6
-pyqtgraph
-mpmath
-astropy
-barycorrpy
-validators
-requests
-platformdirs
