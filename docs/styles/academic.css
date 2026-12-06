@@ -1,0 +1,10 @@
+html { background: white; color: #202b33; }
+.masthead { border-bottom: 2px solid #264a60; }
+.institution, .subtitle, figcaption { color: #465c69; }
+h1, h2, h3, .document-title { color: #18374a; }
+h1 { border-bottom: 1px solid #becbd4; padding-bottom: .22em; }
+a { color: #1b5775; }
+pre, .placeholder { background: #f3f6f8; border: 1px solid #cfdae0; }
+th { background: #eaf0f4; color: #18374a; }
+td, th { border-bottom: 1px solid #cbd6db; }
+figure img { border: 1px solid #cbd6db; }

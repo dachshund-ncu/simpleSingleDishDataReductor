@@ -10,18 +10,21 @@ SSDDR 1.30 reduces spectral observations from the Nicolaus Copernicus University
   products or scan spectra in JSON.
 - Run experimental model-assisted reduction from the workspace or command line.
 
+The [user guide](docs/README.md) is available in English and Polish, in academic
+and illustrated editions. The documentation README explains how to build the
+standalone HTML and PDF guides.
+
 ## Install and run
 
 The [GitHub Releases page](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases)
 hosts published installers. The standalone build targets below include Python,
-Qt, and the factory models. Windows packaging targets x86_64 and its CI
-verification remains unresolved.
+Qt, and the factory models. The [1.30 release](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v1.30)
+has no Windows installer. Windows x86_64 packaging verification remains unresolved.
 
 | Platform | Installer | Installation |
 | --- | --- | --- |
 | Ubuntu 22.04, 24.04 or 26.04, x86_64 | Matching `*-ubuntu*-amd64.deb` | `sudo apt install ./<installer>.deb` |
 | Fedora 44 or 45, x86_64 | Matching `*.fc44.x86_64.rpm` or `*.fc45.x86_64.rpm` | `sudo dnf install ./<installer>.rpm` |
-| Windows x86_64 | `*-windows-x86_64-setup.exe` | Run Setup and open SSDDR from the Start Menu. |
 | macOS 15 or later, Apple Silicon or Intel | `*-macos-arm64.dmg` or `*-macos-x86_64.dmg` | Open the image and drag SSDDR into Applications. |
 
 The macOS builds use an ad-hoc signature and have no Developer ID signature
@@ -30,25 +33,20 @@ After verifying the download, use **System Settings → Privacy & Security →
 Open Anyway** if macOS offers that option.
 
 Install the newer package or replace the app bundle to upgrade. Use
-`sudo apt remove ssddr`, `sudo dnf remove ssddr`, Windows **Installed apps**,
+`sudo apt remove ssddr`, `sudo dnf remove ssddr`,
 or move the macOS app to Trash to uninstall. User preferences, calibration
 tables, model bundles, astronomy data and FITS products stay in their user
 directories.
 
 Run `ssddr` or open **Simple Single Dish Data Reductor** from the Linux
-application menu. For command-line use on Windows, run the installed
-`ssddr.exe`. On macOS, use `/Applications/SSDDR.app/Contents/MacOS/ssddr`.
+application menu. For command-line use on macOS, use
+`/Applications/SSDDR.app/Contents/MacOS/ssddr`.
 
 Before the first offline observation, run the installed executable with
 `--headless prepare-astronomy` while online. This caches IERS B and the JPL
 DE430 kernel (about 115 MiB) for the current user. After preparing the cache,
 offline-only users can set `allow_internet = False` under `[utils.data]` and
 `auto_download = False` under `[utils.iers.iers]` in their Astropy configuration.
-
-Verify downloaded installers against `SHA256SUMS.txt` with
-`sha256sum -c SHA256SUMS.txt` on Linux or `shasum -a 256 -c SHA256SUMS.txt` on
-macOS when all eight installers are present. On Windows, compare
-`Get-FileHash <installer> -Algorithm SHA256` with the matching line.
 
 ### Python checkout
 
@@ -118,8 +116,8 @@ uv run --locked --no-sync python -m simpleSingleDishDataReductor --help
 
 Open **Help → Keyboard shortcuts…** in the app or see the
 [detailed reduction guide](src/simpleSingleDishDataReductor/UI/help/reduction.html).
-The scan view is available in [light](docs/screenshots/light-scan.png) and
-[dark](docs/screenshots/dark-scan.png) themes under **Appearance**.
+The [Cep A scan view](docs/screenshots/dark-scan.png) illustrates the default dark
+theme. Switch themes under **Appearance**.
 
 ## Automatic reduction
 
@@ -167,8 +165,7 @@ usual installation method.
 The segmentation model notice opens **Advanced → Model bundles…**, where
 you can confirm a download and installation, install a local bundle, roll
 back, or restore the factory models. The configured catalog offers stable
-compatible bundles. SSDDR verifies download size and SHA-256 before
-activation. Headless model management provides status, local installation,
+compatible bundles. SSDDR validates the downloaded bundle before activation. Headless model management provides status, local installation,
 rollback and factory restoration.
 
 Offline, SSDDR uses cached calibration tables and the installed or factory
@@ -208,8 +205,7 @@ notice locations and outstanding release requirements.
 
 GitHub Actions runs source verification on Python 3.11 and 3.12. The
 **Release installers** workflow accepts a matching version tag or a
-manual branch run. It builds and verifies the eight targets independently
-and produces `SHA256SUMS.txt` after the source and package jobs pass.
+manual branch run. It builds and verifies the eight targets independently.
 The release maintainer verifies the artifacts and corresponding source
 and publishes the GitHub Release manually. See
 [Tagged installer builds](AGENTS.md#tagged-installer-builds).

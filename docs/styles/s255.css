@@ -1,0 +1,42 @@
+html { background: #fff8e9; color: #302524; }
+.masthead { border-bottom: 2px solid #aa6925; }
+.institution, .subtitle, figcaption { color: #614839; }
+h1, h2, h3, .document-title { color: #742d3b; }
+h1 { border-bottom: 1px solid #d5ad71; padding-bottom: .22em; }
+a { color: #803649; }
+pre, .placeholder { background: #f9edd8; border: 1px solid #dcc59c; }
+th { background: #f5e4c6; color: #5e2933; }
+td, th { border-bottom: 1px solid #dfc7a6; }
+figure img { border: 1px solid #dfc7a6; }
+
+.callout {
+  --callout-accent: #925415;
+  --callout-bg: #f9eccf;
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  padding: .65rem .9rem;
+  margin: 1rem 0 1.25rem;
+  background: var(--callout-bg);
+  border-left: .24rem solid var(--callout-accent);
+  break-inside: avoid;
+}
+.callout.explanation { --callout-accent: #555237; --callout-bg: #f3eedc; }
+.callout.warning { --callout-accent: #93384a; --callout-bg: #f9e9e7; }
+.callout.troubleshooting { --callout-accent: #63506a; --callout-bg: #f2eaf0; }
+.callout img { display: block; flex: none; width: 5.2rem; height: auto; }
+.callout .callout-label {
+  margin: 0 0 .2rem;
+  color: var(--callout-accent);
+  font: 700 .88em "Noto Sans", "DejaVu Sans", Arial, sans-serif;
+}
+.callout p:last-child { margin-bottom: 0; }
+
+@media screen and (max-width: 34rem) {
+  .callout { align-items: flex-start; }
+  .callout img { width: 3.5rem; }
+}
+@media print {
+  @page { background: #fff8e9; }
+  .callout img { width: 16mm; }
+}

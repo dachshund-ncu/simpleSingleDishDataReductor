@@ -61,6 +61,21 @@
 - Keep tests offline with mocked HTTP and temporary config, cache, working and output directories. Observational tests require cached IERS B and DE430. Set `SSDDR_ASTROPY_CACHE` to a directory containing `astropy/download/url` if needed. The legacy numerical comparison also needs Git revision `2185bc6`. Report missing prerequisites. Use exact membership and metadata assertions and documented numerical tolerances. Legacy equivalence and readable FITS characterize behavior. Scientific validation requires independent evidence.
 - Run `uv lock --check`, `uvx ruff@0.15.10 check src tests` and `uv build` as applicable. CI verifies Python 3.11 and 3.12. Check CLI help and themes, branding, icons, calibration configuration and factory models from an installed wheel outside the checkout. For performance changes, record the affected stage, input, observing mode, dependency versions and timing method.
 
+## User documentation
+
+- Maintain matching English and Polish chapters in `docs/content/` with stable
+  heading IDs. Update both languages with user-facing changes and preserve
+  English GUI labels in the Polish guide. Verify commands, labels and scientific
+  conventions against the implementation.
+- Keep shared instructions in the chapters, optional S255-chan commentary in
+  `docs/commentary/`, and real captures and sprites at the inventoried paths.
+  Preserve the original sprite sheet. Keep documentation tools and assets out
+  of the application wheel and standalone installers.
+- Follow `docs/README.md` and build all four variants after documentation
+  changes. Check links and visually inspect representative PDF pages. Track
+  source files and images. Keep generated builds and the documentation
+  environment out of Git.
+
 ## Standalone packaging
 
 - `packaging/pyinstaller/ssddr.spec` and its Astropy hook define the shared

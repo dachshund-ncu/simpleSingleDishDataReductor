@@ -1,0 +1,89 @@
+* { box-sizing: border-box; }
+
+html { scroll-padding-top: 1rem; }
+body {
+  margin: 0 auto;
+  max-width: 62rem;
+  padding: clamp(1rem, 4vw, 3rem);
+  font: 1rem/1.58 "Noto Serif", "DejaVu Serif", Georgia, serif;
+}
+
+header, nav, article { max-width: 56rem; margin-inline: auto; }
+header { padding: clamp(1rem, 4vw, 3rem) 0 1.4rem; }
+.institution, h1, h2, h3, .document-title, .contents, figcaption, th, .back {
+  font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif;
+}
+.institution { margin: 0 0 .6rem; font-size: .88rem; font-weight: 600; }
+.document-title { margin: 0; font-size: clamp(2rem, 6vw, 3.5rem); font-weight: 750; line-height: 1.14; }
+.subtitle { margin: .55rem 0 0; font-size: 1.12rem; }
+.contents { padding: 1rem 0 1.5rem; }
+.contents h2 { margin-top: 0; }
+.contents ol { padding-left: 1.6rem; }
+.contents ul { list-style: none; padding-left: .85rem; margin: .15rem 0 .35rem; }
+.contents ol > li > a { font-weight: 650; }
+.contents ul a { font-size: .89em; }
+
+article { margin-block: 1rem 3rem; }
+h1, h2, h3 { line-height: 1.25; break-after: avoid; }
+h1 { margin: 1.15em 0 .65em; font-size: 2rem; }
+h2 { margin: 1.45em 0 .5em; font-size: 1.35rem; }
+h3 { font-size: 1.12rem; }
+a { text-underline-offset: .15em; }
+p, li { orphans: 3; widows: 3; }
+p, ol, ul { margin-block: .6em .9em; }
+ul, ol { padding-left: 1.45em; }
+li + li { margin-top: .28em; }
+.back { margin-top: 1.25rem; font-size: .88rem; }
+
+code { font: .89em "DejaVu Sans Mono", Consolas, monospace; overflow-wrap: anywhere; }
+pre { padding: .7rem .85rem; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid; }
+pre code { font-size: .84em; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: .92em; }
+th, td { padding: .46em .63em; text-align: left; vertical-align: top; }
+tr { break-inside: avoid; }
+
+figure { margin: 1.05rem 0 1.35rem; break-inside: avoid; }
+figure img { display: block; width: 100%; height: auto; }
+figcaption { margin-top: .45rem; font-size: .87em; }
+.placeholder { padding: 1rem; font-weight: 600; }
+.placeholder code { display: block; margin-top: .3em; font-weight: 400; }
+
+@media screen and (min-width: 48rem) {
+  .contents ol { columns: 2; column-gap: 2.8rem; }
+  .contents ol > li { break-inside: avoid; }
+}
+
+@page {
+  size: A4;
+  margin: 16mm 18mm 17mm;
+  @bottom-left { content: string(guide-title); font: 8pt "Noto Sans", Arial, sans-serif; color: #49535c; }
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font: 8pt "Noto Sans", Arial, sans-serif;
+    color: #49535c;
+  }
+}
+
+@media print {
+  html, body { margin: 0; padding: 0; }
+  body { max-width: none; font-size: 10pt; line-height: 1.45; }
+  header, nav, article { max-width: none; }
+  header { padding: 0 0 5mm; }
+  .document-title { font-size: 31pt; string-set: guide-title content(); }
+  .subtitle { font-size: 12pt; }
+  .contents { columns: 2; column-gap: 7mm; font-size: 9pt; padding: 4mm 0 0; }
+  .contents h2 { column-span: all; }
+  .contents ol { margin: 0; }
+  .contents ol > li { break-inside: avoid; }
+  .contents ul { margin-bottom: .44rem; }
+  .contents a { text-decoration: none; }
+  .contents ol > li > a::after { content: "  ·  " target-counter(attr(href), page); }
+  article { margin: 0 0 6mm; }
+  main > article:first-child { break-before: page; }
+  h1 { font-size: 20pt; }
+  h2 { font-size: 13.5pt; }
+  figure img { max-height: 92mm; width: auto; max-width: 100%; margin-inline: auto; }
+  figcaption { text-align: center; }
+  #glossary + table { break-inside: avoid; }
+  .back { display: none; }
+}

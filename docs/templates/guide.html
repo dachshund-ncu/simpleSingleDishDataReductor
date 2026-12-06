@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ labels.title }}</title>
+  {% for sheet in styles %}<style>{{ sheet | safe }}</style>{% endfor %}
+</head>
+<body>
+  <header class="masthead">
+    <p class="institution">{{ labels.institution }}</p>
+    <p class="document-title">{{ labels.title }}</p>
+    <p class="subtitle">{{ labels.subtitle }}</p>
+  </header>
+  <nav class="contents" id="contents" aria-labelledby="contents-title">
+    <h2 id="contents-title">{{ labels.contents }}</h2>
+    <ol>
+      {% for chapter in chapters %}
+      <li><a href="#{{ chapter.heading.id }}">{{ chapter.heading.name }}</a>
+        {% if chapter.heading.children %}
+        <ul>
+          {% for section in chapter.heading.children %}
+          <li><a href="#{{ section.id }}">{{ section.name }}</a></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+  </nav>
+  <main>
+    {% for chapter in chapters %}
+    <article>
+      {{ chapter.body | safe }}
+      <p class="back"><a href="#contents">{{ labels.top }}</a></p>
+    </article>
+    {% endfor %}
+  </main>
+</body>
+</html>

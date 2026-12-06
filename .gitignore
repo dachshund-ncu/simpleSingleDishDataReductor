@@ -210,3 +210,8 @@ __marimo__/
 # jetBrains config files
 .idea
 uv.lock
+
+/docs_local/
+/docs/build/
+/docs/.cache/
+/docs/.venv/

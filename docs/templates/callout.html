@@ -1,0 +1,7 @@
+<aside class="callout {{ kind }}">
+  {% if image %}<img src="{{ image }}" alt="">{% endif %}
+  <div>
+    <p class="callout-label">S255-chan · {{ label }}</p>
+    {{ body | safe }}
+  </div>
+</aside>

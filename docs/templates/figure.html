@@ -1,0 +1,8 @@
+<figure id="{{ anchor }}">
+  {% if image %}
+  <img src="{{ image }}" alt="{{ caption }}">
+  {% else %}
+  <div class="placeholder">{{ labels.missing }} <code>{{ name }}</code></div>
+  {% endif %}
+  <figcaption><strong>{{ labels.figure }} {{ number }}.</strong> {{ caption }}</figcaption>
+</figure>
