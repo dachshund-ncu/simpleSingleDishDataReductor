@@ -18,7 +18,7 @@ class ObservationDiagnostics:
 def load_observation(filename: str, on_off: bool):
     from ncu_salsa_rt4 import ScanSet
 
-    return ScanSet(filename, on_off, debug=False)
+    return ScanSet(filename, on_off, debug=False, compact_memory=True)
 
 
 
