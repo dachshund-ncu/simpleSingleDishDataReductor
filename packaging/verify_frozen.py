@@ -13,6 +13,14 @@ import tomllib
 from release_assets import ROOT, read_version
 
 
+def write_diagnostic(text, stream):
+    # Callers can supply legacy text streams. Keep unencodable characters visible.
+    if encoding := getattr(stream, "encoding", None):
+        text = text.encode(encoding, errors="backslashreplace").decode(encoding)
+    stream.write(text)
+    stream.flush()
+
+
 def verify_licenses(directory):
     inventory = json.loads((directory / "bundle-inventory.json").read_text(encoding="utf-8"))
     if inventory["ssddr"] != read_version() or inventory["platform"] != sys.platform:
@@ -73,22 +81,25 @@ def verify(executable, platform, astronomy, cache):
 
         def run(*arguments):
             result = subprocess.run([str(executable), *map(str, arguments)], cwd=work, env=env,
-                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    capture_output=True, text=True, encoding="utf-8", errors="backslashreplace",
                                     timeout=180)
-            print(result.stdout, end="")
-            print(result.stderr, end="", file=sys.stderr)
+            write_diagnostic(result.stdout, sys.stdout)
+            write_diagnostic(result.stderr, sys.stderr)
             return result
 
+        models_status = ("--headless", "models", "status")
         for arguments, expected in (
             (("--version",), read_version()),
             (("--help",), "usage:"),
-            (("--headless", "models", "status"), "Factory model bundle"),
+            (models_status, "Factory model bundle"),
             (("--packaging-smoke-test",), f"SALSA {salsa_version} at {salsa_revision}"),
         ):
             result = run(*arguments)
             result.check_returncode()
             if expected not in result.stdout or (arguments == ("--version",) and result.stdout.strip() != expected):
                 raise RuntimeError(f"Expected {expected!r} from {arguments}")
+            if arguments == models_status and " · schema " not in result.stdout:
+                raise RuntimeError("The frozen model status did not emit its UTF-8 separator")
             if arguments == ("--packaging-smoke-test",):
                 for check in ("Application GUI and branding loaded", "Supplied FITS and inverse calibration verified"):
                     if check not in result.stdout:
@@ -120,6 +131,9 @@ def verify(executable, platform, astronomy, cache):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if reconfigure := getattr(stream, "reconfigure", None):
+            reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--qt-platform", default={"win32": "windows", "darwin": "cocoa"}.get(sys.platform, "offscreen"))

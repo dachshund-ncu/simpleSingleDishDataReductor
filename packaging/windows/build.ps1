@@ -89,7 +89,13 @@ try {
         Get-Item "$internal/documentation/README.md", "$internal/licenses/SSDDR/LICENSE",
                  "$internal/licenses/Inno-Setup.txt" | Out-Null
         # The frozen smoke test checks where Windows loaded the required CRT DLLs.
-        & $python packaging/verify_frozen.py $exe --astronomy $Astronomy --licenses "$internal/licenses"
+        $previousOutputEncoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            & $python packaging/verify_frozen.py $exe --astronomy $Astronomy --licenses "$internal/licenses"
+        } finally {
+            [Console]::OutputEncoding = $previousOutputEncoding
+        }
     } finally {
         if ($uninstaller) {
             $remove = Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait

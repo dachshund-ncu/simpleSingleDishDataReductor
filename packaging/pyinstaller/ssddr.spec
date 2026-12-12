@@ -30,6 +30,7 @@ a = Analysis(
     pathex=[str(root / "src")],
     datas=datas,
     hookspath=[str(spec_dir / "hooks")],
+    runtime_hooks=[str(spec_dir / "hooks" / "pyi_rth_windows_stdio.py")] if sys.platform == "win32" else [],
     # Astropy WCS has an optional plotting import. On Windows, DLL discovery
     # imports analyzed packages, including wcsaxes unless visualization is excluded.
     excludes=["astropy.visualization",
