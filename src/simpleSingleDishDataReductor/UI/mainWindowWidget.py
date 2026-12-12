@@ -251,7 +251,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         )
 
     def _initialize_entry(self, entry, **options):
-        return self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
+        previous = entry.session
+        loaded = self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
+        if loaded and entry.session is not previous:
+            self._detach_calibration_session(previous)
+        return loaded
 
     def reduce_observation(self, entry, plans=None, *, provider=None, destination=None, allow_grid_mismatch=False,
                            force_overwrite=False):
@@ -524,8 +528,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         if entry is self.active_entry:
             self.show_workspace()
-        if entry.session is not None and self._calibration_session is entry.session:
-            self._calibration_session = None
+        self._detach_calibration_session(entry.session)
         self.startup_view.remember_position()
         self.workspace.reset(entry)
         self._save_workspace()
@@ -538,6 +541,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if entry.session is not None and not self._confirm(
                 "Remove observation", f"Remove {entry.filename} and discard its retained session?"):
             return
+        self._detach_calibration_session(entry.session)
         self.startup_view.remember_position()
         self.workspace.remove(entry)
         self._save_workspace()
@@ -2260,6 +2264,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if not worker.automatic:
             self.statusBar().showMessage("Updating calibration tables…")
         worker.start()
+
+    def _detach_calibration_session(self, session):
+        if self._calibration_session is session:
+            self._calibration_session = None
 
     @QtCore.pyqtSlot(object, str)
     def __calibration_updated(self, tables, error):

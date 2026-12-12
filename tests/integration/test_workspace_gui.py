@@ -1394,12 +1394,17 @@ def test_reset_completed_reduction_preserves_fits(workspace_gui, monkeypatch, wi
         assert output[1].header["TUNIT1"] == "K"
 
 
-def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
+@pytest.mark.parametrize("operation", ["reset", "remove", "reload"])
+def test_discarded_session_detaches_pending_calibration_refresh(workspace_gui, monkeypatch, operation):
+    from weakref import ref
+
     gui = workspace_gui
     window = gui.open(calibrate=True)
     first, *_ = window.workspace.entries.values()
     select_row(window, 0)
     discarded = window.data
+    old_session = ref(discarded)
+    old_raw = ref(discarded.obs.mergedScans[0].pols)
     started, release = Event(), Event()
 
     def refresh():
@@ -1411,12 +1416,33 @@ def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
     try:
         window.download_caltabs()
         assert started.wait(3)
-        window.workspace_back.click()
-        choose_entry_menu_action(window, 0, "Reset reduction", monkeypatch)
-        assert first.session is None and window._calibration_session is None
-        choose_entry_menu_action(window, 0, "Start reduction", monkeypatch)
-        replacement = first.session
-        assert replacement is not discarded
+        if operation == "reload":
+            with monkeypatch.context() as patch:
+                def unavailable(*_):
+                    raise OSError("Temporary load failure")
+
+                patch.setattr(window, "_load_session", unavailable)
+                # The test log collector would keep the failure traceback and its frame locals.
+                patch.setattr("simpleSingleDishDataReductor.UI.mainWindowWidget.logger.exception", lambda *_: None)
+                window.reload_file_menu_a.trigger()
+                assert first.session is window._calibration_session is discarded
+            window.reload_file_menu_a.trigger()
+            replacement = first.session
+        else:
+            window.workspace_back.click()
+            if operation == "reset":
+                choose_entry_menu_action(window, 0, "Reset reduction", monkeypatch)
+                assert first.session is None
+                choose_entry_menu_action(window, 0, "Start reduction", monkeypatch)
+                replacement = first.session
+            else:
+                window._remove_entry(first)
+                assert first.id not in window.workspace.entries
+                replacement = None
+                del first
+        assert window._calibration_session is None and replacement is not discarded
+        del discarded
+        assert old_session() is None and old_raw() is None
         release.set()
     finally:
         release.set()
@@ -1425,7 +1451,8 @@ def test_reset_detaches_pending_calibration_refresh(workspace_gui, monkeypatch):
             gui.app.processEvents()
         assert window._calibration_worker is None
 
-    assert first.session is replacement and not replacement.caltabs and not discarded.caltabs
+    if replacement is not None:
+        assert first.session is replacement and not replacement.caltabs
 
 
 @pytest.mark.parametrize("flags, on_off, calibrate", [

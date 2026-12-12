@@ -24,6 +24,7 @@
 - Finalize each polarization with its scan decisions, accepted residuals, fit settings, stack mean, unscaled final edits, edited scan copies and saved calibration. Return from a summary to scan editing without automatically reopening the summary on Add or Discard. During initial RHC reduction, confirm before clearing RHC work on Return to LHC. Keep the saved LHC result until its replacement is confirmed.
 - Open completed results in the combined view. Editing either polarization opens an independent draft and preserves completed status until a scientific change. Confirm every dirty polarization before publication. Keep the other polarization's saved result and provenance. Retain the applied factor for a rebuilt stack on the same BBC. A BBC change requires a new stack and calibration. Back to workspace and Ctrl+Shift+W leave sessions open. P does the same from combined and revision views, as does End data reduction from the combined view.
 - Confirm reset and removal of initialized entries and closing with unfinished sessions. Reset clears session and view state, unlocks configuration and retains published files and ownership as historical exports. Detach refresh callbacks from discarded sessions. Recent workspace metadata can restore completed rows with existing FITS files. Review records and drafts live in memory.
+- Keep recent-workspace v1 restoration metadata-only. A restored completed row retains its published FITS path and file identity. Interactive review requires a live session. Ignore unrecognized optional fields while restoring known settings. A failed reload keeps the old session and its refresh attachment until a replacement succeeds.
 
 ## FITS and JSON publication
 
@@ -86,7 +87,9 @@
   locked `packaging` group. Install Git LFS and uv 0.11.7, then run
   `git lfs install && git lfs pull`. Intel macOS uses the last available native
   ONNX Runtime wheel, 1.23.2. Both factory models are exercised in the frozen
-  runtime smoke test on every target.
+  runtime smoke test on every target. The wheel and frozen smoke tests
+  verify the installed SALSA version and Git revision against `uv.lock`.
+  [S.6E.5 installation and compatibility record](docs/salsa-backend-migration.md#s6e5-session-compatibility-and-installation)
 - On Linux x86_64 with rootless Podman and Python 3.11 or newer, run one target
   at a time. The wrapper builds as an unprivileged user in the matching image
   and installs the result into a second disposable container for verification.

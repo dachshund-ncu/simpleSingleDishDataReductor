@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from release_assets import ROOT, read_version
 
@@ -42,6 +43,11 @@ def verify_licenses(directory):
 
 
 def verify(executable, platform, astronomy, cache):
+    with (ROOT / "uv.lock").open("rb") as stream:
+        [salsa] = [item for item in tomllib.load(stream)["package"] if item["name"] == "ncu-salsa-rt4"]
+    salsa_source = salsa["source"]["git"]
+    salsa_revision = salsa_source.rsplit("#", 1)[1]
+    salsa_version = salsa["version"]
     with tempfile.TemporaryDirectory(prefix="ssddr-smoke-") as directory:
         work = Path(directory)
         env = os.environ.copy()
@@ -72,12 +78,14 @@ def verify(executable, platform, astronomy, cache):
             (("--version",), read_version()),
             (("--help",), "usage:"),
             (("--headless", "models", "status"), "Factory model bundle"),
-            (("--packaging-smoke-test",), "Application GUI and branding loaded"),
+            (("--packaging-smoke-test",), f"SALSA {salsa_version} at {salsa_revision}"),
         ):
             result = run(*arguments)
             result.check_returncode()
             if expected not in result.stdout or (arguments == ("--version",) and result.stdout.strip() != expected):
                 raise RuntimeError(f"Expected {expected!r} from {arguments}")
+            if arguments == ("--packaging-smoke-test",) and "Application GUI and branding loaded" not in result.stdout:
+                raise RuntimeError("The frozen application did not report successful GUI startup")
 
         if astronomy == "skip" and not cache:
             print("Observational smoke test requires IERS B and DE430. Use --astronomy prepare or set SSDDR_ASTROPY_CACHE.")

@@ -27,7 +27,9 @@ Standalone notice directories contain the upstream notice files collected
 from the actual build, supplemental notices and `bundle-inventory.json`.
 The inventory lists the distribution versions detected in the frozen
 analysis, their copied notices, the managed Python build when available, and
-the native payload paths before platform installation. An empty notice list
+the native payload paths before platform installation. The frozen SALSA
+distribution also includes its Git source metadata. The runtime smoke test
+checks the reported revision against the SSDDR lockfile. An empty notice list
 requires review. Wheel notices and the
 inventory need to be supplemented by the applicable upstream notices for
 code nested in native libraries or supplied by the installer. Artifact

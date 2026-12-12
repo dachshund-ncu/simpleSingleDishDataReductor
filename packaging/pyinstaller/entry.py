@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import sys
@@ -6,6 +7,7 @@ from simpleSingleDishDataReductor.__main__ import main
 
 
 def smoke_test():
+    from importlib.metadata import distribution
     from importlib.resources import files
     from importlib.util import find_spec
 
@@ -16,6 +18,13 @@ def smoke_test():
     from simpleSingleDishDataReductor.directories import app_directories
     from simpleSingleDishDataReductor.ml.bundles import BundleManager
     from simpleSingleDishDataReductor.UI.appearance import branding_pixmap
+
+    salsa = distribution("ncu-salsa-rt4")
+    source = json.loads(salsa.read_text("direct_url.json") or "{}")
+    revision = source.get("vcs_info", {}).get("commit_id")
+    if not revision:
+        raise RuntimeError("The frozen SALSA distribution is missing its Git revision")
+    print(f"SALSA {salsa.version} at {revision}")
 
     resources = files("simpleSingleDishDataReductor")
     for relative in ("caltabPaths.ini", "modelPaths.ini", "UI/help/reduction.html"):

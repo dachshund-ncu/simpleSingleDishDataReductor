@@ -54,9 +54,14 @@ jobs:
           from importlib.metadata import distribution
           from importlib.resources import files
           from importlib.util import find_spec
+          import json
+          from pathlib import Path
           import sys
           from tarfile import open as open_tar
+          import tomllib
 
+          import ncu_salsa_rt4.programmatic as science
+          import ncu_salsa_rt4.reduced_fits as reduced_fits
           import numpy as np
           from PyQt6.QtCore import QSize
           from PyQt6.QtWidgets import QApplication
@@ -100,6 +105,13 @@ jobs:
               assert installed.locate().stat().st_size
           with open_tar(sys.argv[1]) as archive:
               members = {member.name.split("/", 1)[1]: member for member in archive.getmembers() if "/" in member.name}
+              lock = tomllib.loads(archive.extractfile(members["uv.lock"]).read().decode("utf-8"))
+              [salsa_pin] = [item for item in lock["package"] if item["name"] == "ncu-salsa-rt4"]
+              salsa = distribution("ncu-salsa-rt4")
+              salsa_origin = json.loads(salsa.read_text("direct_url.json"))
+              assert salsa.version == salsa_pin["version"]
+              assert salsa_origin["vcs_info"]["commit_id"] == salsa_pin["source"]["git"].rsplit("#", 1)[1]
+              assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))
               for name in license_files | {
                   "packaging/licenses/CFITSIO-4.6.4",
                   "packaging/licenses/ICU-73.2",
