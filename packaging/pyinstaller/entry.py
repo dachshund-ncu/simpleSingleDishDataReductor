@@ -6,6 +6,36 @@ import sys
 from simpleSingleDishDataReductor.__main__ import main
 
 
+def check_windows_runtime():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_module = kernel32.GetModuleHandleW
+    get_module.argtypes = [wintypes.LPCWSTR]
+    get_module.restype = wintypes.HMODULE
+    get_path = kernel32.GetModuleFileNameW
+    get_path.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+    get_path.restype = wintypes.DWORD
+
+    bundle = Path(sys._MEIPASS).resolve()
+    # The bootloader searches _internal and PyQt6 registers Qt6/bin for the process.
+    runtime_dirs = (bundle, bundle / "PyQt6" / "Qt6" / "bin")
+    buffer = ctypes.create_unicode_buffer(32768)
+    # ONNX Runtime imports four of these. QtGui also imports msvcp140_2.dll.
+    for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        module = get_module(name)
+        if not module:
+            raise RuntimeError(f"Required Windows runtime DLL was not loaded: {name}")
+        length = get_path(module, buffer, len(buffer))
+        if not 0 < length < len(buffer):
+            raise ctypes.WinError(ctypes.get_last_error())
+        path = Path(buffer.value).resolve()
+        if path.parent not in runtime_dirs or path.name.casefold() != name:
+            raise RuntimeError(f"Windows loaded {name} outside the application runtime directories: {path}")
+        print(f"Windows runtime loaded from bundle: {path.relative_to(bundle)}")
+
+
 def check_supplied_fits():
     from tempfile import TemporaryDirectory
     from types import SimpleNamespace
@@ -90,6 +120,15 @@ def smoke_test():
     expected_platform = os.environ.get("QT_QPA_PLATFORM")
     if expected_platform and app.platformName() != expected_platform:
         raise RuntimeError(f"Expected Qt platform {expected_platform}, got {app.platformName()}")
+    if sys.platform == "win32":
+        # Exercise the private OpenBLAS libraries from both numerical wheels.
+        import numpy as np
+        from scipy import linalg
+
+        matrix = [[3., 1.], [1., 2.]]
+        for solve in (np.linalg.solve, linalg.solve):
+            np.testing.assert_allclose(solve(matrix, [7., 4.]), [2., 1.])
+        check_windows_runtime()
 
     def check_window():
         windows = [window for window in app.topLevelWidgets() if window.isVisible()]

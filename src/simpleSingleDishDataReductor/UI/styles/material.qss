@@ -138,8 +138,9 @@ QPushButton {
     min-height: 20px;
 }
 
-QWidget#workspaceActions QPushButton {
-    padding: 6px 14px;
+QWidget#workspaceActions QPushButton,
+QWidget#reductionContextBar QPushButton {
+    padding: 6px 8px;
 }
 
 QDialogButtonBox QPushButton {

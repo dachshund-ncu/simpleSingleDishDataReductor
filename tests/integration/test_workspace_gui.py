@@ -283,7 +283,39 @@ def finish_observation(window, *, manual=False):
         window.polEnd.goToNextPol.click()
 
 
+@pytest.fixture(params=[None, "DejaVu Sans"], ids=["system-font", "dejavu-sans"])
+def narrow_layout_font(request, workspace_gui):
+    from PyQt6.QtGui import QFont
+
+    app = workspace_gui.app
+    original = app.font()
+    if request.param is not None:
+        # Match the 12 px DejaVu Sans metrics that exposed the CI width limits.
+        font = QFont(request.param)
+        font.setPixelSize(12)
+        app.setFont(font)
+    try:
+        yield
+    finally:
+        app.setFont(original)
+
+
+def assert_buttons_fit(container, buttons):
+    from PyQt6.QtCore import QRect
+
+    occupied = []
+    for button in buttons:
+        assert button.isVisible()
+        assert button.width() >= button.sizeHint().width()
+        assert button.height() >= button.sizeHint().height()
+        bounds = QRect(button.mapTo(container, button.rect().topLeft()), button.size())
+        assert container.rect().contains(bounds)
+        assert all(not bounds.intersects(other) for other in occupied)
+        occupied.append(bounds)
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.usefixtures("narrow_layout_font")
 def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme):
     from PyQt6.QtGui import QColor
     from PyQt6.QtWidgets import QPushButton
@@ -343,6 +375,7 @@ def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme
         workspace_gui.app.processEvents()
         heights.append(header.height())
         widths.append(window.context_label.width())
+        assert_buttons_fit(header, controls)
         assert all(abs(button.mapTo(header, button.rect().center()).y() - header.rect().center().y()) <= 1
                    for button in controls)
         assert window.export_error_label.geometry().top() > header.geometry().bottom()
@@ -354,6 +387,9 @@ def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme
     combined = window.finishW
     check_panels(combined, combined.fig, combined.calibration)
     assert combined.export_path.parentWidget() is combined.calibration.parentWidget()
+    assert_buttons_fit(header, (window.workspace_back, combined.show_lhc, combined.show_rhc,
+                                combined.properties, combined.endDataReduction))
+    assert window.context_label.contentsRect().width() >= window.context_label.fontMetrics().horizontalAdvance("…")
 
 
 def test_lazy_selection_duplicate_add_and_retry(workspace_gui, monkeypatch):
@@ -2049,6 +2085,7 @@ def test_automated_summary_frames_data_on_first_entry_and_restores_zoom(workspac
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.usefixtures("narrow_layout_font")
 def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
     window = workspace_gui.open()
     next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
@@ -2064,12 +2101,17 @@ def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
         "bolt-solid", "bolt-solid", "trash-can-solid", "play-solid"
     ]
     assert view.open.property("role") == "primary"
-    assert len({button.y() for button in buttons}) == len({button.height() for button in buttons}) == 1
     assert len({button.iconSize().width() for button in buttons}) == 1
-    assert all(right.x() - left.geometry().right() - 1 == 8 for left, right in zip(buttons, buttons[1:]))
-    assert all(button.width() >= button.sizeHint().width() for button in buttons)
-    assert buttons[-1].geometry().right() == buttons[-1].parentWidget().rect().right()
-    assert window.width() == 740
+
+    def check_actions():
+        row = buttons[-1].parentWidget()
+        assert window.width() == 740
+        assert len({button.y() for button in buttons}) == len({button.height() for button in buttons}) == 1
+        assert all(right.x() - left.geometry().right() - 1 == 8 for left, right in zip(buttons, buttons[1:]))
+        assert_buttons_fit(row, buttons)
+        assert buttons[-1].geometry().right() == row.rect().right()
+
+    check_actions()
 
     select_row(window, 0)
     window.show_workspace()
@@ -2079,13 +2121,13 @@ def test_workspace_actions_share_one_row_at_narrow_width(workspace_gui, theme):
     assert view.open.text().replace("&", "") == "Resume reduction"
     window.resize(740, 480)
     workspace_gui.app.processEvents()
-    assert window.width() == 740
+    check_actions()
 
     missing.archive.unlink()
     view.table.setCurrentCell(2, 0)
     assert view.open.text() == "Locate archive…"
     workspace_gui.app.processEvents()
-    assert window.width() == 740
+    check_actions()
 
 
 def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monkeypatch):

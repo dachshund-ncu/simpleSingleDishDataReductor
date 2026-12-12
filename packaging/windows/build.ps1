@@ -86,12 +86,9 @@ try {
                 $stream.Dispose()
             }
         }
-        # The hosted runner already has these CRT libraries. Require app-local
-        # copies of the direct dependencies of the locked ONNX Runtime wheel.
-        Get-Item "$internal/msvcp140.dll", "$internal/msvcp140_1.dll",
-                 "$internal/vcruntime140.dll", "$internal/vcruntime140_1.dll",
-                 "$internal/documentation/README.md", "$internal/licenses/SSDDR/LICENSE",
+        Get-Item "$internal/documentation/README.md", "$internal/licenses/SSDDR/LICENSE",
                  "$internal/licenses/Inno-Setup.txt" | Out-Null
+        # The frozen smoke test checks where Windows loaded the required CRT DLLs.
         & $python packaging/verify_frozen.py $exe --astronomy $Astronomy --licenses "$internal/licenses"
     } finally {
         if ($uninstaller) {

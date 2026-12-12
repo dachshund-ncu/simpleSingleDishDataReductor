@@ -62,11 +62,11 @@ inputs in [uv.lock](uv.lock).
   distribution.
 - **Windows x86_64** packages Python and wheel DLLs, the Qt Windows platform
   plugin, ONNX Runtime and the app-local Microsoft CRT files
-  `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` and
-  `vcruntime140_1.dll` checked by the build. Confirm each actual DLL's
-  origin, applicable Microsoft redistributable terms and eligibility of the
-  distributor. Record the exact Inno Setup 6 version and retain its required
-  notices in the generated installer and uninstaller.
+  `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll` and
+  `vcruntime140_1.dll` checked in the installed application. Confirm each
+  DLL's origin, applicable Microsoft redistributable terms and eligibility
+  of the distributor. Record the exact Inno Setup 6 version and retain its
+  required notices in the generated installer and uninstaller.
   [Microsoft redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files),
   [Inno Setup 6 license](https://github.com/jrsoftware/issrc/blob/is-6_6_1/license.txt)
 - **macOS** packages Python, Qt frameworks and plugins including Cocoa, and

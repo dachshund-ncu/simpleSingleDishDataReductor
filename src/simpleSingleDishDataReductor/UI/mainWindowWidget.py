@@ -768,6 +768,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         The archive opener is visible until an observation loads.
         """
         self.context_bar = Panel()
+        self.context_bar.setObjectName("reductionContextBar")
         self.context_bar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
         row = QtWidgets.QHBoxLayout(self.context_bar)
         row.setContentsMargins(8, 6, 8, 6)
