@@ -505,7 +505,7 @@ velocities, timestamps and RMS. The Desktop reader refused both versions
 of the synthetic file because it requires defined Doppler terms. The
 existing SALSA reader opened both synthetic products and their scientific
 readback matched. This executed Desktop's data reader. Interactive Desktop
-and independent physical review are covered by the pending manual validation.
+and independent physical review are separate verification.
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -561,7 +561,17 @@ single model selection per batch, warning transfer, and ownership adoption
 on the GUI thread after success. Preserve sequence and overwrite rules on
 collisions, CLI flags and the existing result and review projections.
 
-### Maintainer manual scientific validation — pending
+### Maintainer manual scientific validation
+
+The maintainer independently reduced four real RT4 observations in the
+previous release and on the integration branch. The observations were
+`cepa_596180666`, `g111p25_596359018`, `g30p398_575259877` and
+`g75p76_583310413`, covering different sky directions and observation
+epochs. The maintainer reported no noticeable differences in the resulting
+spectra. This completes the maintainer's manual scientific and usability
+validation for those reductions. Controlled numerical regression remains
+the evidence for identical effective decisions. Independent physical
+validation of the astronomical algorithms is a separate investigation.
 
 **Controlled comparison.** Reduce one frequency-switch archive and one
 on-off archive in the old SSDDR release and the integration branch. Use the
@@ -586,5 +596,203 @@ noise, profile shape and polarization. Different legitimate membership or
 continuum choices can yield different spectra. Investigate systematic
 differences and separate them from choice-dependent changes. Record the
 results and any unresolved issues under this heading. Historical agreement
-and automatic reader checks establish implementation compatibility. The
-maintainer's independent reductions remain pending.
+and automatic reader checks establish implementation compatibility.
+
+## S.6E.4 automatic, CLI and programmatic reduction
+
+The integration branch started at `3e1aed07373344e52bc8b31038ac5e4a79777a19`.
+The automated baseline used `1ac8829`, the immediately preceding S.6E.3
+science commit, with its locked environment. The intervening commit
+declared SSDDR 1.40 while the lock still identified the project as 1.31.
+Synchronizing that single editable-project entry restored locked installs
+with every dependency version retained. The source declaration, lock,
+clean SALSA checkout and installed VCS metadata agree on
+`9bcfc370b1d8a32a7430aea3436a55be73dcc3ea` with Git LFS enabled. The
+independent application reference remains `421f70b80b619b5427fa7eeb2994cce332c99934`.
+
+### Execution and ownership
+
+| Production call site | Operation and owner |
+| --- | --- |
+| `headless.manual_main`, `Workspace.reduce`, `programmatic.prepare_reduction` | SSDDR interprets the existing one-based CLI pair labels and accepts the legacy per-pair plan in archive order. Both plan and provider paths translate explicit one-based BBC slots and zero-based pair identities through `scan_decision` and `final_decision`. The app retains bounds, labels, validation and rejection policy. |
+| `dataContainter.apply_scan_proposal` | An original prepared row uses SALSA `reduce_scan` for repair, fitting and folding. Rejected rows are excluded and can still retain explicitly requested repairs for review. Existing edited rows and injected sessions use the shared SALSA array kernels for sequential edits. |
+| `dataContainter.stack_mean` and `apply_final_proposal` | One ordered collection of current typed contributions uses SALSA `stack_scans`. The same cached stack feeds final ONNX inference and SALSA `finish_stack`. `calibrate_final` constructs the saved polarization row from the unscaled result and the app's approved factor or lack of calibration. Custom axes and historical provenance use the shared SALSA kernels when a prepared-grid result cannot represent the application input. |
+| `clearStack`, `_science_product`, `exports.publish_reduced_fits` | Confirmation adopts the staged SALSA row. The existing `ReducedProduct` combines the circular rows with `ssddr_working_stokes_v2` and supplies the exclusive SALSA FITS writer. SSDDR retains unit and dimension gates, grid permission and warnings, staging, destination and ownership. |
+| `DecisionProvider`, `run_batch`, `headless.automatic_main` and the Qt automation worker | The app pins one bundle per batch, runs scan inference on the original circular pair rows and generates explicit decisions. The final model consumes each accepted circular stack in frequency-switch mode. On-off skips final inference. Thresholds, preprocessing, CPU providers, proposal policies and command-line defaults retain their existing contract. |
+
+Both automatic and explicit-plan execution drive SALSA's staged public
+API. Live final-model decisions depend on the accepted stack, and SSDDR
+retains a review record for each polarization. This route releases each
+scan fit trace as it goes. The complete SALSA `reduce_observation` is used
+as an independent composition check on the same prepared input. The
+application keeps original model proposals when scientific support causes
+automatic rejection or skips final edits. The effective decisions, labels
+and reason continue to drive the existing review.
+
+The prepared view borrows the protected RAW pair buffers. The active
+proposal phase retains typed contributions and their immutable sample
+views. Confirmation retains the accepted samples, applied repairs, original
+mean, unscaled final and edited checkpoints, calibrated rows and recorded
+decisions. It releases per-scan traces and typed stack bookkeeping. Draft
+edits reuse the saved inputs and the peer polarization. Retained automatic
+results open for review without RAW preparation or calibration replay.
+The GUI worker hands off the published result to the main thread. The
+sequential queue drops its reference to each processed entry, so the
+headless callback can release a published session while the path and owner
+remain in the workspace ledger. No file identity or archive protection
+depends on the lifetime of a scientific candidate.
+
+Cancellation checks stay with the app around scan inference batches,
+scientific decisions, final polarization confirmation and FITS publication.
+The pre-publication check runs after scientific serialization and before
+atomic link or replace. A cancelled or failed candidate leaves previous
+products and owners available. Batch tests exercise cancellation,
+overwrite collisions, isolated candidates, main-thread adoption, manual
+review and revision. Individual native calls complete before the next
+checkpoint.
+
+### Verification
+
+- The extended [frozen production replay](../scripts/verify_salsa_final_reference.py)
+  compares scan masks, coefficients, evaluated and interpolated rows,
+  residual diagnostics, membership and ordering, stack means, final fit
+  diagnostics, per-pol calibration, typed FITS cards and SALSA readback
+  on all five existing S.6D cases. It runs the factory-decision
+  fixture through the provider workflow and the other cases through
+  explicit plans. Both matched dispatch modes passed. Direct SALSA
+  `reduce_observation` on the same prepared inputs produced the same
+  circular rows, working Stokes, calibration decisions and FITS bytes as
+  SSDDR. The only historical FITS differences were the installed SSDDR
+  producer version and the same accepted `DOPP_VSU` variation recorded in
+  S.6E.3. All five used the SALSA writer, including the 64-channel
+  mismatched-grid case.
+- [Live inference capture](../scripts/capture_salsa_automatic_inference.py)
+  used the factory 0.1.0 bundle, CPU ONNX Runtime 1.32.0, batch size four,
+  BBCs 3/2 and matching locked NumPy, RAW and astronomy inputs. The frozen
+  SSDDR source, S.6E.3 and S.6E.4 agreed exactly for raw inference inputs,
+  normalized tensors, logits, probabilities, mapped labels, proposed
+  bounds, effective decisions, accepted contributions, stack means and
+  final spectra on the real frequency-switch and on-off archives. The
+  ten tensors per observation came from scan and final models for
+  frequency switch and only the scan model for on-off. Accepted memberships
+  were 15/15 and 20/20 per polarization, respectively. All four SALSA
+  readback rows, native velocities and RMS matched. The working-V check
+  used the authorized half-difference. FITS bytes from live runs differed
+  only in the SSDDR producer version.
+- The compiled tagged RT4SV++ Desktop 2.10 data reader returned identical
+  reports for both live historical/new FITS pairs. This exercised the
+  data reader. The interactive Desktop application and startup on other
+  operating systems remain separate verification.
+- Real offscreen GUI automatic and headless automatic runs used the same
+  typed stack, finish and calibration operations once per polarization
+  and produced the same FITS. Instrumented real explicit headless runs
+  prepared RAW once and called the SALSA writer once. Separate processes
+  with PyQt6 blocked and no display exercised help, the module
+  `--headless` entry point, explicit manual factors, uncalibrated
+  frequency-switch and on-off reduction, local strict and endpoint
+  table calibration, duplicate input, overwrite and local model selection.
+  Real explicit CLI products also matched the frozen source when given the
+  same inputs and options, with the producer version card excepted.
+  GUI `--nocal`, progress, exit codes and lifecycle remain covered by
+  application regression tests. Automatic table modes still require the
+  requested table coverage policy. Intentional K processing supports
+  missing resources, including 22 GHz.
+- The normal locked SSDDR suite passed 398 tests at S.6E.3 and 399 tests
+  at S.6E.4, with one PowerShell-dependent skip and 168 established RAW
+  ACF warnings on each. All observational prerequisites and the legacy
+  numerical revision were available. Both Qt themes were exercised
+  offscreen. The fractional-scale geometry observations from S.6E.3
+  remain relevant to the platform gate.
+- The installed SALSA dependency passed 173 tests with two established
+  expected failures and 36 known RAW ACF warnings using the manifest-pinned
+  phase-2 RAW boundary files from SSDDR `c44cf546`. Two current-writer
+  checks skipped in that fixture tree and both passed separately against
+  the integration branch. The two RAW boundary checksum failures observed
+  when pointing those tests at newer SSDDR revisions resolved with the
+  exact manifest inputs. The expected failures cover RAW pair validation
+  and concurrent JSON writing.
+- The locked source archive and wheel built, and the wheel installed
+  outside the checkout with the same SALSA pin. The installed distribution
+  passed dependency checks, CLI help and the existing smoke checks for
+  themes, icons, branding, calibration declarations and factory models.
+  A Qt-blocked live reduction from the wheel produced the same
+  frequency-switch FITS as the editable installation.
+
+Run the live capture from a matched locked environment for each revision.
+Point the historical Python import at the archived frozen source and use
+`--historical-working-v` only there. Compare `evidence.json` byte for byte
+and compare FITS with the producer version exception.
+
+### Automatic and headless measurements
+
+The measurements used CPython 3.12.16, NumPy 2.4.2, Astropy 7.2.0, ONNX
+Runtime 1.32.0 and CPU factory bundle 0.1.0. Two warmups preceded five
+timed reductions per mode on one pinned Intel Core i5-11400F logical CPU
+with one BLAS thread, cached IERS B/DE430 and a reused model snapshot.
+The inputs were `g30p398_20160517` in frequency switch and
+`g111p25_20170318` in on-off, using BBCs 3/2. Automatic used the factory
+policy with batch size four and no calibration. Explicit used the first
+and last pair, degree one and manual factors of 1 and 1.25. The timings
+cover the headless batch or explicit reduction from RAW through atomic
+replacement. They exclude GUI rendering, process startup and bundle
+loading. Scan science includes the application decision projection.
+Stack timing includes cached accesses. The final kernel and factor
+application were measured independently of inference and serialization.
+
+| Median stage, ms | Frequency-switch automatic, before → after | On-off automatic, before → after | Frequency-switch explicit, before → after | On-off explicit, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| RAW load and preparation | 405.46 → 422.15 | 558.64 → 599.74 | 408.42 → 431.09 | 557.79 → 555.94 |
+| Scan model | 39.02 → 39.64 | 51.30 → 54.37 | — | — |
+| Scan reduction | 28.03 → 29.29 | 36.88 → 38.16 | 1.25 → 1.63 | 1.29 → 1.63 |
+| Stack | 0.195 → 0.284 | 0.311 → 0.420 | 0.063 → 0.110 | 0.073 → 0.111 |
+| Final model | 1.697 → 1.712 | — | — | — |
+| Final science | 0.832 → 0.845 | 0.042 → 0.039 | 0.035 → 0.031 | 0.038 → 0.034 |
+| Calibration application | 0.006 → 0.005 | 0.006 → 0.005 | 0.036 → 0.028 | 0.036 → 0.030 |
+| FITS serialization | 5.074 → 5.215 | 4.652 → 4.857 | 4.566 → 4.872 | 4.706 → 4.926 |
+| Publication excluding serialization | 0.187 → 0.191 | 0.187 → 0.217 | 0.167 → 0.188 | 0.165 → 0.175 |
+| Complete observation | 487.95 → 506.66 | 660.95 → 717.43 | 416.08 → 439.52 | 565.66 → 564.33 |
+
+End-to-end variation was concentrated in RAW loading, whose code and call
+count were unchanged. A second sequence on the same host measured
+frequency-switch automatic at 487.88 → 487.12 ms and on-off explicit at
+558.86 → 601.68 ms, with RAW time moving with the total. The staged scan
+and stack overhead in the pinned run was about 1.4 ms per automatic
+observation. Every run prepared RAW and serialized FITS exactly once.
+
+Separate three-reduction `tracemalloc` sequences measured peaks of
+14.66 → 14.63 MiB and 19.89 → 19.82 MiB for automatic frequency switch and
+on-off. Explicit peaks were 7.91 and 10.52 MiB in both revisions. Traced
+retention after the sequences was 0.09–0.17 MiB, with about 0–8 MiB of
+process RSS growth after collection across the four warm profiles.
+The timing harness held the model snapshot throughout. All ten candidate
+references in each workload became unreachable. A multi-item regression
+also verifies that the headless callback's first completed session is
+released before loading the next archive and that overwrite still
+transfers ownership.
+
+### Compatibility inventory for S.6F
+
+| Remaining code | Callers, SALSA counterpart and removal gate |
+| --- | --- |
+| `numerics.channel_mask`, `interpolate_channels`, `effective_fit_mask`, `polynomial_baseline`, `fit_scan_residual`, `fit_rms`, `edge_rms` | No SSDDR production numerical caller. Unit plan and reduction tests still exercise the legacy mask/fit control and use the legacy support error. Corresponding functions live in `ncu_salsa_rt4.reduction`. Retire redundant implementation after preserving the independent test control, which includes the frozen source and references. |
+| `numerics.DEFAULT_EDGE_FRACTION`, `validate_edge_fraction`, `BaselineSupportError` | `headless`, `review`, `automation`, `dataClass`, `programmatic` and the SALSA adapter use policy, input validation or error translation. Preserve the app default and validation contract. Remove a compatibility alias only after its consumers use an agreed exception and boundary. |
+| `observation.frequency_grid_mhz`, `dataClass._frequency_grid` and `__generateVelTab` | Legacy/injected-container and test access, including observational and GUI grid comparisons. Prepared RAW production uses SALSA `reduction_grid` via `prepare_observation`. Remove the equivalent implementation after reviewing direct compatibility callers. |
+| `caltabClass.caltab` and `dataClass.findCalCoefficients` | The GUI uses coverage/factor projections and the app uses the band selection, paths and snapshot record. `coefficient`, `findCoeffs`, `provenance`, legacy epoch getters and table save are compatibility utilities also exercised by calibration and session tests. Lookup delegates to SALSA `table_calibration` and parsing to `CalibrationBand`. Keep acquisition, cache, application availability, warnings and resource identity. The legacy `finalFitRes` setter's inverse scaling is limited to new pre-scaled compatibility arrays. |
+| `exports.write_fits`, `primary_hdu`, `add_spectral_header`, `format_coordinates` | Reached by `dataClass._write_fits` for rows of 50 channels or fewer, injected non-increasing grids or pre-scaled rows without prepared metadata, and applied table provenance lacking an equivalent original SALSA snapshot or matching coordinate binding. Unit/programmatic and workspace compatibility fixtures exercise these inputs. The public replacement is `write_reduced_fits` for the supported writable profile. Removal requires an explicit support decision or a SALSA interface for those domains. Failed SALSA writes never select this compatibility path. |
+| `getFinalPols` and scientific adapters | Normal confirmed rows use `ReducedProduct.stokes`. Compatibility arrays also use the SALSA `stokes_from_circular` kernel. There is no separate Stokes calculation. Retain the grid and K/Jy policies, result projection, ordered proposal application, cancellation, app errors, atomic publication and independent review. |
+
+### S.6E.5 handoff
+
+Verify `WorkspaceHistory` restoration of retained completed entries, file
+identity and ownership, and review of live automatic results with saved
+provenance, BBCs and independent drafts. Distinguish recent-workspace
+metadata restored from disk from review data held by a live session.
+Use lock revision `9bcfc370b1d8a32a7430aea3436a55be73dcc3ea` for standalone
+packaging. Check the installed wheel and PyInstaller onedir discovery
+of SALSA modules and metadata, local IERS B/DE430 readiness, calibration
+configuration and cache import, both factory ONNX files, and no-display
+headless startup. Exercise the supported Linux, Windows and macOS targets
+with their native dependencies, including Intel macOS's ONNX Runtime
+1.23.2. Verify reader and app startup, publication and review on a clean
+user profile. Cross-platform installer and interactive desktop checks
+remain the S.6E.5 gate.

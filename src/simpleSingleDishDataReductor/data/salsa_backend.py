@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
-from ncu_salsa_rt4 import reduction
+from ncu_salsa_rt4 import programmatic, reduction
 from ncu_salsa_rt4.calibration import (
     Calibration, manual_calibration, no_calibration, parse_calibration_snapshot,
 )
@@ -64,6 +64,13 @@ def finalize_row(axis, mean, decision: FinalDecision, *, retain_interpolation: b
     try:
         return reduction.finalize_spectrum(axis, mean, rfi_ranges=decision.rfi_ranges,
                                            baseline=decision.baseline, retain_interpolation=retain_interpolation)
+    except reduction.BaselineSupportError as exc:
+        raise BaselineSupportError(str(exc)) from exc
+
+
+def finish_proposed_stack(stack, decision: FinalDecision):
+    try:
+        return programmatic.finish_stack(stack, decision)
     except reduction.BaselineSupportError as exc:
         raise BaselineSupportError(str(exc)) from exc
 

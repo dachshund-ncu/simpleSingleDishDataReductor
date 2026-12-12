@@ -1,6 +1,6 @@
 """Data retained when a polarization is finalized."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -102,6 +102,8 @@ class PolarizationReview:
     original_final_input: tuple[int, np.ndarray] | None
     final_fit_trace: FinalFitTrace | None
     calibrated: "CalibratedSpectrum | None" = None
+    original_scan_proposals: dict[int, ScanProposal] = field(default_factory=dict)
+    original_final_proposal: FinalProposal | None = None
 
 
 @dataclass(frozen=True)

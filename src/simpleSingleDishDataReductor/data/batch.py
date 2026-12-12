@@ -1,5 +1,6 @@
 """Sequential experimental automation shared by the GUI worker and headless CLI."""
 
+from collections import deque
 from dataclasses import dataclass, replace
 from threading import Event
 
@@ -51,7 +52,8 @@ class BatchResult:
 
 def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
     """Run one candidate at a time and report failures without stopping later work."""
-    entries = tuple(workspace.entries.values())
+    queue = deque(workspace.entries.values())
+    total = len(queue)
     completed = failed = 0
 
     def checkpoint():
@@ -65,7 +67,7 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
 
     provider = DecisionProvider(options.policy, batch_size=options.batch_size, checkpoint=checkpoint)
     bundle = model_error = None
-    if entries:
+    if queue:
         try:
             checkpoint()
             bundle = provider.prepare_models()
@@ -73,15 +75,16 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             return BatchResult(completed, failed, True)
         except Exception as exc:
             model_error = str(exc) or type(exc).__name__
-    for number, entry in enumerate(entries, start=1):
+    for number in range(1, total + 1):
         if cancelled.is_set():
             return BatchResult(completed, failed, True)
+        entry = queue.popleft()
         percent_done = 0
 
         def progress(percent, message, outcome=None, product_identity=None):
             nonlocal percent_done
             percent_done = percent
-            report(BatchUpdate(entry, number, len(entries), percent, message, outcome, product_identity))
+            report(BatchUpdate(entry, number, total, percent, message, outcome, product_identity))
 
         provider.config = (
             replace(options.policy, use_calibration_tables=entry.calibrate, use_nearest_calibration=False)

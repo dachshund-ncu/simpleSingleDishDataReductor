@@ -14,11 +14,25 @@ from astropy.config import set_temp_cache, set_temp_config
 from astropy.io import fits
 from astropy.utils import data, iers
 import numpy as np
-from ncu_salsa_rt4 import NativeSpectrum, reduced_fits, reduction
+from ncu_salsa_rt4 import NativeSpectrum, programmatic, reduced_fits, reduction
 
 from simpleSingleDishDataReductor.data import dataClass
 from simpleSingleDishDataReductor.data.programmatic import load_session
+from simpleSingleDishDataReductor.data.salsa_backend import polarization_plan
 from simpleSingleDishDataReductor.data.workspace import Workspace
+
+
+class FrozenProvider:
+    use_calibration_tables = False
+
+    def __init__(self, plans):
+        self.plans = dict(zip(("LHC", "RHC"), plans, strict=True))
+
+    def propose_scans(self, session):
+        return self.plans[session.selection.polarization].scans
+
+    def propose_final(self, session):
+        return self.plans[session.selection.polarization].final
 
 
 def compare_fits(actual, historical, product, compare_records):
@@ -59,19 +73,38 @@ def compare_fits(actual, historical, product, compare_records):
     return sorted(differences)
 
 
-def verify_case(session, decision, arrays, final_results, exact):
+def verify_case(session, decision, arrays, scan_results, final_results, exact):
     product = session._combined_product
     assert product is not None
     i, v, _, _ = session.getFinalPols()
     exact(i, arrays["final.stokes_i"])
     exact(v, arrays["final.stokes_v_writer_convention"] / 2)
     assert product.stokes.convention == "ssddr_working_stokes_v2"
+    offset = 0
     for (pol, review), (axis, reduced), row in zip(session.polarization_reviews.items(), final_results,
-                                                  (product.lhc, product.rhc), strict=True):
+                                                 (product.lhc, product.rhc), strict=True):
         settings = decision["effective"][pol]
         assert review.bbc == row.bbc_slot == settings["bbc"]
         assert review.accepted == tuple(settings["acceptance_order_zero_based"])
         assert review.decisions == tuple(settings["statuses"])
+        count = len(review.decisions)
+        for index, scan in enumerate(scan_results[offset:offset + count]):
+            key = f"{pol}.scan.{index}"
+            assert scan.pair.index == index
+            exact(scan.edit_mask, arrays[f"{key}.edit_mask"])
+            if f"{key}.after_interpolation" in arrays:
+                exact(scan.interpolated, arrays[f"{key}.after_interpolation"])
+            assert (scan.fit is not None) == settings["scans"][index]["accepted"]
+            if scan.fit is not None:
+                fit = scan.fit.fit
+                for field in ("mask", "coefficients", "baseline", "rank", "singular_values", "rcond"):
+                    frozen_field = "fit_mask" if field == "mask" else field
+                    exact(getattr(fit, field), arrays[f"{key}.{frozen_field}"])
+                if f"{key}.unfolded_residual" in arrays:
+                    exact(fit.residual, arrays[f"{key}.unfolded_residual"])
+                exact(scan.preview_rms, arrays[f"{key}.preview_fit_rms"])
+                exact(scan.contribution_rms, arrays[f"{key}.residual_rms"])
+        offset += count
         exact(np.stack(review.residuals), arrays[f"{pol}.stack.residuals"])
         exact(review.mean, arrays[f"{pol}.stack.mean"])
         exact(row.grid.velocity_kms, axis)
@@ -90,6 +123,26 @@ def verify_case(session, decision, arrays, final_results, exact):
         exact(row.rms, arrays[f"{key}.rms"])
         exact(row.snr, arrays[f"{key}.snr"])
         assert row.spectrum.calibration.factor == settings["final"]["coefficient"]
+
+
+def compare_direct_product(path, session, plans, decision, allow_mismatch, exact):
+    prepared = session.prepared_observation
+    left, right = tuple(
+        polarization_plan(prepared, bbc, plan, accepted_order=settings["acceptance_order_zero_based"])
+        for bbc, plan, settings in zip(session.bbcs_used, plans, decision["effective"].values(), strict=True)
+    )
+    direct = programmatic.reduce_observation(prepared, programmatic.ReductionPlan(left, right, allow_mismatch)).product
+    app = session._combined_product
+    exact(direct.stokes.i, app.stokes.i)
+    exact(direct.stokes.v, app.stokes.v)
+    for expected, actual in ((direct.lhc, app.lhc), (direct.rhc, app.rhc)):
+        exact(expected.spectrum.samples, actual.spectrum.samples)
+        exact(expected.spectrum.unscaled.samples, actual.spectrum.unscaled.samples)
+        assert expected.spectrum.calibration == actual.spectrum.calibration
+    with TemporaryDirectory(dir=path.parent) as temp:
+        direct_path = Path(temp) / path.name
+        reduced_fits.write_reduced_fits(direct, direct_path, producer_release=version("simpleSingleDishDataReductor"))
+        assert path.read_bytes() == direct_path.read_bytes()
 
 
 def main():
@@ -126,12 +179,19 @@ def main():
                 session = load_session(archive, case["on_off"], False, case["bbcs"])
             session.replace_calibration_tables(tables)
             decision = read_json(args.replay / f"{name}.json")
+            scan_results = []
             final_results = []
             finalize = reduction.finalize_spectrum
+            reduce_scan = programmatic.reduce_scan
 
-            def observe(axis, mean, **kwargs):
+            def observe_final(axis, mean, **kwargs):
                 result = finalize(axis, mean, **kwargs)
                 final_results.append((axis, result))
+                return result
+
+            def observe_scan(*args, **kwargs):
+                result = reduce_scan(*args, **kwargs)
+                scan_results.append(result)
                 return result
 
             with np.load(args.replay / f"{name}.npz", allow_pickle=False) as arrays:
@@ -146,15 +206,24 @@ def main():
                         plans[j] = replace(plan, final=replace(plan.final, calibration=source))
                 workspace = Workspace(args.output, calibrate=False)
                 (entry,), _ = workspace.add([archive], on_off=case["on_off"], bbcs=case["bbcs"])
-                with (patch.object(reduction, "finalize_spectrum", side_effect=observe),
+                allow_mismatch = case.get("allow_grid_mismatch", False)
+                provider = FrozenProvider(plans) if case.get("capture_factory_decisions") else None
+                with (patch.object(reduction, "finalize_spectrum", side_effect=observe_final),
+                      patch.object(programmatic, "reduce_scan", side_effect=observe_scan),
+                      patch.object(programmatic, "stack_scans", wraps=programmatic.stack_scans) as stack,
+                      patch.object(programmatic, "finish_stack", wraps=programmatic.finish_stack) as finish,
+                      patch.object(programmatic, "calibrate_final", wraps=programmatic.calibrate_final) as calibrate,
                       patch.object(dataClass, "write_fits", side_effect=AssertionError("Legacy FITS writer ran")),
                       patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer):
-                    result = workspace.reduce(entry, plans, destination=args.output / f"{name}.fits",
-                                              allow_grid_mismatch=case.get("allow_grid_mismatch", False),
+                    result = workspace.reduce(entry, None if provider else plans, provider=provider,
+                                              destination=args.output / f"{name}.fits", allow_grid_mismatch=allow_mismatch,
                                               loader=lambda *_: session)
                 assert writer.call_count == 1 and len(final_results) == 2
+                assert len(scan_results) == 2 * len(session.prepared_observation.pairs)
+                assert stack.call_count == finish.call_count == calibrate.call_count == 2
                 assert workspace.product_owner(result) == entry.id
-                verify_case(session, decision, arrays, final_results, exact)
+                verify_case(session, decision, arrays, scan_results, final_results, exact)
+                compare_direct_product(result, session, plans, decision, allow_mismatch, exact)
             cards = compare_fits(result, args.replay / result.name, session._combined_product, compare_records)
             print(f"{name}: exact science and FITS payload, differing cards {cards}", flush=True)
 

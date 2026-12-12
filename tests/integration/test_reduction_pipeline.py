@@ -1068,9 +1068,31 @@ def test_mixed_mode_workspace_matches_independent_reductions(local_observation_e
 
 
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
-def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog):
+def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog, monkeypatch):
+    from ncu_salsa_rt4 import programmatic, reduced_fits
+
+    from simpleSingleDishDataReductor.data import dataClass
     from simpleSingleDishDataReductor.headless import main
 
+    prepared_inputs = []
+    reduce_scan = programmatic.reduce_scan
+    write = reduced_fits.write_reduced_fits
+    products = []
+
+    def observe_scan(prepared, *args, **kwargs):
+        prepared_inputs.append(prepared)
+        return reduce_scan(prepared, *args, **kwargs)
+
+    def observe_write(product, path, **kwargs):
+        products.append(product)
+        return write(product, path, **kwargs)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The legacy writer ran on a supported observation.")
+
+    monkeypatch.setattr(programmatic, "reduce_scan", observe_scan)
+    monkeypatch.setattr(reduced_fits, "write_reduced_fits", observe_write)
+    monkeypatch.setattr(dataClass, "write_fits", unexpected)
     output = local_observation_environment / "headless.fits"
     args = [str(ROOT / "tests" / archive), str(output), "--accept", "1", str(pairs),
             "--baseline", "10", "824", "--baseline", "1224", "2872", "--allow-grid-mismatch"]
@@ -1078,6 +1100,11 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
         args.append("--onoff")
     with caplog.at_level("INFO"):
         assert main(args) == 0
+    assert len(prepared_inputs) == 2 * pairs
+    assert all(prepared is prepared_inputs[0] for prepared in prepared_inputs)
+    [product] = products
+    assert product.stokes.convention == "ssddr_working_stokes_v2"
+    np.testing.assert_array_equal(product.stokes.v, (product.rhc.spectrum.samples - product.lhc.spectrum.samples) / 2)
     assert f"Accepted 2 of {pairs}" in caplog.text
     with fits.open(output) as hdus:
         assert hdus[1].header["NAXIS2"] == channels
@@ -1136,6 +1163,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
 ):
     from time import monotonic
 
+    from ncu_salsa_rt4 import programmatic, reduced_fits
     from PyQt6 import sip
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
@@ -1143,8 +1171,27 @@ def test_automatic_gui_and_cli_exact_equivalence(
     from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
+    from simpleSingleDishDataReductor.data import dataClass
     from simpleSingleDishDataReductor.headless import main
 
+    calls = []
+
+    def watch(module, name):
+        original = getattr(module, name)
+
+        def observe(*args, **kwargs):
+            calls.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, observe)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The legacy writer ran on a supported observation.")
+
+    for name in ("stack_scans", "finish_stack", "calibrate_final"):
+        watch(programmatic, name)
+    watch(reduced_fits, "write_reduced_fits")
+    monkeypatch.setattr(dataClass, "write_fits", unexpected)
     directory = local_observation_environment
     gui_dir = directory / "gui"
     gui_dir.mkdir()
@@ -1202,6 +1249,8 @@ def test_automatic_gui_and_cli_exact_equivalence(
         args.append("--onoff")
     with caplog.at_level("INFO"):
         assert main(args) == 3
+    one_polarization = ["stack_scans", "finish_stack", "calibrate_final"]
+    assert calls == (one_polarization * 2 + ["write_reduced_fits"]) * 2
     assert "Completed 1, failed 1" in caplog.text
     assert "Publishing FITS" in caplog.text
     assert failed_input.name in caplog.text

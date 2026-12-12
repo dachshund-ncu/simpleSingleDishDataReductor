@@ -63,11 +63,18 @@ def test_automatic_fit_rejects_edge_only_support(candidate, stage):
             prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
         assert not session.scansInStack
         assert session.scan_proposal(0).labels == (0,) + (2,) * 14 + (0,)
+        review = session._polarization_review()
+        assert not review.scan_proposals[0].accepted
+        assert review.original_scan_proposals[0].accepted
+        assert review.original_scan_proposals[0].reason == ""
     else:
         prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
         assert session.final_fit_trace is None
         assert "after edge exclusion" in session.final_proposal.reason
         assert session.final_proposal.labels == (0,) + (2,) * 6 + (0,)
+        review = session._polarization_review()
+        assert review.original_final_proposal.baseline is not None
+        assert review.final_proposal.baseline is None
         np.testing.assert_array_equal(session.finalFitRes, session.stack_mean())
 
 
@@ -261,6 +268,46 @@ def test_cancellation_after_serialization_keeps_fits_unpublished(candidate, tmp_
     assert workspace.product_owner(destination) is None
     assert not destination.exists()
     assert len(staging) == 1 and not staging[0].exists()
+
+
+def test_batch_releases_headless_candidate_between_items(candidate, tmp_path, monkeypatch):
+    from threading import Event
+    from weakref import ref
+
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import load_session
+
+    def predict(rows):
+        labels = np.zeros(rows.shape, dtype=np.intp)
+        return np.eye(4)[labels]
+
+    model = SimpleNamespace(identity=None, predict=predict)
+    monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
+        *args, **kwargs, scan_model=model, final_model=model,
+    ))
+    workspace = Workspace(tmp_path)
+    workspace.add([candidate, tmp_path / "second.tar.bz2"], on_off=True, bbcs=(3, 2))
+    refs = []
+    owners = []
+
+    def loader(*args):
+        assert all(previous() is None for previous in refs)
+        session = load_session(*args)
+        refs.append(ref(session))
+        return session
+
+    def report(update):
+        if update.outcome == "completed":
+            owners.append((update.entry.fits_path, update.entry.id))
+            workspace.remove(update.entry)  # Match headless automatic reporting.
+
+    options = batch.AutomationOptions(policy=DecisionConfig(scan_order=1), force_overwrite=True)
+    result = batch.run_batch(workspace, options, cancelled=Event(), report=report, loader=loader)
+    assert result == batch.BatchResult(2, 0, False)
+    assert all(previous() is None for previous in refs)
+    assert owners[0][0] == owners[1][0]
+    assert workspace.product_owner(owners[1][0]) == owners[1][1]
 
 
 @pytest.mark.parametrize("historical", [False, True])

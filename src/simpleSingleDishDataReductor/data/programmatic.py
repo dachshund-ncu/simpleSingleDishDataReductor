@@ -62,7 +62,7 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
                     raise
                 session.apply_scan_proposal(index, replace(
                     proposal, accepted=False, rfi=(), reason=f"Fit support: {exc}",
-                ))
+                ), original=proposal)
         if provider is not None and not session.scansInStack:
             raise NoAcceptedScans(pol, [session.scan_proposal(i) for i in range(count)])
         checkpoint()
@@ -76,7 +76,8 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
                 raise
             session.apply_final_proposal(replace(
                 final, baseline=None, rfi=(), reason=f"Final edits skipped: {exc}",
-            ))
+            ), original=final)
+        checkpoint()
         if pol == "LHC":
             session.clearStack(pol)
     return mismatch
