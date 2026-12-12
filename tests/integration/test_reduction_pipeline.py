@@ -140,11 +140,11 @@ def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
     product = compact.product
     prepare_reduction(session, plans)
     session.clearStack("RHC")
-    legacy_i, legacy_v, legacy_lhc, legacy_rhc = session.getFinalPols()
-    np.testing.assert_array_equal(product.lhc.spectrum.samples, legacy_lhc)
-    np.testing.assert_array_equal(product.rhc.spectrum.samples, legacy_rhc)
-    np.testing.assert_array_equal(product.stokes.i, legacy_i)
-    np.testing.assert_array_equal(product.stokes.v, legacy_v / 2)
+    actual_i, actual_v, actual_lhc, actual_rhc = session.getFinalPols()
+    np.testing.assert_array_equal(product.lhc.spectrum.samples, actual_lhc)
+    np.testing.assert_array_equal(product.rhc.spectrum.samples, actual_rhc)
+    np.testing.assert_array_equal(product.stokes.i, actual_i)
+    np.testing.assert_array_equal(product.stokes.v, actual_v)
     assert np.shares_memory(prepared.pair(2).row(3), session.obs.mergedScans[2].pols)
 
 

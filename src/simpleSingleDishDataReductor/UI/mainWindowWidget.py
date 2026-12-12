@@ -35,7 +35,6 @@ from astropy.io.fits import VerifyError
 import functools as fctls
 from simpleSingleDishDataReductor.data.calibration_cache import CHECK_INTERVAL, RETRY_INTERVAL, CalibrationCache
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
-from simpleSingleDishDataReductor.data.numerics import channel_mask
 from simpleSingleDishDataReductor.data.exports import fits_filename, observation_stem
 from simpleSingleDishDataReductor.data.review import BaselineSettings
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
@@ -1495,6 +1494,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         return message
 
     def __show_final_spectrum(self, *, autorange=True):
+        from ncu_salsa_rt4.reduction import channel_mask
+
         pol = 'LHC' if self.lhcReduction else 'RHC'
         coefficient = self.data.applied_coefficients[pol]
         available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC

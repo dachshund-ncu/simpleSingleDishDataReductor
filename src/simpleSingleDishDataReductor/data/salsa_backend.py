@@ -60,6 +60,41 @@ def final_decision(proposal: FinalProposal) -> FinalDecision:
     return FinalDecision(fit, proposal.rfi)
 
 
+def finalize_row(axis, mean, decision: FinalDecision, *, retain_interpolation: bool = True):
+    try:
+        return reduction.finalize_spectrum(axis, mean, rfi_ranges=decision.rfi_ranges,
+                                           baseline=decision.baseline, retain_interpolation=retain_interpolation)
+    except reduction.BaselineSupportError as exc:
+        raise BaselineSupportError(str(exc)) from exc
+
+
+def fit_final_row(axis, samples, settings: BaselineSettings):
+    mask = reduction.channel_mask(axis.size, settings.bounds, inclusive=False)
+    try:
+        return reduction.fit_baseline(axis, samples, mask, settings.order, edge_fraction=settings.edge_fraction)
+    except reduction.BaselineSupportError as exc:
+        raise BaselineSupportError(str(exc)) from exc
+
+
+def applied_calibration(factor, source):
+    """Use a snapshot-backed decision when its saved factor is still current."""
+    if factor is None:
+        return no_calibration()
+    decision = source.scientific if source is not None else None
+    return decision if decision is not None and decision.factor == factor else manual_calibration(factor)
+
+
+def retains_fits_provenance(calibration, source):
+    """Check whether SALSA can serialize the original application provenance."""
+    if source is None or (source.method == "MANUAL" and source.epochs is None):
+        return True
+    table = calibration.table
+    return table is not None and (
+        calibration.method, table.curve.identity, table.curve.checksum, table.band.generation,
+        table.epochs, table.observation_mjd,
+    ) == (source.method, source.table, source.checksum, source.generation, source.epochs, source.observation_mjd)
+
+
 def table_calibration_decision(snapshot: Mapping, *, use_nearest: bool) -> TableCalibration:
     """Use a complete app-owned cache snapshot with an explicit endpoint choice."""
     if type(use_nearest) is not bool:
@@ -83,7 +118,10 @@ def calibration_decision(
     if factor is None:
         return no_calibration(reason=uncalibrated_reason)
     if provenance is not None and provenance.method != "MANUAL":
-        raise ValueError("Reusing an applied table factor requires its original calibration snapshot.")
+        decision = applied_calibration(factor, provenance)
+        if not retains_fits_provenance(decision, provenance):
+            raise ValueError("Reusing an applied table factor requires its original calibration snapshot.")
+        return decision
     return manual_calibration(factor)
 
 

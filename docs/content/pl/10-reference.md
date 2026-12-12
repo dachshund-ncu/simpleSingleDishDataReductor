@@ -60,5 +60,5 @@ Podstawowe skróty są dostępne w **Help → Keyboard shortcuts…**. Tabela po
 | **Częstotliwość spoczynkowa** | Laboratoryjna częstotliwość przejścia używana do interpretacji osi prędkości. |
 | **RFI** | Zakłócenia radiowe. Wąskie zakłócenia można interpolować, a silne lub pokrywające się z linią mogą wymagać odrzucenia skanu. |
 | **RMS i SNR** | Pierwiastek średniej kwadratowej rozrzutu i stosunek sygnału do szumu. Pomagają ocenić jakość skanu. |
-| **Stokes I i V** | W SSDDR I to średnia LHC i RHC, a V to RHC minus LHC. |
+| **Stokes I i V** | I to średnia LHC i RHC, a V to `(RHC − LHC) / 2`. |
 | **Tsys** | Temperatura systemowa, wskazująca na szum odbiornika i otoczenia. |

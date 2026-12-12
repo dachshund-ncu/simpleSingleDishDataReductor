@@ -99,7 +99,8 @@ current run. **Reset reduction** discards retained work and unlocks entry
 settings while retaining the exported FITS file.
 
 FITS uses the LHC reference grid for the shared axes and combines
-corresponding channels into Stokes I and V. Manual reduction warns about
+corresponding channels into Stokes I = (LHC + RHC) / 2 and
+V = (RHC − LHC) / 2. Manual reduction warns about
 equal-size grid mismatches. Headless reduction requires explicit permission
 for those mismatches. Incompatible dimensions or mixed K and Jy prevent a
 combined FITS export. Revisions replace a published result only after the

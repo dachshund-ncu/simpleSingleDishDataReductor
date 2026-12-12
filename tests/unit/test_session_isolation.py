@@ -177,10 +177,10 @@ def test_mutable_array_isolation(synthetic_sessions):
             assert not np.shares_memory(a, b)
     preserved = [snapshot(reducer) for reducer in sessions[1:]]
     scaled_reference = [group[-2].copy() for group in groups[1:]]
-    for array in groups[0][:2]:
+    for array in (*groups[0][:2], *groups[0][-2:]):
         with pytest.raises(ValueError, match="read-only"):
             array.flat[0] += 1000
-    for array in groups[0][2:]:
+    for array in groups[0][2:-2]:
         array.flat[0] += 1000
     for reducer, expected, group, scaled in zip(sessions[1:], preserved, groups[1:], scaled_reference):
         assert_state(snapshot(reducer), expected)

@@ -68,8 +68,25 @@ def write_json(filename: str | Path, payload: list | dict, *, overwrite=True) ->
     return publish(filename, write, overwrite=overwrite)
 
 
+def publish_reduced_fits(obs, product, *, destination=None, overwrite=True, before_publish=None) -> str:
+    from ncu_salsa_rt4.reduced_fits import write_reduced_fits
+
+    try:
+        release = version("simpleSingleDishDataReductor")
+    except PackageNotFoundError:
+        release = None
+
+    def write(path):
+        write_reduced_fits(product, path, producer_release=release)
+        if before_publish is not None:
+            before_publish()
+
+    return publish(destination if destination is not None else fits_filename(obs), write, overwrite=overwrite)
+
+
 def write_fits(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, matches,
                provenance=None, *, destination=None, overwrite=True, before_publish=None) -> str:
+    """Compatibility writer for legacy inputs outside SALSA's writer contract."""
     unit = 'K' if coefficients['LHC'] is None else 'Jy'
     columns = []
     for index, spectrum in enumerate(spectra, start=1):

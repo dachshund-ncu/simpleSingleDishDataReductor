@@ -181,6 +181,6 @@ class DecisionProvider:
             proposal = FinalProposal(baseline, rfi, labels=tuple(labels), model=identity, reason=note)
         if self.use_calibration_tables:
             lhc = session.selection.polarization == "LHC"
-            table, factor = session.findCalCoefficients(lhc, use_nearest=self.config.use_nearest_calibration)
-            proposal = replace(proposal, coefficient=factor, calibration=table.provenance(session.obs.mjd, lhc))
+            factor, source = session.table_calibration_proposal(lhc, use_nearest=self.config.use_nearest_calibration)
+            proposal = replace(proposal, coefficient=factor, calibration=source)
         return proposal

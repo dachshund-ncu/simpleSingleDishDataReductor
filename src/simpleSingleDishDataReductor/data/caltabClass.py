@@ -3,8 +3,12 @@
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from ncu_salsa_rt4.calibration import Calibration
 
 
 @dataclass(frozen=True)
@@ -18,6 +22,7 @@ class CalibrationProvenance:
     coverage: tuple[float, float] | None = None
     # Keep read-only samples from the applied snapshot available for review after a refresh.
     table_samples: tuple[np.ndarray, np.ndarray] | None = field(default=None, compare=False, repr=False)
+    scientific: "Calibration | None" = field(default=None, compare=False, repr=False)
 
 
 def frequency_bounds(bounds):
@@ -47,46 +52,33 @@ class caltab:
         table._initialize(label, bounds, [
             (member["text"], f"{label} {member['name']} ({member['url'] or member.get('local_path') or 'cached table'})")
             for member in members
-        ])
+        ], generation=generation)
         table.identities = tuple(f"{label}/{member['name']}" for member in members)
         table.checksums = tuple(member["sha256"] for member in members)
         table.generation = generation
         return table
 
-    def _initialize(self, label, bounds, sources):
+    def _initialize(self, label, bounds, sources, *, generation=None):
+        from ncu_salsa_rt4.calibration import CalibrationBand, InvalidCalibrationError
+
         if len(sources) != 2:
             raise ValueError("A complete LHC and RHC calibration pair is required")
         self.label = label
         self.freqRange = frequency_bounds(bounds)
-        self.lhcMJDTab, self.lhcCoeffsTab = self._load_polarization(*sources[0])
-        self.rhcMJDTab, self.rhcCoeffsTab = self._load_polarization(*sources[1])
+        band_label = label or "UNKNOWN"
+        try:
+            self.band = CalibrationBand(band_label, self.freqRange, lhc=sources[0][0], rhc=sources[1][0],
+                                        generation=generation)
+        except InvalidCalibrationError as exc:
+            message = str(exc)
+            for name, (_, origin) in zip(("CALTAB_L1", "CALTAB_R1"), sources, strict=True):
+                message = message.replace(f"{band_label}/{name}", origin)
+            raise ValueError(message) from exc
+        self.lhcMJDTab, self.lhcCoeffsTab = self.band.lhc.samples
+        self.rhcMJDTab, self.rhcCoeffsTab = self.band.rhc.samples
         self.identities = (None, None)
         self.checksums = (None, None)
         self.generation = None
-
-    @staticmethod
-    def _load_polarization(content, filename):
-        rows = [line for line in content.splitlines() if line.split('#', 1)[0].strip()]
-        if not rows:
-            raise ValueError(f"Empty calibration table: {filename}")
-        try:
-            epochs, coefficients = np.loadtxt(rows, usecols=(0, 1), unpack=True, ndmin=2)
-        except ValueError as exc:
-            raise ValueError(f"Calibration parsing failed for {filename}: {exc}") from exc
-        epochs += 50000.
-        if not np.isfinite(epochs).all():
-            raise ValueError(f"Calibration epochs must be finite: {filename}")
-        if not np.isfinite(coefficients).all() or not (coefficients > 0).all():
-            raise ValueError(f"Calibration coefficients must be finite and positive: {filename}")
-        order = np.argsort(epochs, kind="stable")
-        epochs = epochs[order]
-        coefficients = coefficients[order]
-        # Stable sorting keeps the original row order within each epoch.
-        keep = np.r_[epochs[:-1] != epochs[1:], True]
-        result = epochs[keep], coefficients[keep]
-        for values in result:
-            values.setflags(write=False)
-        return result
 
     def save_caltab(self, directory: str):
         np.savetxt(os.path.join(directory, 'CALTAB_L1'), np.column_stack((self.lhcMJDTab - 50000., self.lhcCoeffsTab)))
@@ -97,37 +89,27 @@ class caltab:
             return self.lhcMJDTab, self.lhcCoeffsTab
         return self.rhcMJDTab, self.rhcCoeffsTab
 
+    def evaluate(self, date, lhc, *, use_nearest=False, rest_mhz=None):
+        from ncu_salsa_rt4.calibration import table_calibration
+
+        if rest_mhz is None:
+            low, high = self.freqRange
+            rest_mhz = (low / 2 + high / 2) * 1000
+        return table_calibration((self.band,), rest_mhz=rest_mhz, observation_mjd=date,
+                                 polarization="LHC" if lhc else "RHC", use_nearest=use_nearest)
+
     def coefficient(self, date, lhc, *, use_nearest=False):
-        epochs, coefficients = self.samples(lhc)
-        if not np.isfinite(date):
-            raise ValueError(f"{self.label}: observation MJD must be finite.")
-        if not epochs[0] <= date <= epochs[-1]:
-            if use_nearest:
-                return float(coefficients[0 if date < epochs[0] else -1])
-            pol = 'LHC' if lhc else 'RHC'
-            raise ValueError(
-                f"{self.label} {pol}: observation MJD {date} is outside calibration "
-                f"coverage [{epochs[0]}, {epochs[-1]}]."
-            )
-        coefficient = float(np.interp(date, epochs, coefficients))
-        if not np.isfinite(coefficient) or coefficient <= 0:
-            raise ValueError(f"{self.label}: evaluated calibration coefficient must be finite and positive.")
-        return coefficient
+        return self.evaluate(date, lhc, use_nearest=use_nearest).factor
 
     def provenance(self, date, lhc):
-        epochs, coefficients = self.samples(lhc)
-        if date < epochs[0] or date > epochs[-1]:
-            method = "ENDPOINT"
-            lower = upper = epochs[0] if date < epochs[0] else epochs[-1]
-        else:
-            index = np.searchsorted(epochs, date)
-            upper = epochs[index]
-            method = "EXACT" if upper == date else "INTERP"
-            lower = upper if method == "EXACT" else epochs[index - 1]
+        return self.provenance_for(self.evaluate(date, lhc, use_nearest=True), lhc)
+
+    def provenance_for(self, decision, lhc):
+        source = decision.table
         pol = 0 if lhc else 1
-        return CalibrationProvenance(method, self.identities[pol], self.checksums[pol],
-                                     self.generation, (float(lower), float(upper)), float(date),
-                                     (float(epochs[0]), float(epochs[-1])), table_samples=(epochs, coefficients))
+        return CalibrationProvenance(decision.method, self.identities[pol], self.checksums[pol],
+                                     self.generation, source.epochs, source.observation_mjd,
+                                     source.curve.coverage_mjd, self.samples(lhc), decision)
 
     def findCoeffs(self, date):
         return self.coefficient(date, True), self.coefficient(date, False)

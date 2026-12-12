@@ -7,11 +7,13 @@ Widok końcowy wyświetla LHC, RHC, I i V. Osobne redukcje, podsumowania i krzyw
 SSDDR łączy próbki o tych samych indeksach kanałów na **siatce odniesienia LHC**.
 
 - **Stokes I = (LHC + RHC) / 2**
-- **Stokes V = RHC − LHC**
+- **Stokes V = (RHC − LHC) / 2**
+
+Dla tych samych widm kołowych amplituda V i obliczone z niego RMS są o połowę mniejsze niż w starszych wersjach SSDDR, które wyświetlały `RHC − LHC`. Kolumny FITS nadal zawierają oba widma polaryzacji kołowej.
 
 Porównując V z inną redukcją, uwzględnij znak i normalizację używaną przez SSDDR. Jeśli siatki mają równą długość, lecz inne współrzędne, redukcja ręczna wyświetli ostrzeżenie i nadal pozwoli zapisać FITS. W redukcji automatycznej trzeba wówczas zaznaczyć **Allow index-wise pairing of different grids**. Łączenie według indeksu zachowuje pierwotną kolejność i nie wyrównuje częstotliwości ani prędkości, nie przesuwa i nie próbkuje ponownie widm. Przesunięcie linii może wytworzyć strukturę w widmie różnicowym. Sprawdź osobne siatki i wybieraj zgodne BBC do pomiarów polaryzacji. Różna liczba kanałów lub połączenie K z Jy uniemożliwia połączenie i eksport FITS. Widma pojedynczych polaryzacji pozostają dostępne do oceny.
 
-![Widma końcowe Cep A w K na osi prędkości radiowej LSR. Najsilniejsza składowa występuje w pobliżu −2,4 km/s](../../screenshots/combined-polarization-view.png)
+![Widma końcowe Cep A w K na osi prędkości radiowej LSR. Najsilniejsza składowa występuje w pobliżu −2,4 km/s. Zrzut pokazuje wcześniejszą skalę V.](../../screenshots/combined-polarization-view.png)
 
 ## Pliki FITS, ścieżki i poprawki {#fits-export}
 

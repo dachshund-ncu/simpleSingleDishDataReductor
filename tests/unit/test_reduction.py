@@ -243,7 +243,7 @@ def test_independent_calibration_and_mixed_units():
     np.testing.assert_array_equal(lhc, x)
     np.testing.assert_array_equal(rhc, 3 * x + 3)
     np.testing.assert_array_equal(i, 2 * x + 1.5)
-    np.testing.assert_array_equal(v, 2 * x + 3)
+    np.testing.assert_array_equal(v, x + 1.5)
 
 
 @pytest.mark.parametrize("coordinate,delta,matches", [
@@ -271,7 +271,7 @@ def test_combine_on_distinct_grids_without_resampling(coordinate, delta, matches
     assert (data.final_grid_differences() is None) is matches
     i, v, actual_lhc, actual_rhc = data.getFinalPols()
     np.testing.assert_array_equal(i, (lhc + rhc) / 2)
-    np.testing.assert_array_equal(v, rhc - lhc)
+    np.testing.assert_array_equal(v, (rhc - lhc) / 2)
     np.testing.assert_array_equal(actual_lhc, lhc)
     np.testing.assert_array_equal(actual_rhc, rhc)
 
@@ -813,7 +813,7 @@ def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
     assert data.final_grid_differences()[0] == 1
     intensity, circular, _, _ = data.getFinalPols()
     np.testing.assert_array_equal(intensity, [0, 0, 2, 2, 0, 0, 0])
-    np.testing.assert_array_equal(circular, [0, 0, 4, -4, 0, 0, 0])
+    np.testing.assert_array_equal(circular, [0, 0, 2, -2, 0, 0, 0])
 
 
 @pytest.mark.parametrize("rest, label", [

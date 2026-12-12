@@ -166,6 +166,101 @@ def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatc
     assert len(calls["prepare_observation"]) == len(workspace_gui.calls) == 1
 
 
+def test_final_science_paths_preserve_confirmed_product_on_failed_revision(workspace_gui, tmp_path):
+    from hashlib import sha256
+    from unittest.mock import patch
+
+    from ncu_salsa_rt4 import calibration, reduced_fits, reduction
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
+    from simpleSingleDishDataReductor.data import dataClass, salsa_backend
+
+    window = workspace_gui.open()
+    select_row(window, 0)
+    entry, session = window.active_entry, window.data
+    tables = []
+    for member in ("CALTAB_L1", "CALTAB_R1"):
+        text = "9999 1\n10001 3\n"
+        tables.append(dict(name=member, text=text, url=None, sha256=sha256(text.encode()).hexdigest()))
+    session.replace_calibration_tables((caltab.from_text("CALTAB_M", (6., 7.), tables, "frozen-generation"),))
+    baseline = ((20, 200), (800, 1000))
+    path = tmp_path / "finished.fits"
+
+    with (patch.object(reduction, "stack_mean", wraps=reduction.stack_mean) as mean,
+          patch.object(reduction, "fit_baseline", wraps=reduction.fit_baseline) as fit,
+          patch.object(reduction, "interpolate_channels", wraps=reduction.interpolate_channels) as interpolate,
+          patch.object(reduction, "edge_rms", wraps=reduction.edge_rms) as rms,
+          patch.object(calibration, "table_calibration", wraps=calibration.table_calibration) as lookup,
+          patch.object(calibration, "apply_calibration", wraps=calibration.apply_calibration) as scale,
+          patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer,
+          patch.object(dataClass, "write_fits", side_effect=AssertionError("Legacy writer ran"))):
+        session.setFitOrder(2)
+        session.addToStack(1)
+        session.addToStack(0)
+        session.calculateSpectrumFromStack("LHC")
+        assert session.scansInStack == [1, 0]
+        assert mean.call_count == 1
+        assert mean.call_args.args[0] is session.stack
+        session.removeChansOnFinalSpectrum(((500, 503),))
+        assert interpolate.call_count == 1
+        before_baseline = session.finalFitRes.copy()
+        session.fitChebyToFinalSpec(session.actualBBC, baseline)
+        once = session.finalFitRes.copy()
+        session.fitChebyToFinalSpec(session.actualBBC, baseline)
+        np.testing.assert_array_equal(session.finalFitRes, once)
+        assert len(session.final_edit_steps) == 2
+        assert mean.call_count == 1
+        np.testing.assert_array_equal(fit.call_args.args[1], before_baseline)
+        session.removeChansOnFinalSpectrum(((510, 513),))
+        session.fitChebyToFinalSpec(session.actualBBC, baseline)
+        assert session.final_edit_steps[:2] == (((500, 503),), ((510, 513),))
+        assert len(session.final_edit_steps) == 3
+        assert interpolate.call_args.args[0] is not once
+        np.testing.assert_array_equal(interpolate.call_args.args[0], before_baseline)
+        once = session.finalFitRes.copy()
+        assert np.isfinite(session.alternateRMSCalc(once)) and rms.call_count == 1
+        _, source = session.prepare_table_calibration()
+        assert source.scientific.factor == 2. and lookup.call_count == 1
+        session.calibrate()
+        session.calibrate(coefficient=3.)
+        calibrated_input = scale.call_args.args[0]
+        np.testing.assert_array_equal(calibrated_input.samples, once)
+        session.calibrate()
+        assert scale.call_args.args[0] is calibrated_input
+        session.clearStack("LHC")
+        session.select_polarization("RHC")
+        session.addToStack(0)
+        session.calculateSpectrumFromStack("RHC")
+        session.calibrate(False, 2.)
+        with patch.object(salsa_backend, "fit_scan_row", side_effect=AssertionError("Unexpected scan refit")):
+            window.workspace.publish_fits(entry, path)
+        product = session._combined_product
+        i, v, lhc, rhc = session.getFinalPols()
+        assert isinstance(product, ReducedProduct) and writer.call_count == 1
+        assert entry.status is Lifecycle.COMPLETED
+        assert writer.call_args.args[0] is product
+        np.testing.assert_array_equal(i, lhc / 2 + rhc / 2)
+        np.testing.assert_array_equal(v, (rhc - lhc) / 2)
+
+        original = path.read_bytes()
+        with patch.object(calibration, "apply_calibration", side_effect=AssertionError("Recalibrated on reopen")):
+            session.open_revision("LHC")
+            np.testing.assert_array_equal(session.finalFitRes, lhc)
+        session.calibrate(coefficient=4.)
+        session.confirm_revision("LHC")
+        with patch.object(reduced_fits, "write_reduced_fits", side_effect=OSError("staged write failed")):
+            with pytest.raises(OSError, match="staged write failed"):
+                window.workspace.publish_fits(entry, path, force_overwrite=True)
+        assert path.read_bytes() == original
+        assert session._combined_product is product
+        assert entry.status is Lifecycle.IN_PROGRESS and window.workspace.product_owner(path) == entry.id
+        window.workspace.publish_fits(entry, path, force_overwrite=True)
+        assert entry.status is Lifecycle.COMPLETED
+        assert session._combined_product.rhc is product.rhc
+        with fits.open(path) as hdus:
+            assert hdus[1].header["CALCOEF1"] == 4.
+            assert hdus[1].header["CALCOEF2"] == 2.
+
+
 def accept_and_summarize(window):
     data = window.data
     data.fitBoundsChannels = [[1, 18], [42, 64]]
@@ -539,7 +634,7 @@ def test_export_failure_retry_completed_review_and_theme(workspace_gui, monkeypa
     assert window.finishW.export_path.text() == str(one.fits_path)
     assert "MANUAL" in window.finishW.calibration.text()
     np.testing.assert_array_equal(window.finishW.fig.plotI.yData, left / 2 + right / 2)
-    np.testing.assert_array_equal(window.finishW.fig.plotV.yData, right - left)
+    np.testing.assert_array_equal(window.finishW.fig.plotV.yData, (right - left) / 2)
     stacker = window.scanStacker
     window.finishW.show_lhc.click()
     assert stacker.isVisible() and stacker.addToStack.isEnabled()

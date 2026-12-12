@@ -191,7 +191,7 @@ band and the observation epoch. You can refresh the tables, apply a manual
 factor or work in K.</li>
 <li>A spectral grid warning means the selected LHC and RHC grids differ.
 With equal dimensions and consistent units, FITS export remains available.
-Stokes I and V combine corresponding channels on the LHC reference grid
+Stokes I = (LHC + RHC) / 2 and V = (RHC − LHC) / 2 combine corresponding channels on the LHC reference grid
 without alignment or resampling. Review the individual grids before
 interpreting the combined spectra. Unequal dimensions or mixed K and Jy
 block combination and export. The individual spectra remain available.</li>
