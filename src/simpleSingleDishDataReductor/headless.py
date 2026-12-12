@@ -7,10 +7,9 @@ import sys
 from pathlib import Path
 from threading import Event, current_thread, main_thread
 
-from .data.numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .data.programmatic import PolarizationPlan, load_session
 from .data.review import BaselineSettings, FinalProposal, ScanProposal
-from .data.session import DEFAULT_BBCS
+from .data.session import DEFAULT_BBCS, DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .data.workspace import Workspace
 
 

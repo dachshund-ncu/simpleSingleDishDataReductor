@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
-from ncu_salsa_rt4 import programmatic, reduction
+from ncu_salsa_rt4 import reduction
 from ncu_salsa_rt4.calibration import (
     Calibration, manual_calibration, no_calibration, parse_calibration_snapshot,
 )
@@ -15,7 +15,6 @@ from ncu_salsa_rt4.programmatic import (
 )
 from ncu_salsa_rt4.reduction import FinalBaseline
 
-from .numerics import BaselineSupportError
 from .review import BaselineSettings, ChannelRanges, FinalProposal
 
 if TYPE_CHECKING:
@@ -45,12 +44,9 @@ def scan_decision(
 
 def fit_scan_row(samples, baseline: BaselineSettings, *, on_off: bool) -> reduction.ScanFit:
     """Fit the current row, including any sequential edits applied by the session."""
-    try:
-        return reduction.fit_scan_residual(
-            samples, baseline.bounds, baseline.order, edge_fraction=baseline.edge_fraction, on_off=on_off,
-        )
-    except reduction.BaselineSupportError as exc:
-        raise BaselineSupportError(str(exc)) from exc
+    return reduction.fit_scan_residual(
+        samples, baseline.bounds, baseline.order, edge_fraction=baseline.edge_fraction, on_off=on_off,
+    )
 
 
 def final_decision(proposal: FinalProposal) -> FinalDecision:
@@ -60,27 +56,9 @@ def final_decision(proposal: FinalProposal) -> FinalDecision:
     return FinalDecision(fit, proposal.rfi)
 
 
-def finalize_row(axis, mean, decision: FinalDecision, *, retain_interpolation: bool = True):
-    try:
-        return reduction.finalize_spectrum(axis, mean, rfi_ranges=decision.rfi_ranges,
-                                           baseline=decision.baseline, retain_interpolation=retain_interpolation)
-    except reduction.BaselineSupportError as exc:
-        raise BaselineSupportError(str(exc)) from exc
-
-
-def finish_proposed_stack(stack, decision: FinalDecision):
-    try:
-        return programmatic.finish_stack(stack, decision)
-    except reduction.BaselineSupportError as exc:
-        raise BaselineSupportError(str(exc)) from exc
-
-
 def fit_final_row(axis, samples, settings: BaselineSettings):
     mask = reduction.channel_mask(axis.size, settings.bounds, inclusive=False)
-    try:
-        return reduction.fit_baseline(axis, samples, mask, settings.order, edge_fraction=settings.edge_fraction)
-    except reduction.BaselineSupportError as exc:
-        raise BaselineSupportError(str(exc)) from exc
+    return reduction.fit_baseline(axis, samples, mask, settings.order, edge_fraction=settings.edge_fraction)
 
 
 def applied_calibration(factor, source):

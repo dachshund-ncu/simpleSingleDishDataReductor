@@ -6,7 +6,7 @@ from operator import index
 import numpy as np
 
 from ..ml.bundles import BundleManager
-from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
+from .session import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .review import BaselineSettings, FinalProposal, ScanProposal
 
 

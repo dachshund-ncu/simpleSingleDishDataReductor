@@ -80,9 +80,10 @@ def select_row(window, index):
 
 
 def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatch):
+    from legacy_numerics import fit_rms
     from ncu_salsa_rt4 import reduction
 
-    from simpleSingleDishDataReductor.data import numerics, salsa_backend
+    from simpleSingleDishDataReductor.data import salsa_backend
 
     calls = {name: [] for name in ("prepare_observation", "fit_scan_residual", "fold_frequency_switch",
                                    "interpolate_channels", "fit_rms", "peak_snr")}
@@ -100,7 +101,6 @@ def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatc
     observe(salsa_backend, "prepare_observation")
     for name in tuple(calls)[1:]:
         observe(reduction, name)
-    monkeypatch.setattr(numerics, "fit_scan_residual", lambda *_: pytest.fail("Legacy scan fit ran"))
 
     window = workspace_gui.open()
     assert not calls["prepare_observation"]
@@ -125,7 +125,7 @@ def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatc
     assert window._scan_preview.fit is fit
     assert calls["fit_rms"][-1][0][0] is fit.fit.residual
     assert window._scan_preview.rms == calls["fit_rms"][-1][1]
-    assert window._scan_preview.rms == numerics.fit_rms(fit.fit.residual)
+    assert window._scan_preview.rms == fit_rms(fit.fit.residual)
     assert calls["fold_frequency_switch"][-1][1] is fit.contribution
 
     window.scanStacker.addToStack.click()

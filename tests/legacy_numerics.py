@@ -1,4 +1,4 @@
-"""Numerical operations shared by scan and final spectrum editing."""
+"""Frozen SSDDR numerical controls for tests using the pre-SALSA implementation."""
 
 from decimal import Decimal
 from operator import index
@@ -112,3 +112,17 @@ def edge_rms(spectrum: np.ndarray) -> float:
         squared_sum += np.sum(window * window)
         count += stop - start
     return np.sqrt((1.0 / count) * squared_sum)
+
+
+def install_legacy_grids(session):
+    """Supply the historical grid inputs to fixtures that inject a RAW scan."""
+    scan = session.obs.scans[0]
+    divisor = 1 if session.isOnOff else 2
+    frequencies = []
+    for rest, bandwidth, velocity in zip(scan.rest, scan.bw, scan.vlsr, strict=True):
+        half_bandwidth = (bandwidth / divisor) / 2
+        beta = velocity / 299792.458
+        center = rest * ((1.0 / np.sqrt(1.0 - beta**2)) * (1.0 - beta))
+        frequencies.append(np.linspace(center - half_bandwidth, center + half_bandwidth, scan.NNch // divisor))
+    session.freqTab = np.array(frequencies)
+    session.velTab = -299792.458 * (session.freqTab[:, ::-1] / np.asarray(scan.rest)[:, None] - 1.0)

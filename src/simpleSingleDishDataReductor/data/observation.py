@@ -43,13 +43,3 @@ def validate_observation(observation, bbc_count: int, on_off: bool) -> None:
     for index, pair in enumerate(pairs, start=1):
         if pair.pols.shape != (bbc_count, channels):
             raise ValueError(f"Merged scan {index} does not match the observation's BBC and channel counts.")
-
-
-def frequency_grid_mhz(scan, bbc: int, on_off: bool) -> np.ndarray:
-    """Return one converter's frequency grid in increasing FITS row order."""
-    index = bbc - 1
-    divisor = 1 if on_off else 2
-    bandwidth = scan.bw[index] / divisor
-    beta = scan.vlsr[index] / 299792.458
-    center = scan.rest[index] * ((1.0 / np.sqrt(1.0 - beta**2)) * (1.0 - beta))
-    return np.linspace(center - bandwidth / 2, center + bandwidth / 2, scan.NNch // divisor)

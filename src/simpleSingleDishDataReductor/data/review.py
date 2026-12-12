@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
+from .session import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 
 from .caltabClass import CalibrationProvenance
 

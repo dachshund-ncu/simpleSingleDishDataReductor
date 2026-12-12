@@ -134,6 +134,7 @@ jobs:
                   [member] = [item for item in archive.getmembers() if item.name.endswith("/ml/factory/" + name)]
                   assert archive.extractfile(member).read() == factory.joinpath(name).read_bytes()
           assert all(find_spec(name) is None for name in ("torch", "tensorflow", "nvidia"))
+          assert find_spec("simpleSingleDishDataReductor.data.numerics") is None
           bundle = BundleManager().load()
           for model, channels, classes in ((bundle.scan, 4096, 4), (bundle.final, 2048, 3)):
               assert model.predict(np.zeros((2, channels))).shape == (2, channels, classes)

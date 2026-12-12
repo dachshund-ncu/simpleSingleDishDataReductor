@@ -3,9 +3,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from legacy_numerics import BaselineSupportError as HistoricalBaselineSupportError
+from legacy_numerics import fit_scan_residual, install_legacy_grids
+from ncu_salsa_rt4.reduction import BaselineSupportError, channel_mask
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.caltabClass import caltab
-from simpleSingleDishDataReductor.data.numerics import BaselineSupportError, channel_mask, fit_scan_residual
 
 
 def reduction():
@@ -105,7 +108,7 @@ def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
     data.obs.scans = [scan]
     data.obs.mjd = 50000.
     data.bbcs_used = [2, 2]
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     data.finalLHC = np.arange(7.)
     data.finalRHC = np.arange(7.) + 2
     data.saveReducedDataToFits()
@@ -145,7 +148,7 @@ def test_export_with_different_bbc_grids(tmp_path, monkeypatch, onoff):
     )]
     data.obs.mjd = 50000.
     data.bbcs_used = [2, 1]
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     data.finalLHC = np.arange(7.)
     data.finalRHC = np.arange(7.) ** 2
     data.actualBBC = 1  # Current selection is independent of the saved LHC slot.
@@ -643,7 +646,7 @@ def test_applied_calibration_fits_round_trip(tmp_path, monkeypatch, mjd, method,
         tsys=[1000., 2000.],
     )]
     data.obs.mjd = mjd
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     base = np.arange(7.)
     data.finalFitRes = base
     first = caltab.from_text("first", (5, 8), [
@@ -726,11 +729,17 @@ def test_scan_baseline_and_rfi_singletons_on_selected_slot():
     expected = baseline + [.5, 0., 3.5, 7., 0., 0., -.5]
     np.testing.assert_array_equal(data.scan_samples(2, 0), expected)
     np.testing.assert_array_equal(pair.pols[1], spectrum)
-    with pytest.raises(BaselineSupportError, match="after edge exclusion"):
+    with pytest.raises(HistoricalBaselineSupportError, match="after edge exclusion"):
         fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
+    with pytest.raises(BaselineSupportError, match="after edge exclusion"):
+        data.fitChebyForScan(2, 1, 0, [(1, 1), (7, 7)])
     _, fitted, residual = fit_scan_residual(spectrum, [(2, 2), (6, 6)], 1, on_off=True)
     np.testing.assert_allclose(fitted, baseline, atol=1e-12, rtol=0)
     np.testing.assert_allclose(residual, [0., 0., 9., 7., 0., 0., 0.], atol=1e-12, rtol=0)
+    data.cancel_removal(2, 0)
+    _, actual_baseline, actual_residual = data.fitChebyForScan(2, 1, 0, [(2, 2), (6, 6)])
+    np.testing.assert_array_equal(actual_baseline, fitted)
+    np.testing.assert_array_equal(actual_residual, residual)
 
 
 @pytest.mark.parametrize("fraction", [-.01, .5, np.nan, np.inf])

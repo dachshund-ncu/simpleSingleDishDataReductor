@@ -15,6 +15,8 @@ from astropy.config import set_temp_cache
 from astropy.io import fits
 from astropy.utils import data, iers
 
+from legacy_numerics import install_legacy_grids
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.exports import fits_filename
 
@@ -480,7 +482,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         # Simulate a different systemic velocity for the selected RHC BBC.
         rhc_index = window.actualBBC - 1
         window.data.obs.scans[0].vlsr[rhc_index] += 1.
-        window.data.velTab = window.data._dataContainter__generateVelTab()
+        install_legacy_grids(window.data)
         window.polEnd.goToNextPol.click()
         assert window.finishW.isVisible()
         assert window.finishW.gridWarning.isVisible()

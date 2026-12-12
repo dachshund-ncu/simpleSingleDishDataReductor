@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 
 from .dataClass import dataContainter
-from .numerics import BaselineSupportError
 from .review import FinalProposal, ScanFitError, ScanProposal
 
 
@@ -30,6 +29,8 @@ class NoAcceptedScans(ValueError):
 def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch=False,
                       checkpoint=lambda: None, progress=lambda *_: None):
     """Populate an isolated candidate and leave RHC ready for atomic publication."""
+    from ncu_salsa_rt4.reduction import BaselineSupportError
+
     if (plans is None) == (provider is None):
         raise ValueError("Supply either polarization plans or a decision provider.")
     if plans is not None and len(plans) != 2:

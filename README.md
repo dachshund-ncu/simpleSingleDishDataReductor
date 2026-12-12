@@ -74,8 +74,10 @@ Open **Simple Single Dish Data Reductor** from the application menu. Run
 Use the locked checkout commands above for a reproducible environment.
 For native installer build commands and prerequisites, see
 [Standalone packaging](AGENTS.md#standalone-packaging).
-For SALSA integration development on `salsa-backend-migration`, see the
-[maintainer integration record](docs/salsa-backend-migration.md).
+SSDDR uses the locked NCU-SALSA dependency to reduce observations and write
+scientific FITS products. The application owns the reduction controls, model
+decisions, calibration resources, workspace and publication.
+[Developer setup and remaining compatibility cases](docs/salsa-backend-migration.md)
 
 ## Reduce an observation
 

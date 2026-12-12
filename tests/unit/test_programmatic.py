@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from legacy_numerics import channel_mask
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
-from simpleSingleDishDataReductor.data.numerics import channel_mask
 from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan
 from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Workspace

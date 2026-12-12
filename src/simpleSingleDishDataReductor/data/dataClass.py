@@ -11,10 +11,9 @@ from ..directories import app_directories
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, publish_reduced_fits, write_fits, write_json
-from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
-from .observation import frequency_grid_mhz, load_observation, protect_pair_samples, readonly_samples, validate_observation
+from .observation import load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
-from .session import DEFAULT_BBCS, Polarization, ReductionSelection
+from .session import DEFAULT_BBCS, DEFAULT_EDGE_FRACTION, Polarization, ReductionSelection, validate_edge_fraction
 
 logger = logging.getLogger(__name__)
 
@@ -453,8 +452,9 @@ class dataContainter:
 
     def apply_final_proposal(self, proposal: FinalProposal, *, original: FinalProposal | None = None) -> None:
         """Prepare the stack and final edits together, committing only on success."""
-        from ncu_salsa_rt4.programmatic import calibrate_final
-        from .salsa_backend import applied_calibration, final_decision, finalize_row, finish_proposed_stack
+        from ncu_salsa_rt4.programmatic import calibrate_final, finish_stack
+        from ncu_salsa_rt4.reduction import finalize_spectrum
+        from .salsa_backend import applied_calibration, final_decision
 
         if self._final_proposal is not None:
             raise ValueError("This polarization already has an original final proposal.")
@@ -475,11 +475,12 @@ class dataContainter:
         stack = self._stack_cache[4] if self._stack_cache is not None else None
         final = None
         if stack is not None and np.array_equal(grid, stack.bbc.grid.velocity_kms):
-            final = finish_proposed_stack(stack, decision)
+            final = finish_stack(stack, decision)
             edited, fit = final.unscaled.samples, final.baseline_fit
             interpolated = final.interpolated
         else:
-            result = finalize_row(grid, mean, decision)
+            result = finalize_spectrum(grid, mean, rfi_ranges=decision.rfi_ranges, baseline=decision.baseline,
+                                       retain_interpolation=True)
             edited, fit, interpolated = result.spectrum, result.fit, result.interpolated
         trace = None if fit is None else FinalFitTrace(interpolated, fit.mask, fit.baseline)
         factor = None if proposal.coefficient is None else float(proposal.coefficient)
@@ -555,17 +556,6 @@ class dataContainter:
         self.LHCTab = self.stack_mean()
     def setRHCTab(self):
         self.RHCTab = self.stack_mean()
-
-    def __generateVelTab(self):
-        scan = self.obs.scans[0]
-        self.freqTab = np.array([
-            self._frequency_grid(bbc) for bbc in range(1, len(scan.rest) + 1)
-        ])
-        # FITS rows run in increasing frequency. The working spectrum is reversed.
-        return -299792.458 * (self.freqTab[:, ::-1] / np.asarray(scan.rest)[:, None] - 1.0)
-
-    def _frequency_grid(self, bbc: int) -> np.ndarray:
-        return frequency_grid_mhz(self.obs.scans[0], bbc, self.isOnOff)
 
     def remove_channels(self, bbc_index, scan_index, remove_tab):
         from ncu_salsa_rt4 import reduction as scan_science
@@ -1171,7 +1161,8 @@ class dataContainter:
                                         before_publish=before_publish)
             self._combined_product = product
             return path
-        # The pinned writer excludes short rows and provenance without a matching source snapshot.
+        # Preserve the admitted short-row and injected-product profiles until SALSA can
+        # represent them. A failure from the SALSA writer above always propagates.
         matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
         options = {} if destination is None and overwrite else dict(destination=destination, overwrite=overwrite)
         if before_publish is not None:
