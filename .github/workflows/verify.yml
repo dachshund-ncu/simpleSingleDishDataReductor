@@ -62,17 +62,24 @@ jobs:
 
           import ncu_salsa_rt4.programmatic as science
           import ncu_salsa_rt4.reduced_fits as reduced_fits
+          from ncu_salsa_rt4.calibration import ImportedCalibration, unscale_supplied_calibrated_row
+          from ncu_salsa_rt4.reduced_product import ProductObservation, SuppliedPolarization, SuppliedSpectralProduct
           import numpy as np
           from PyQt6.QtCore import QSize
           from PyQt6.QtWidgets import QApplication
 
           from simpleSingleDishDataReductor.application import application_release, repository_url
+          from simpleSingleDishDataReductor.data import exports
           from simpleSingleDishDataReductor.UI.icons import application_icon
           from simpleSingleDishDataReductor.ml.bundles import BundleManager
 
           app = QApplication([])
           assert not application_icon().pixmap(QSize(32, 32)).isNull()
           assert application_release() == distribution("simpleSingleDishDataReductor").version
+          assert all(callable(symbol) for symbol in (ImportedCalibration, ProductObservation, SuppliedPolarization,
+                                                     SuppliedSpectralProduct, unscale_supplied_calibrated_row))
+          assert reduced_fits.FitsSerializationProfile.SSDDR_SUPPLIED.value == "ssddr_supplied"
+          assert not any(hasattr(exports, name) for name in ("primary_hdu", "add_spectral_header", "format_coordinates"))
           assert repository_url() == "https://github.com/dachshund-ncu/simpleSingleDishDataReductor"
           package = files("simpleSingleDishDataReductor")
           assert package.joinpath("caltabPaths.ini").read_text(encoding="utf-8").strip()
@@ -111,6 +118,7 @@ jobs:
               salsa_origin = json.loads(salsa.read_text("direct_url.json"))
               assert salsa.version == salsa_pin["version"]
               assert salsa_origin["vcs_info"]["commit_id"] == salsa_pin["source"]["git"].rsplit("#", 1)[1]
+              assert salsa_origin["vcs_info"]["requested_revision"] == salsa_origin["vcs_info"]["commit_id"]
               assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))
               for name in license_files | {
                   "packaging/licenses/CFITSIO-4.6.4",

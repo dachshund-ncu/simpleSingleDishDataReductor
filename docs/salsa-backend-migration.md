@@ -1,10 +1,11 @@
 # SALSA backend integration in SSDDR
 
-SALSA supplies the scientific operations for ordinary SSDDR reductions.
-The [S.6F consolidation and closure gate](#s6f-consolidation-and-closure-gate)
-records the current call paths, final verification and compatibility inputs
-awaiting a separate SALSA API change. Earlier sections preserve the
-integration history and its scientific evidence.
+SALSA supplies the scientific operations for ordinary SSDDR reductions and
+exports of externally supplied circular spectra. The
+[S.6F.2 integration and acceptance record](#s6f2-final-integration-and-acceptance)
+describes the current ownership boundary and verification against the locked
+SALSA 0.2.1 revision. Earlier sections retain the integration history and
+scientific evidence.
 
 ## S.6E.1 scope and dependency
 
@@ -436,8 +437,8 @@ circular samples. Its rules are separate from the working-row diagnostics.
 
 ### Compatibility cases requiring a later decision
 
-The legacy writer remains reachable for application inputs the pinned
-writer cannot faithfully express. These include short legacy rows of 50
+During S.6E.3 the legacy writer remained reachable for application inputs the
+then-pinned writer could not faithfully express. These include short legacy rows of 50
 channels or fewer, diagnostic grids supplied directly with non-increasing
 axes, callers that supplied only previously scaled arrays without a
 prepared observation, and legacy calibration provenance lacking a
@@ -1201,11 +1202,227 @@ the removed module. The exact pin, project version, ML files and protocols,
 workspace schema and normal scientific conventions remain in force.
 The worktree diff covers 17 files with 267 insertions and 77 deletions,
 including the test-helper relocation and this report.
-The remaining production writer and compatibility setter are explicitly
-identified above. Their retirement requires the separately authorized
-SALSA API work and regression tests on the same nonstandard input domain.
+At the end of S.6F the compatibility writer and inverse setter still needed
+public SALSA APIs and independent regression checks. S.6F.1 delivered those
+APIs. [S.6F.2 used them in production](#s6f2-final-integration-and-acceptance).
 Full installer builds, legal and asset distribution approvals, deferred
 barycentric validation, ASCII AVR and downstream Desktop or Online work
 remain separate.
 
 **S.6F BLOCKED — MAINTAINER DECISION REQUIRED.**
+
+## S.6F.2 final integration and acceptance
+
+SSDDR entered on `salsa-backend-migration` at
+`2431d9910510ec53164e79bad6e019ff37841fac` in
+`/home/michu/git/simpleSingleDishDataReductor`. The maintainer's pending
+`pyproject.toml` and `uv.lock` changes already pinned SALSA 0.2.1 to
+`f68ea4c5e3d05420b35ca39b388b2f452aa71cfb` in the package requirement, uv
+source with Git LFS enabled, and lock. Both files stayed byte-identical to
+entry. The read-only reference checkout at `/home/michu/git/ncu-salsa-rt4`
+was on `main` at that SHA with an untracked IDE workspace file. SSDDR
+1.40 stayed at its entry release. The project's CPython 3.12.16 environment
+loaded `ncu_salsa_rt4`, `reduced_product`, `reduced_fits` and
+`calibration` from its `.venv/lib64/python3.12/site-packages`. The
+distribution reported the full accepted SHA in both `requested_revision`
+and `commit_id`, with `git_lfs` enabled. The installed public constructors,
+serialization profiles and inverse were verified before changes. The
+historical controls remain the SSDDR revisions
+`421f70b80b619b5427fa7eeb2994cce332c99934` and
+`2185bc6be4424ea1a709672a86e43b5456046d79`.
+[Accepted SALSA source](https://github.com/dachshund-ncu/ncu-salsa-rt4/tree/f68ea4c5e3d05420b35ca39b388b2f452aa71cfb)
+
+### Five compatibility blockers resolved
+
+| S.6F blocker | S.6F.2 production path and evidence |
+| --- | --- |
+| Rows at or below 50 channels | The session supplies the original circular arrays and axes to `SuppliedSpectralProduct`. The explicit `SSDDR_SUPPLIED` profile writes 1, 2, 7, 50 and 51-channel references with exact counts, Float32 circular payloads, signed zero, endpoints and bandwidth. |
+| Non-increasing coordinates | Each row carries the selected frequency array in historical FITS order and the velocity array in working order. Descending, repeated, nonmonotonic and Float32 axes matched the historical shared LHC endpoint cards and independent per-polarization extrema. |
+| Previously calibrated arrays and replaced grids | The same supplied route carries authoritative circular samples, including Jy values and the applied factor of one. It requires the caller's existing metadata and coordinates. Supplied rows snapshot mutable buffers once and the product holds those immutable rows. |
+| Flat or differently bound calibration provenance | `ImportedCalibration` projects factor, method, table, checksum, generation, epoch pair, coverage, observation MJD and independently retained original polarization, tuning and BBC identifiers. Original binding at 6035.092 MHz, MJD 51500 and BBC slot 3, hardware 92 survived export on the current 6668.518 MHz, MJD 58908.6, BBC slot 2 row. Flat unknown fields, manual and explicitly unapplied declarations retain historical FITS semantics. |
+| Inverse calibration in the setter | A genuinely different calibrated assignment invokes `unscale_supplied_calibrated_row`. The Float64 equality guard keeps the existing writable unscaled checkpoint for equal assignments. All seven independent division controls matched exactly, including empty and nonfinite assignment, Float32 input, signed zero and overflow. The factor-three case `[0.1, 0.2, 0.7]` preserved checkpoint identity, then recalibrated and undid from the original row. |
+
+The old FITS columns and HDU construction, `primary_hdu`,
+`add_spectral_header`, coordinate formatting and calibration-card projection
+were removed. The local setter division was removed. `exports.write_fits`
+preserves the direct-client signature exercised by SALSA's reader round-trip
+tests. It is a thin projection to the same supplied writer and transaction.
+Its legacy `matches` argument is accepted and SALSA derives `GRIDMATCH`
+from the supplied coordinates. `dataContainter.append0` preserves its
+callable string padding behavior.
+
+### Scientific call paths and ownership
+
+Validated rows carry their native BBC grids, saved factor and original
+calibration binding through `ReducedProduct`. The session reuses the saved
+product when its confirmed row identities, current samples and axes still
+match. A prepared result that needs the short-row profile can retain its
+validated row in memory. Supplied projection is operation-local. It does
+not become a second source of session state. The route is selected before
+serialization. Both paths use `write_reduced_fits` on an unused path in the
+application's same-filesystem staging directory.
+
+| SSDDR entry and use | Authoritative SALSA operations and product | Publication and representative verification |
+| --- | --- | --- |
+| Manual frequency-switch and on-off, `addToStack`, `calculateSpectrumFromStack` and `clearStack` | `fit_scan_residual` handles folding or on-off. `stack_mean` preserves order. `ProductPolarization` and `ReducedProduct` use the default strict profile on the real observations. | `saveReducedDataToFits` or workspace publication after RHC confirmation. `test_observational_reduction` spies on the strict writer for both modes. |
+| Manual scan and final edits, `remove_channels`, `removeChansOnFinalSpectrum` and `fitChebyToFinalSpec` | SALSA masks, sequential interpolation and baseline fit. Confirmed rows enter the strict product. | The reference compatibility probe checks sequential edits and contribution order. `test_final_science_paths_preserve_confirmed_product_on_failed_revision` verifies final edit and publication stages. |
+| Manual factors, table interpolation, endpoint and uncalibrated reduction | `manual_calibration`, `table_calibration`, `apply_calibration` or `calibrate_final` keep original unscaled samples. Validated rows use the strict profile. | GUI confirmation, workspace and CLI publication. Verified by manual GUI instrumentation, the five frozen cases and the installed RAW-to-FITS workflows. |
+| Explicit-plan API and CLI, `Workspace.reduce` and `headless.main` | `prepare_observation`, `reduce_scan`, `stack_scans`, `finish_stack`, `calibrate_final` and strict `ReducedProduct`. | Workspace isolated candidate, reservation and publication. `test_headless_actual_archive` and both reference dispatches instrument the writer. |
+| Automatic GUI, headless and sequential batch, `run_batch` | SALSA scan/final/stack operations and strict product. SSDDR supplies factory model inference and effective decisions. Frequency-switch uses both models and on-off skips final segmentation. | Batch adoption and release after publication. `test_automatic_gui_and_cli_exact_equivalence`, the live capture and the sequential batch probe cover both modes and repeated output. |
+| Completed review and polarization revision, `getFinalPols` and `publish_revisions` | Review consumes the retained `ssddr_working_stokes_v2` result. A revision retains the saved peer row and builds the strict replacement from the confirmed candidates. | Review has no publication. A failing revision retains the original product identity, file and ownership and retries with the same profile. Verified in the instrumented GUI revision test. |
+| Direct-session export, `saveReducedDataToFits`, and the direct-client export callable | `ProductObservation`, two `SuppliedPolarization` rows, optional `ImportedCalibration` and `SuppliedSpectralProduct`, with explicit `SSDDR_SUPPLIED`. | The same staged write, callback, collision policy and atomic publication. The independent ten files plus the binding case and supplied failure tests observe this path. |
+| Direct previously calibrated row assignment, `finalFitRes` | SALSA Float64 inverse for new values. The session keeps the equal-value guard, checkpoint, revision invalidation and fit trace state. | No publication until the caller confirms or exports. The independent compatibility capture verifies exact assignments and undo. |
+
+Production inventory classifies RAW coordinate generation, masks, fitting,
+interpolation, folding, stacking, factor evaluation and application, inverse,
+Stokes, RMS and SNR as public SALSA calls. FITS headers, columns and scientific
+serialization also reside in SALSA. SSDDR retains metadata and decision
+projection, admission and mismatch policy, resource acquisition, UI display,
+model inputs and inference, and session, naming, reservations, staging,
+cancellation, atomic replacement and ownership. Independent historical
+numerics remain in `tests/legacy_numerics.py`. The compatibility and
+scientific regression scripts are verification infrastructure. There are no
+independent production scientific implementations in the accepted scope.
+
+### Independent and controlled verification
+
+- The S.6F baseline, run with the new SALSA dependency before changing
+  production source, passed 401 tests on both CPython 3.11.18 and 3.12.16.
+  The final split-process offscreen run exercised both themes and passed
+  402 on each. Each run had one established PowerShell-dependent skip and
+  168 established RAW ACF warnings.
+- The [supplied integration verifier](../scripts/verify_salsa_supplied_reference.py)
+  called the actual session exporter, observed its product, explicit
+  profile and staging path, and verified the historical files against
+  the tracked SHA-256 reference before comparing bytes at producer 1.31.
+  All ten and the additional original-binding case matched exactly on
+  source and the installed wheel. Reader admission was verified separately.
+  The reader still rejects products with 50 channels or fewer and nonpositive
+  advertised bandwidth, applies its existing 25-channel edge masks, and
+  reconstructs the axes from legacy scalar cards.
+  [Independent fixture and capture](https://github.com/dachshund-ncu/ncu-salsa-rt4/tree/f68ea4c5e3d05420b35ca39b388b2f452aa71cfb/tests/reference/ssddr)
+- The [five-case production replay](../scripts/verify_salsa_final_reference.py)
+  passed with both matched native and reference-compatible dispatch.
+  All five calls used `ReducedProduct` and the default profile, including
+  the existing 64-channel mismatched case. Membership and order, masks,
+  fit coefficients and baselines, interpolation, residuals, stacks,
+  unscaled and calibrated rows, axes, calibration, diagnostics, Stokes,
+  FITS payload and SALSA readback passed the existing exact checks. The
+  historical card comparisons used only the accepted producer `VERSION`
+  and last-digit `DOPP_VSU` allowances. The four-observation independent
+  maintainer validation remains the S.6E.3 record.
+- [Live factory inference](../scripts/capture_salsa_automatic_inference.py)
+  on the 15-pair, 2,048-channel frequency-switch archive and the 20-pair,
+  4,096-channel on-off archive matched the historical, S.6E.4 and S.6F
+  evidence JSON exactly. The evidence includes model identity, raw and
+  normalized inputs, logits, probabilities, labels and decisions, accepted
+  contributions, stack means, final rows and reader output. Both FITS files
+  matched S.6F byte-for-byte. The deterministic frozen references continue
+  to exercise explicit decisions.
+- The application tests cover lazy initialization, active and suspended
+  sessions, resume without refits, independent revisions, saved peer rows,
+  calibration and BBC changes, reset/removal, v1 recent-workspace
+  restoration and ownership transfer. Strict and supplied write failures
+  propagate through the same staging boundary. Injected failures covered
+  invalid supplied metadata, overflow, staged writer exceptions, collision,
+  explicit overwrite, cancellation and callback failure. The original
+  data and file survived failed publication and were available for retry.
+
+### Installed wheel and frozen runtime
+
+`uv lock --check`, `uv pip check`, Ruff 0.15.10 and `uv build` passed.
+The installed wheel was exercised outside the checkout with CPython
+3.12.13 and the exact SALSA Git provenance. CLI help, Qt-blocked headless
+startup, both factory models, calibration resources, themes, icons and
+branding were checked. The package excludes the independent numerical and
+FITS comparison machinery. The source archive retains the historical
+numerical helper and verification scripts.
+
+The Fedora 44 x86_64 onedir runtime was rebuilt using the native PyInstaller
+procedure and managed CPython 3.12.13. Its existing private packaging
+smoke exercises a supplied one-channel FITS through the session, exact
+inverse assignment, the factory models, calibration resources, offscreen GUI
+startup and branding. Installed SALSA provenance and the native dependency
+and notice inventory were verified. Offline IERS B and DE430 initialization
+and RAW-to-FITS passed. Both the wheel and frozen executable reproduced all
+six S.6E.5 installed CLI results byte-for-byte, covering explicit and
+automatic frequency-switch and on-off, manual factors, table interpolation,
+endpoint fallback and intentional K. The wheel's real manual session outputs
+also matched the equivalent explicit CLI and direct SALSA results.
+
+### Performance and lifecycle
+
+A lightweight matched run on Fedora 44 and Intel Core i5-11400F used
+CPython 3.11.18, SALSA 0.2.1, NumPy 2.4.2, Astropy 7.2.0 and CPU ONNX
+Runtime 1.32.0. Both source versions used native numerical dispatch, one
+numerical thread and affinity to CPU 10. Times are medians of five warm
+whole-pipeline operations, including RAW load, with two prior warm-ups.
+Traced peaks cover three separate operations. Timing was collected under
+shared-host load. On-off total times were more variable than FITS timings.
+
+| Real workflow | Entry → final end-to-end ms | Entry → final strict serialization ms | Traced peak MiB |
+| --- | ---: | ---: | ---: |
+| Frequency-switch manual | 428.33 → 460.29 | 4.78 → 5.04 | 7.86 |
+| Frequency-switch explicit plan | 436.91 → 421.89 | 4.92 → 4.99 | 7.87 |
+| Frequency-switch automatic | 570.00 → 567.17 | 5.51 → 5.61 | 14.58 |
+| On-off manual | 716.22 → 602.07 | 5.68 → 5.36 | 10.47 |
+| On-off explicit plan | 552.08 → 629.33 | 5.11 → 5.17 | 10.47 |
+| On-off automatic | 642.20 → 740.03 | 4.73 → 5.09 | 19.77 |
+
+At 2,048 channels with mutable supplied arrays, the supplied adapter and
+product construction took 102 µs and 130 KiB traced peak. The supplied
+writer took 5.42 ms and 143 KiB. At 4,096 channels those values were
+112 µs and 258 KiB, then 5.12 ms and 159 KiB. The inverse took 3.09 µs
+and 16.20 KiB at 2,048 channels and 4.31 µs and 32.20 KiB at 4,096
+channels. The 2,048-channel real frequency-switch revision publication
+took 5.86 ms and 177 KiB. These medians use 101 warmed assembly/inverse
+operations, 41 writes and 31 revision publications. The peak is the median
+of three separately traced calls. Publication measurements include its
+staging and atomic replacement. No new full-observation copies were
+introduced. The only supplied spectra and coordinate copies are the
+immutable row snapshots. Three consecutive two-observation headless
+batches released each candidate before loading the next and retained
+all published files and ownership. The final traced batch peak was
+64.19 MiB with 0.11 MiB retained.
+
+The Reset/removal probe released the session, RAW pair rows, contribution,
+stack mean, confirmed circular row and draft on each of eight rounds. The
+published path and ownership survived Reset. Across the six traced rounds,
+peak was 10.51 MiB and final traced retention was 0.08 MiB without forced
+collection.
+
+### Backend suites and remaining limitations
+
+The current SALSA suite, excluding the separate frozen Phase 2 astronomy
+suite, ran from a fixture-only tree against the installed 0.2.1 distribution.
+On CPython 3.11.18 it passed 436 tests in both dispatches, including 38
+focused supplied compatibility tests and both SSDDR writer round-trip
+checks. Each run had 48 warnings and two established xfails for RAW
+pair-semantic admission and same-destination concurrent legacy JSON writes.
+An extra current native run on CPython 3.12.16 passed 435 with the same
+two xfails and one scientific-streaming weak-reference test failure.
+The isolated failure reproduced with both SALSA 0.2.0 and 0.2.1 on that
+interpreter. The streaming API in that test is outside SSDDR's production
+reduction and publication paths. The complete SSDDR suite passed on both
+interpreter versions.
+
+The separate frozen Phase 2 suite passed 88 tests in reference-compatible
+dispatch. Native dispatch passed 86 with the two established exact failures
+for multi-block corrections and near-conjunction singular masks. Both runs
+reported 106 warnings. The fixture tree used the manifest-pinned RAW inputs
+and DE430 and set the historical `IERS_Auto` clock to 2025-11-28 only inside
+that harness. The reference-compatible runs set `OPENBLAS_CORETYPE=Haswell`
+and `NPY_DISABLE_CPU_FEATURES=X86_V4,AVX512_ICL`. Production clock and
+resource validity behavior were preserved.
+
+Short or otherwise historically writable supplied products remain subject
+to the existing reader admission rules. FITS endpoints and extrema cannot
+encode all interior coordinates. Independent barycentric numerical-stability
+validation, ASCII AVR, cross-platform installer builds and public
+distribution approvals remain outside the acceptance scope.
+
+### Maintainer acceptance
+
+The worktree is ready for maintainer acceptance. The implementation and
+verification leave the accepted SALSA revision, the application release,
+historical fixtures and the workspace persistence format in place.

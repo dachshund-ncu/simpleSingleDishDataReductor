@@ -10,7 +10,7 @@ import numpy as np
 from ..directories import app_directories
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
-from .exports import observation_stem, pad_coordinate, publish_reduced_fits, write_fits, write_json
+from .exports import observation_stem, publish_reduced_fits, write_json
 from .observation import load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
 from .session import DEFAULT_BBCS, DEFAULT_EDGE_FRACTION, Polarization, ReductionSelection, validate_edge_fraction
@@ -491,7 +491,7 @@ class dataContainter:
         if (final is not None and edited.size > 1 and self._matches_grid(final.bbc.grid, self.actualBBC)
                 and final.bbc.systemic_kms == self.obs.scans[0].vlsr[self.actualBBC - 1]):
             calibration = applied_calibration(factor, source)
-            if self._matches_calibration(calibration, source, pol, final.bbc.rest_mhz):
+            if self._matches_calibration(calibration, source, pol, self.actualBBC):
                 row = calibrate_final(final, pol, calibration)
         calibrated = row.spectrum if row is not None else self._calibrate_row(
             edited, factor, source, unscaled=final.unscaled if final is not None else None,
@@ -606,13 +606,16 @@ class dataContainter:
 
     @finalFitRes.setter
     def finalFitRes(self, spectrum):
+        from ncu_salsa_rt4.calibration import unscale_supplied_calibrated_row
+
         coefficient = self.applied_coefficients.get(self._working_pol)
-        unscaled = np.array(spectrum, dtype=float, copy=True)
-        if coefficient is not None:
-            if np.array_equal(unscaled, self.finalFitRes, equal_nan=True):
+        assigned = np.asarray(spectrum, dtype=float)
+        if coefficient is None:
+            unscaled = assigned.copy()
+        else:
+            if np.array_equal(assigned, self.finalFitRes, equal_nan=True):
                 return
-            # Compatibility for callers explicitly assigning a new, scaled row.
-            unscaled /= coefficient
+            unscaled = unscale_supplied_calibrated_row(assigned, coefficient)
         if not np.array_equal(self._final_unscaled, unscaled, equal_nan=True):
             self._mark_revision()
             self._final_fit_trace = None
@@ -965,13 +968,24 @@ class dataContainter:
 
     def _matches_grid(self, grid, bbc):
         index = bbc - 1
+        velocity, frequency = self.velTab[index], self.freqTab[index]
         return (grid.rest_mhz == self.obs.scans[0].rest[index]
-                and np.array_equal(grid.velocity_kms, self.velTab[index])
-                and np.array_equal(grid.frequency_mhz, self.freqTab[index]))
+                and grid.velocity_kms.dtype == velocity.dtype and grid.frequency_mhz.dtype == frequency.dtype
+                and np.array_equal(grid.velocity_kms, velocity)
+                and np.array_equal(grid.frequency_mhz, frequency))
 
-    def _matches_calibration(self, decision, source, pol, rest_mhz):
-        from .salsa_backend import retains_fits_provenance
+    def _matches_calibration(self, decision, source, pol, bbc):
+        from .salsa_backend import hardware_bbc_id, retains_fits_provenance
 
+        first = self.obs.scans[0]
+        rest_mhz = first.rest[bbc - 1]
+        if source is not None and (
+            (source.polarization is not None and source.polarization != pol)
+            or (source.bbc_slot is not None and source.bbc_slot != bbc)
+            or (source.hardware_id is not None and source.hardware_id != hardware_bbc_id(first, bbc))
+            or (source.rest_mhz is not None and source.rest_mhz != rest_mhz)
+        ):
+            return False
         table = decision.table
         return retains_fits_provenance(decision, source) and (table is None or (
             table.polarization == pol and table.rest_mhz == rest_mhz and table.observation_mjd == self.obs.mjd
@@ -982,14 +996,13 @@ class dataContainter:
 
         if self.prepared_observation is None or calibrated.samples.size < 2:
             return None
-        if not self._matches_calibration(calibrated.calibration, source, pol, self.obs.scans[0].rest[bbc - 1]):
-            return None
-        grid = self._reduction_grid(bbc)
-        # A caller can supply a legacy diagnostic grid directly to the session.
-        if any(not (axis[1:] > axis[:-1]).all() for axis in (grid.frequency_mhz, grid.velocity_kms)):
+        if not self._matches_calibration(calibrated.calibration, source, pol, bbc):
             return None
         metadata = self.prepared_observation.bbc(bbc)
-        return ProductPolarization(calibrated, grid, bbc_slot=bbc, systemic_kms=self.obs.scans[0].vlsr[bbc - 1],
+        grid = metadata.grid
+        if not self._matches_grid(grid, bbc) or metadata.systemic_kms != self.obs.scans[0].vlsr[bbc - 1]:
+            return None
+        return ProductPolarization(calibrated, grid, bbc_slot=bbc, systemic_kms=metadata.systemic_kms,
                                    hardware_id=metadata.hardware_id, first_tsys_mk=metadata.first_tsys_mk)
 
     def _science_product(self, rows, spectra, bbcs):
@@ -997,9 +1010,13 @@ class dataContainter:
 
         left, right = rows.get("LHC"), rows.get("RHC")
         for row, samples, bbc in zip((left, right), spectra, bbcs, strict=True):
-            if row is None or row.bbc_slot != bbc or not np.shares_memory(row.spectrum.samples, samples):
+            if row is None or row.bbc_slot != bbc:
                 return None
-            if not self._matches_grid(row.grid, bbc):
+            validated_samples = row.spectrum.samples
+            if (not np.shares_memory(validated_samples, samples)
+                    or validated_samples.strides != samples.strides
+                    or not np.array_equal(validated_samples, samples)
+                    or not self._matches_grid(row.grid, bbc)):
                 return None
         existing = self._combined_product
         if existing is not None and existing.lhc is left and existing.rhc is right:
@@ -1042,7 +1059,13 @@ class dataContainter:
 
     def table_calibration_proposal(self, lhc, *, use_nearest):
         table, decision = self._table_decision(lhc, use_nearest=use_nearest)
-        return decision.factor, table.provenance_for(decision, lhc)
+        return decision.factor, self._table_provenance(table, decision, lhc, self.actualBBC)
+
+    def _table_provenance(self, table, decision, lhc, bbc):
+        from .salsa_backend import hardware_bbc_id
+
+        return replace(table.provenance_for(decision, lhc), bbc_slot=bbc,
+                       hardware_id=hardware_bbc_id(self.obs.scans[0], bbc))
 
     def prepare_table_calibration(self, lhc=True, *, use_nearest=False):
         pol = 'LHC' if lhc else 'RHC'
@@ -1051,7 +1074,7 @@ class dataContainter:
         bbc = self.selection.bbcs[0 if lhc else 1]
         table, decision = self._table_decision(lhc, use_nearest=use_nearest, bbc=bbc)
         coefficient = decision.factor
-        source = table.provenance_for(decision, lhc)
+        source = self._table_provenance(table, decision, lhc, bbc)
         self.available_calibration[pol] = (coefficient, source)
         setattr(self, f"calCoeff{pol}", coefficient)
         if source.method == "ENDPOINT":
@@ -1152,25 +1175,26 @@ class dataContainter:
     def _write_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance, *, destination, overwrite,
                     before_publish=None, rows=None):
         from ncu_salsa_rt4.scientific_contracts import SALSA_FITS
+        from .salsa_backend import supplied_product
 
-        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc, coefficients=coefficients)
-        product = self._science_product(self._confirmed_rows if rows is None else rows,
-                                        (lhc, rhc), (lhc_bbc, rhc_bbc))
-        if product is not None and lhc.size > 2 * SALSA_FITS.edge_zero_channels:
-            path = publish_reduced_fits(self.obs, product, destination=destination, overwrite=overwrite,
-                                        before_publish=before_publish)
-            self._combined_product = product
-            return path
-        # Preserve the admitted short-row and injected-product profiles until SALSA can
-        # represent them. A failure from the SALSA writer above always propagates.
-        matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
-        options = {} if destination is None and overwrite else dict(destination=destination, overwrite=overwrite)
-        if before_publish is not None:
-            options["before_publish"] = before_publish
-        path = write_fits(
-            self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
-            self.freqTab, self.velTab, coefficients, matches, provenance, **options,
-        )
+        spectra, bbcs = (lhc, rhc), (lhc_bbc, rhc_bbc)
+        self._validate_polarizations(*spectra, *bbcs, coefficients=coefficients)
+        product = self._science_product(self._confirmed_rows if rows is None else rows, spectra, bbcs)
+        if product is not None and any(
+            row.spectrum.calibration.factor != coefficients[pol]
+            or not self._matches_calibration(row.spectrum.calibration, provenance.get(pol), pol, row.bbc_slot)
+            for pol, row in (("LHC", product.lhc), ("RHC", product.rhc))
+        ):
+            product = None
+        serialized = product
+        # The strict reader-compatible profile requires channels outside both edge windows.
+        if product is None or lhc.size <= 2 * SALSA_FITS.edge_zero_channels:
+            serialized = supplied_product(
+                self.obs, spectra, bbcs, self.freqTab, self.velTab, coefficients, provenance,
+                prepared_metadata=getattr(self.prepared_observation, "metadata", None),
+            )
+        path = publish_reduced_fits(self.obs, serialized, destination=destination, overwrite=overwrite,
+                                    before_publish=before_publish)
         self._combined_product = product
         return path
 
@@ -1182,7 +1206,9 @@ class dataContainter:
                                  before_publish=before_publish)
 
     def append0(self, napis):
-        return pad_coordinate(napis)
+        if napis[0] == "-":
+            return "-0" + napis[1] if len(napis) == 2 else napis
+        return "0" + napis if len(napis) == 1 else napis
 
     def calculateSNR(self, spectrum=None):
         from ncu_salsa_rt4.reduction import peak_snr

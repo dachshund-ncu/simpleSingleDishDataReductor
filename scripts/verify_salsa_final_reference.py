@@ -213,12 +213,15 @@ def main():
                       patch.object(programmatic, "stack_scans", wraps=programmatic.stack_scans) as stack,
                       patch.object(programmatic, "finish_stack", wraps=programmatic.finish_stack) as finish,
                       patch.object(programmatic, "calibrate_final", wraps=programmatic.calibrate_final) as calibrate,
-                      patch.object(dataClass, "write_fits", side_effect=AssertionError("Legacy FITS writer ran")),
                       patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer):
                     result = workspace.reduce(entry, None if provider else plans, provider=provider,
                                               destination=args.output / f"{name}.fits", allow_grid_mismatch=allow_mismatch,
                                               loader=lambda *_: session)
+                from ncu_salsa_rt4.reduced_product import ReducedProduct
+
                 assert writer.call_count == 1 and len(final_results) == 2
+                assert isinstance(writer.call_args.args[0], ReducedProduct)
+                assert "profile" not in writer.call_args.kwargs
                 assert len(scan_results) == 2 * len(session.prepared_observation.pairs)
                 assert stack.call_count == finish.call_count == calibrate.call_count == 2
                 assert workspace.product_owner(result) == entry.id

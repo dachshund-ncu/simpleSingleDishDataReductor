@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -23,6 +23,10 @@ class CalibrationProvenance:
     # Keep read-only samples from the applied snapshot available for review after a refresh.
     table_samples: tuple[np.ndarray, np.ndarray] | None = field(default=None, compare=False, repr=False)
     scientific: "Calibration | None" = field(default=None, compare=False, repr=False)
+    polarization: Literal["LHC", "RHC"] | None = None
+    bbc_slot: int | None = None
+    hardware_id: int | None = None
+    rest_mhz: float | None = None
 
 
 def frequency_bounds(bounds):

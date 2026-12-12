@@ -84,8 +84,10 @@ def verify(executable, platform, astronomy, cache):
             result.check_returncode()
             if expected not in result.stdout or (arguments == ("--version",) and result.stdout.strip() != expected):
                 raise RuntimeError(f"Expected {expected!r} from {arguments}")
-            if arguments == ("--packaging-smoke-test",) and "Application GUI and branding loaded" not in result.stdout:
-                raise RuntimeError("The frozen application did not report successful GUI startup")
+            if arguments == ("--packaging-smoke-test",):
+                for check in ("Application GUI and branding loaded", "Supplied FITS and inverse calibration verified"):
+                    if check not in result.stdout:
+                        raise RuntimeError(f"The frozen application did not report {check!r}")
 
         if astronomy == "skip" and not cache:
             print("Observational smoke test requires IERS B and DE430. Use --astronomy prepare or set SSDDR_ASTROPY_CACHE.")

@@ -75,9 +75,9 @@ Use the locked checkout commands above for a reproducible environment.
 For native installer build commands and prerequisites, see
 [Standalone packaging](AGENTS.md#standalone-packaging).
 SSDDR uses the locked NCU-SALSA dependency to reduce observations and write
-scientific FITS products. The application owns the reduction controls, model
+FITS for both validated reductions and supplied circular spectra. The application owns the reduction controls, model
 decisions, calibration resources, workspace and publication.
-[Developer setup and remaining compatibility cases](docs/salsa-backend-migration.md)
+[Developer setup and scientific backend integration](docs/salsa-backend-migration.md)
 
 ## Reduce an observation
 

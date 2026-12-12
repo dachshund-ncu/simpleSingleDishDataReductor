@@ -172,7 +172,7 @@ def test_final_science_paths_preserve_confirmed_product_on_failed_revision(works
 
     from ncu_salsa_rt4 import calibration, reduced_fits, reduction
     from ncu_salsa_rt4.reduced_product import ReducedProduct
-    from simpleSingleDishDataReductor.data import dataClass, salsa_backend
+    from simpleSingleDishDataReductor.data import salsa_backend
 
     window = workspace_gui.open()
     select_row(window, 0)
@@ -191,8 +191,7 @@ def test_final_science_paths_preserve_confirmed_product_on_failed_revision(works
           patch.object(reduction, "edge_rms", wraps=reduction.edge_rms) as rms,
           patch.object(calibration, "table_calibration", wraps=calibration.table_calibration) as lookup,
           patch.object(calibration, "apply_calibration", wraps=calibration.apply_calibration) as scale,
-          patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer,
-          patch.object(dataClass, "write_fits", side_effect=AssertionError("Legacy writer ran"))):
+          patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer):
         session.setFitOrder(2)
         session.addToStack(1)
         session.addToStack(0)
@@ -237,7 +236,7 @@ def test_final_science_paths_preserve_confirmed_product_on_failed_revision(works
         i, v, lhc, rhc = session.getFinalPols()
         assert isinstance(product, ReducedProduct) and writer.call_count == 1
         assert entry.status is Lifecycle.COMPLETED
-        assert writer.call_args.args[0] is product
+        assert writer.call_args.args[0] is product and "profile" not in writer.call_args.kwargs
         np.testing.assert_array_equal(i, lhc / 2 + rhc / 2)
         np.testing.assert_array_equal(v, (rhc - lhc) / 2)
 
@@ -247,9 +246,11 @@ def test_final_science_paths_preserve_confirmed_product_on_failed_revision(works
             np.testing.assert_array_equal(session.finalFitRes, lhc)
         session.calibrate(coefficient=4.)
         session.confirm_revision("LHC")
-        with patch.object(reduced_fits, "write_reduced_fits", side_effect=OSError("staged write failed")):
+        with patch.object(reduced_fits, "write_reduced_fits", side_effect=OSError("staged write failed")) as failed:
             with pytest.raises(OSError, match="staged write failed"):
                 window.workspace.publish_fits(entry, path, force_overwrite=True)
+            failed.assert_called_once()
+            assert isinstance(failed.call_args.args[0], ReducedProduct) and "profile" not in failed.call_args.kwargs
         assert path.read_bytes() == original
         assert session._combined_product is product
         assert entry.status is Lifecycle.IN_PROGRESS and window.workspace.product_owner(path) == entry.id

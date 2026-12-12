@@ -48,6 +48,11 @@ def local_observation_environment(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
 def test_observational_reduction(archive, onoff, pairs, channels, local_observation_environment):
+    from unittest.mock import patch
+
+    from ncu_salsa_rt4 import reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
+
     output = local_observation_environment
     reducer = dataContainter(str(SOFTWARE), str(ROOT / "tests" / archive), onoff,
                              load_calibration=False)
@@ -72,7 +77,11 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
 
     assert reducer.bbcs_used == [3, 2]
     assert reducer.applied_coefficients == {"LHC": None, "RHC": None}
-    reducer.saveReducedDataToFits()
+    with patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer:
+        reducer.saveReducedDataToFits()
+    writer.assert_called_once()
+    assert isinstance(writer.call_args.args[0], ReducedProduct)
+    assert "profile" not in writer.call_args.kwargs
     with fits.open(next(output.glob("*.fits"))) as hdus:
         hdus.verify("exception")
         table = hdus[1]
@@ -1072,8 +1081,8 @@ def test_mixed_mode_workspace_matches_independent_reductions(local_observation_e
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
 def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog, monkeypatch):
     from ncu_salsa_rt4 import programmatic, reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
 
-    from simpleSingleDishDataReductor.data import dataClass
     from simpleSingleDishDataReductor.headless import main
 
     prepared_inputs = []
@@ -1086,15 +1095,12 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
         return reduce_scan(prepared, *args, **kwargs)
 
     def observe_write(product, path, **kwargs):
+        assert isinstance(product, ReducedProduct) and "profile" not in kwargs
         products.append(product)
         return write(product, path, **kwargs)
 
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("The legacy writer ran on a supported observation.")
-
     monkeypatch.setattr(programmatic, "reduce_scan", observe_scan)
     monkeypatch.setattr(reduced_fits, "write_reduced_fits", observe_write)
-    monkeypatch.setattr(dataClass, "write_fits", unexpected)
     output = local_observation_environment / "headless.fits"
     args = [str(ROOT / "tests" / archive), str(output), "--accept", "1", str(pairs),
             "--baseline", "10", "824", "--baseline", "1224", "2872", "--allow-grid-mismatch"]
@@ -1166,6 +1172,7 @@ def test_automatic_gui_and_cli_exact_equivalence(
     from time import monotonic
 
     from ncu_salsa_rt4 import programmatic, reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
     from PyQt6 import sip
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
@@ -1173,7 +1180,6 @@ def test_automatic_gui_and_cli_exact_equivalence(
     from simpleSingleDishDataReductor.UI.automation_dialog import AutomationDialog
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
-    from simpleSingleDishDataReductor.data import dataClass
     from simpleSingleDishDataReductor.headless import main
 
     calls = []
@@ -1182,18 +1188,16 @@ def test_automatic_gui_and_cli_exact_equivalence(
         original = getattr(module, name)
 
         def observe(*args, **kwargs):
+            if name == "write_reduced_fits":
+                assert isinstance(args[0], ReducedProduct) and "profile" not in kwargs
             calls.append(name)
             return original(*args, **kwargs)
 
         monkeypatch.setattr(module, name, observe)
 
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("The legacy writer ran on a supported observation.")
-
     for name in ("stack_scans", "finish_stack", "calibrate_final"):
         watch(programmatic, name)
     watch(reduced_fits, "write_reduced_fits")
-    monkeypatch.setattr(dataClass, "write_fits", unexpected)
     directory = local_observation_environment
     gui_dir = directory / "gui"
     gui_dir.mkdir()

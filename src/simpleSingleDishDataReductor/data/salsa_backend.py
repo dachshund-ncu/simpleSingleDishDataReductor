@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 from ncu_salsa_rt4 import reduction
 from ncu_salsa_rt4.calibration import (
-    Calibration, manual_calibration, no_calibration, parse_calibration_snapshot,
+    Calibration, ImportedCalibration, manual_calibration, no_calibration, parse_calibration_snapshot,
 )
+from ncu_salsa_rt4.reduced_product import ProductObservation, SuppliedPolarization, SuppliedSpectralProduct
 from ncu_salsa_rt4.programmatic import (
     FinalDecision, PolarizationPlan, PreparedObservation, ScanBaseline, ScanDecision,
     TableCalibration, prepare_observation,
@@ -70,14 +71,65 @@ def applied_calibration(factor, source):
 
 
 def retains_fits_provenance(calibration, source):
-    """Check whether SALSA can serialize the original application provenance."""
-    if source is None or (source.method == "MANUAL" and source.epochs is None):
+    """Check whether a verified decision represents the saved declaration."""
+    if calibration.factor is None:
         return True
+    if source is None or (source.method == "MANUAL" and source.epochs is None):
+        return calibration.method == "MANUAL"
     table = calibration.table
     return table is not None and (
         calibration.method, table.curve.identity, table.curve.checksum, table.band.generation,
         table.epochs, table.observation_mjd,
     ) == (source.method, source.table, source.checksum, source.generation, source.epochs, source.observation_mjd)
+
+
+def hardware_bbc_id(first_scan, bbc):
+    ids = getattr(first_scan, "bbcnr", ())
+    return int(ids[bbc - 1]) if bbc <= len(ids) else None
+
+
+def _imported_calibration(factor, source):
+    if factor is None:
+        return ImportedCalibration(None, "NONE")
+    if source is None:
+        return ImportedCalibration(factor, "MANUAL")
+    table = getattr(getattr(source, "scientific", None), "table", None)
+    original_mjd = getattr(source, "observation_mjd", None)
+    polarization = getattr(source, "polarization", None)
+    rest_mhz = getattr(source, "rest_mhz", None)
+    return ImportedCalibration(
+        factor, source.method, table_identity=getattr(source, "table", None),
+        table_checksum=getattr(source, "checksum", None), generation=getattr(source, "generation", None),
+        observation_mjd=original_mjd if original_mjd is not None else getattr(table, "observation_mjd", None),
+        epochs=getattr(source, "epochs", None), coverage_mjd=getattr(source, "coverage", None),
+        polarization=polarization if polarization is not None else getattr(table, "polarization", None),
+        bbc_slot=getattr(source, "bbc_slot", None), hardware_id=getattr(source, "hardware_id", None),
+        rest_mhz=rest_mhz if rest_mhz is not None else getattr(table, "rest_mhz", None),
+    )
+
+
+def supplied_product(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, provenance,
+                     *, prepared_metadata=None):
+    """Project existing circular samples, coordinate order and first-scan metadata."""
+    first = obs.scans[0]
+    metadata = ProductObservation(
+        first.sourcename, obs.mjd, first.isotime,
+        (first.rah, first.ram, first.ras), (first.decd, first.decm, first.decs),
+        first.AZ, first.EL, getattr(first, "lsrvel", None), getattr(first, "baryvel", None),
+        integration_seconds=getattr(obs, "integration_seconds", getattr(prepared_metadata, "integration_seconds", None)),
+        observation_id=getattr(obs, "observation_id", getattr(prepared_metadata, "observation_id", None)),
+    )
+    rows = []
+    for pol, samples, bbc in zip(("LHC", "RHC"), spectra, bbcs, strict=True):
+        i = bbc - 1
+        factor = coefficients[pol]
+        rows.append(SuppliedPolarization(
+            samples, frequency_grids[i], velocity_grids[i], rest_mhz=first.rest[i], bbc_slot=bbc,
+            systemic_kms=first.vlsr[i], amplitude_unit="K" if factor is None else "Jy",
+            hardware_id=hardware_bbc_id(first, bbc), first_tsys_mk=first.tsys[i],
+            calibration=_imported_calibration(factor, provenance.get(pol)),
+        ))
+    return SuppliedSpectralProduct(metadata, *rows)
 
 
 def table_calibration_decision(snapshot: Mapping, *, use_nearest: bool) -> TableCalibration:

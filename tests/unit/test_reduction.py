@@ -222,7 +222,12 @@ def compatible_pair():
     data = reduction()
     data.velTab[0] = data.velTab[1]
     data.freqTab = np.tile(np.linspace(200, 201, 7), (2, 1))
-    data.obs.scans = [SimpleNamespace(rest=[200., 200.])]
+    data.obs.mjd = 60000.
+    data.obs.scans = [SimpleNamespace(
+        rest=[200., 200.], vlsr=[0., 0.], tsys=[None, None],
+        sourcename="synthetic", isotime="2023-02-25T00:00:00",
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+    )]
     data.bbcs_used = [None, None]
     return data
 
@@ -548,9 +553,7 @@ def test_session_selects_one_converter_per_polarization():
 
 
 def test_failed_fits_export_retains_editable_rhc(monkeypatch):
-    data = reduction()
-    data.freqTab = data.velTab.copy()
-    data.obs.scans = [SimpleNamespace(rest=[6668., 6668.])]
+    data = compatible_pair()
     data.finalLHC = np.ones(7)
     data.finalRHC = []
     data.bbcs_used = [1, None]
@@ -559,12 +562,13 @@ def test_failed_fits_export_retains_editable_rhc(monkeypatch):
     edited = np.arange(7.)
     data.finalFitRes = edited
 
-    from simpleSingleDishDataReductor.data import dataClass
+    from ncu_salsa_rt4 import reduced_fits
 
-    def fail(*args):
+    def fail(*args, **kwargs):
+        assert kwargs["profile"] is reduced_fits.FitsSerializationProfile.SSDDR_SUPPLIED
         raise OSError("disk full")
 
-    monkeypatch.setattr(dataClass, "write_fits", fail)
+    monkeypatch.setattr(reduced_fits, "write_reduced_fits", fail)
     with pytest.raises(OSError, match="disk full"):
         data.clearStack("RHC", export=True)
     np.testing.assert_array_equal(data.finalFitRes, edited)
@@ -835,10 +839,8 @@ def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
     (7000., "UNKNOWN"),
     (42., "UNKNOWN"),
 ])
-def test_fits_observation_metadata(rest, label):
-    from astropy.io.fits import Header
-
-    from simpleSingleDishDataReductor.data.exports import add_spectral_header, primary_hdu
+def test_fits_observation_metadata(rest, label, tmp_path):
+    from astropy.io import fits
 
     first = SimpleNamespace(
         rest=[rest, 100.], vlsr=[0., 0.], bbcnr=[17, 81],
@@ -846,10 +848,14 @@ def test_fits_observation_metadata(rest, label):
         rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
         tsys=[12000., np.nan], baryvel=np.inf,
     )
-    obs = SimpleNamespace(scans=[first, SimpleNamespace(tsys=[19000., 20000.])])
-    header = Header()
-    grid = np.array([[0., 1.], [2., 3.]])
-    add_spectral_header(header, obs, [1, 2], grid, grid, dict(LHC=None, RHC=None), False)
+    data = compatible_pair()
+    data.obs.scans = [first, SimpleNamespace(tsys=[19000., 20000.])]
+    data.bbcs_used = [1, 2]
+    data.finalLHC = data.finalRHC = np.ones(7)
+    output = data.saveReducedDataToFits(destination=tmp_path / "metadata.fits")
+    with fits.open(output) as hdus:
+        assert hdus[0].header["SOFTWARE"] == "simpleSingleDishDataReductor"
+        header = hdus[1].header
     assert header["MOLECULE"] == label
     assert header["TSYS1"] == 12.
     assert "TSYS2" not in header
@@ -860,7 +866,41 @@ def test_fits_observation_metadata(rest, label):
         assert header[key] is None
     assert type(header["DOPP_VTO"]) is float
     assert header["DOPP_VTO"] == 0.
-    assert primary_hdu().header["SOFTWARE"] == "simpleSingleDishDataReductor"
+
+
+def test_supplied_metadata_and_callback_failures_leave_destination_for_retry(tmp_path):
+    from astropy.io import fits
+    from ncu_salsa_rt4 import reduced_fits
+    from unittest.mock import patch
+
+    data = compatible_pair()
+    data.bbcs_used = [2, 1]
+    data.finalLHC = np.array([-0., 1., 2., 3., 4., 5., 6.])
+    data.finalRHC = np.arange(7.)
+    destination = tmp_path / "existing.fits"
+    destination.write_bytes(b"previous")
+    first = data.obs.scans[0]
+    first.AZ = np.nan
+    with patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer:
+        with pytest.raises(ValueError, match="azimuth"):
+            data.saveReducedDataToFits(destination=destination)
+        writer.assert_not_called()
+    first.AZ = 1.
+
+    def fail():
+        raise RuntimeError("before replacement")
+
+    with pytest.raises(RuntimeError, match="before replacement"):
+        data.saveReducedDataToFits(destination=destination, before_publish=fail)
+    with pytest.raises(FileExistsError):
+        data.saveReducedDataToFits(destination=destination, overwrite=False)
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]
+
+    data.saveReducedDataToFits(destination=destination, overwrite=True)
+    with fits.open(destination) as hdus:
+        assert hdus[1].header["NAXIS2"] == 7
+        assert np.signbit(hdus[1].data["Pol 1"][-1])
 
 
 def test_float32_fits_overflow_preserves_product_and_working_spectrum(tmp_path):

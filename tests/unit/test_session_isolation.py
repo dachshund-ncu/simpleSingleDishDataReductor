@@ -274,6 +274,8 @@ def test_threaded_reductions_match_sequential(synthetic_sessions, repeat, tmp_pa
 
 @pytest.mark.parametrize("failure_stage", ["serialization", "publication"])
 def test_failed_export_and_shared_destination(synthetic_sessions, tmp_path, monkeypatch, failure_stage):
+    from ncu_salsa_rt4 import reduced_fits
+
     first = synthetic_sessions("alpha")
     second = synthetic_sessions("beta")
     _reduce(lambda: first, (), 2.)
@@ -281,16 +283,16 @@ def test_failed_export_and_shared_destination(synthetic_sessions, tmp_path, monk
     preserved = snapshot(first)
     first_path = save_fits(first)
     original = first_path.read_bytes()
-    write = fits.HDUList.writeto
+    write = reduced_fits.write_reduced_fits
     replace = exports.os.replace
     barrier = Barrier(2, timeout=10)
 
-    def fail_one(hdus, path, *args, **kwargs):
+    def fail_one(product, path, **kwargs):
         barrier.wait()
         if path.name == first_path.name:
             path.write_bytes(b"partial FITS product")
             raise OSError("injected serialization failure")
-        return write(hdus, path, *args, **kwargs)
+        return write(product, path, **kwargs)
 
     def fail_replacement(source, destination):
         barrier.wait()
@@ -300,7 +302,7 @@ def test_failed_export_and_shared_destination(synthetic_sessions, tmp_path, monk
 
     with monkeypatch.context() as patch:
         if failure_stage == "serialization":
-            patch.setattr(fits.HDUList, "writeto", fail_one)
+            patch.setattr(reduced_fits, "write_reduced_fits", fail_one)
         else:
             patch.setattr(exports.os, "replace", fail_replacement)
         with ThreadPoolExecutor(max_workers=2) as pool:
