@@ -1,12 +1,16 @@
 """Data retained when a polarization is finalized."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
+from .session import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 
 from .caltabClass import CalibrationProvenance
+
+if TYPE_CHECKING:
+    from ncu_salsa_rt4.calibration import CalibratedSpectrum
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,9 @@ class PolarizationReview:
     final_edits: tuple[BaselineSettings | ChannelRanges, ...]
     original_final_input: tuple[int, np.ndarray] | None
     final_fit_trace: FinalFitTrace | None
+    calibrated: "CalibratedSpectrum | None" = None
+    original_scan_proposals: dict[int, ScanProposal] = field(default_factory=dict)
+    original_final_proposal: FinalProposal | None = None
 
 
 @dataclass(frozen=True)

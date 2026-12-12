@@ -67,7 +67,9 @@ def _automation(value):
         policy = value["policy"]
         if not isinstance(policy, dict):
             return None
-        for key, default in asdict(DecisionConfig()).items():
+        defaults = asdict(DecisionConfig())
+        settings = {}
+        for key, default in defaults.items():
             setting = policy.get(key, default)
             if type(default) in (bool, int) and type(setting) is not type(default):
                 return None
@@ -75,11 +77,12 @@ def _automation(value):
                 return None
             if default is None and setting is not None and type(setting) not in (int, float):
                 return None
+            settings[key] = setting
         batch_size = value["batch_size"]
         if type(batch_size) is not int:
             return None
         return AutomationOptions(
-            _bbcs(value["bbcs"], DEFAULT_BBCS), batch_size, DecisionConfig(**policy),
+            _bbcs(value["bbcs"], DEFAULT_BBCS), batch_size, DecisionConfig(**settings),
             _bool(value.get("allow_grid_mismatch"), False),
             _bool(value.get("inherit_calibration"), False),
             _bool(value.get("force_overwrite"), False),

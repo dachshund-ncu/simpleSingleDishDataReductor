@@ -6,7 +6,7 @@ from operator import index
 import numpy as np
 
 from ..ml.bundles import BundleManager
-from .numerics import DEFAULT_EDGE_FRACTION, validate_edge_fraction
+from .session import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .review import BaselineSettings, FinalProposal, ScanProposal
 
 
@@ -137,9 +137,9 @@ class DecisionProvider:
     def propose_scans(self, session):
         bbc = session.actualBBC - 1
         pending, spectra, decisions = [], [], {}
-        for pair, scan in enumerate(session.obs.mergedScans):
+        for pair in range(len(session.obs.mergedScans)):
             self.checkpoint()
-            spectrum = scan.pols[bbc]
+            spectrum = session.scan_samples(bbc + 1, pair)
             reason = self._quality_reason(spectrum, session.tsysTab[bbc, 2 * pair:2 * pair + 2])
             if reason:
                 decisions[pair] = ScanProposal(False, reason=reason)
@@ -181,6 +181,6 @@ class DecisionProvider:
             proposal = FinalProposal(baseline, rfi, labels=tuple(labels), model=identity, reason=note)
         if self.use_calibration_tables:
             lhc = session.selection.polarization == "LHC"
-            table, factor = session.findCalCoefficients(lhc, use_nearest=self.config.use_nearest_calibration)
-            proposal = replace(proposal, coefficient=factor, calibration=table.provenance(session.obs.mjd, lhc))
+            factor, source = session.table_calibration_proposal(lhc, use_nearest=self.config.use_nearest_calibration)
+            proposal = replace(proposal, coefficient=factor, calibration=source)
         return proposal

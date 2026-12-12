@@ -16,7 +16,7 @@ root = spec_dir.parents[1]
 package = "simpleSingleDishDataReductor"
 src = root / "src" / package
 
-datas = copy_metadata(package)
+datas = copy_metadata(package) + copy_metadata("ncu-salsa-rt4")
 for pattern in ("*.ini", "UI/styles/*.qss", "UI/icons/**/*.svg", "UI/branding/*",
                 "UI/help/*.html", "ml/factory/*"):
     datas.extend((str(path), str(Path(package) / path.parent.relative_to(src)))

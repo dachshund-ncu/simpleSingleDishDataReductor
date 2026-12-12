@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from legacy_numerics import channel_mask
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
-from simpleSingleDishDataReductor.data.numerics import channel_mask
 from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan
 from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Workspace
@@ -34,7 +35,7 @@ def candidate(monkeypatch, tmp_path):
             bbcnr=[71, 23, 42, 84], tsys=[22000.] * 4, AZ=1., EL=2.,
             rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
         )
-        return SimpleNamespace(scans=[first] * 6, mergedScans=pairs, mjd=60000.)
+        return SimpleNamespace(scans=[first] * 6, mergedScans=pairs, mjd=60000., isOnOff=_on_off)
 
     monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", read)
     return tmp_path / "synthetic.tar.bz2"
@@ -63,11 +64,18 @@ def test_automatic_fit_rejects_edge_only_support(candidate, stage):
             prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
         assert not session.scansInStack
         assert session.scan_proposal(0).labels == (0,) + (2,) * 14 + (0,)
+        review = session._polarization_review()
+        assert not review.scan_proposals[0].accepted
+        assert review.original_scan_proposals[0].accepted
+        assert review.original_scan_proposals[0].reason == ""
     else:
         prepare_reduction(session, provider=provider, allow_grid_mismatch=True)
         assert session.final_fit_trace is None
         assert "after edge exclusion" in session.final_proposal.reason
         assert session.final_proposal.labels == (0,) + (2,) * 6 + (0,)
+        review = session._polarization_review()
+        assert review.original_final_proposal.baseline is not None
+        assert review.final_proposal.baseline is None
         np.testing.assert_array_equal(session.finalFitRes, session.stack_mean())
 
 
@@ -147,13 +155,13 @@ def test_failed_stages_and_publication_keep_prior_state(candidate, tmp_path):
     session.apply_scan_proposal(0, plans()[0].scans[0])
     session.calculateSpectrumFromStack("LHC")
     spectrum = session.finalFitRes.copy()
-    raw = session.obs.mergedScans[1].pols.copy()
+    raw = session.scan_samples(session.actualBBC, 1).copy()
     with pytest.raises(ValueError, match="distinct finite"):
         session.apply_scan_proposal(1, ScanProposal(True, BaselineSettings(2, ((1, 1),)), ((6, 6),)))
     with pytest.raises(ValueError, match="Segmentation"):
         session.apply_scan_proposal(1, ScanProposal(False, labels=(0,)))
     assert session.scan_proposal(1) is None
-    np.testing.assert_array_equal(session.obs.mergedScans[1].pols, raw)
+    np.testing.assert_array_equal(session.scan_samples(session.actualBBC, 1), raw)
     with pytest.raises(ValueError, match="finite and positive"):
         session.apply_final_proposal(FinalProposal(FINAL_BASELINE, ((4, 4),), 0.))
     assert session.scansInStack == [0] and session.final_edit_steps == ()
@@ -205,11 +213,11 @@ def test_shared_bbc_starts_each_polarization_with_its_own_scan_samples(candidate
     assert saved_right.edited_scans == saved_right.scan_rfi == {}
     reducer.open_revision("RHC")
     pair = reducer.obs.mergedScans[0]
-    np.testing.assert_array_equal(pair.pols[2], pair.backupPols[2])
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), pair.pols[2])
     _, _, clean = reducer.fitChebyForScan(3, SCAN_BASELINE.order, 0, SCAN_BASELINE.bounds)
     np.testing.assert_array_equal(saved_right.residuals[0], clean)
     reducer.open_revision("LHC")
-    np.testing.assert_array_equal(pair.pols[2], saved_left.edited_scans[0])
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), saved_left.edited_scans[0])
     assert not reducer.revised_polarizations
 
 
@@ -261,6 +269,46 @@ def test_cancellation_after_serialization_keeps_fits_unpublished(candidate, tmp_
     assert workspace.product_owner(destination) is None
     assert not destination.exists()
     assert len(staging) == 1 and not staging[0].exists()
+
+
+def test_batch_releases_headless_candidate_between_items(candidate, tmp_path, monkeypatch):
+    from threading import Event
+    from weakref import ref
+
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import load_session
+
+    def predict(rows):
+        labels = np.zeros(rows.shape, dtype=np.intp)
+        return np.eye(4)[labels]
+
+    model = SimpleNamespace(identity=None, predict=predict)
+    monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
+        *args, **kwargs, scan_model=model, final_model=model,
+    ))
+    workspace = Workspace(tmp_path)
+    workspace.add([candidate, tmp_path / "second.tar.bz2"], on_off=True, bbcs=(3, 2))
+    refs = []
+    owners = []
+
+    def loader(*args):
+        assert all(previous() is None for previous in refs)
+        session = load_session(*args)
+        refs.append(ref(session))
+        return session
+
+    def report(update):
+        if update.outcome == "completed":
+            owners.append((update.entry.fits_path, update.entry.id))
+            workspace.remove(update.entry)  # Match headless automatic reporting.
+
+    options = batch.AutomationOptions(policy=DecisionConfig(scan_order=1), force_overwrite=True)
+    result = batch.run_batch(workspace, options, cancelled=Event(), report=report, loader=loader)
+    assert result == batch.BatchResult(2, 0, False)
+    assert all(previous() is None for previous in refs)
+    assert owners[0][0] == owners[1][0]
+    assert workspace.product_owner(owners[1][0]) == owners[1][1]
 
 
 @pytest.mark.parametrize("historical", [False, True])

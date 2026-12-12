@@ -35,7 +35,6 @@ from astropy.io.fits import VerifyError
 import functools as fctls
 from simpleSingleDishDataReductor.data.calibration_cache import CHECK_INTERVAL, RETRY_INTERVAL, CalibrationCache
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
-from simpleSingleDishDataReductor.data.numerics import channel_mask, effective_fit_mask
 from simpleSingleDishDataReductor.data.exports import fits_filename, observation_stem
 from simpleSingleDishDataReductor.data.review import BaselineSettings
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage, Workspace
@@ -252,7 +251,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         )
 
     def _initialize_entry(self, entry, **options):
-        return self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
+        previous = entry.session
+        loaded = self._run_with_loading(entry, lambda: entry.initialize(self._load_session, **options))
+        if loaded and entry.session is not previous:
+            self._detach_calibration_session(previous)
+        return loaded
 
     def reduce_observation(self, entry, plans=None, *, provider=None, destination=None, allow_grid_mismatch=False,
                            force_overwrite=False):
@@ -525,8 +528,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         if entry is self.active_entry:
             self.show_workspace()
-        if entry.session is not None and self._calibration_session is entry.session:
-            self._calibration_session = None
+        self._detach_calibration_session(entry.session)
         self.startup_view.remember_position()
         self.workspace.reset(entry)
         self._save_workspace()
@@ -539,6 +541,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if entry.session is not None and not self._confirm(
                 "Remove observation", f"Remove {entry.filename} and discard its retained session?"):
             return
+        self._detach_calibration_session(entry.session)
         self.startup_view.remember_position()
         self.workspace.remove(entry)
         self._save_workspace()
@@ -1196,7 +1199,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         """Draw a scan from the active session, or rebind its retained preview."""
         if self.data is None or not 0 <= scanNumber < len(self.data.obs.mergedScans):
             return
-        raw = self.data.obs.mergedScans[scanNumber].pols[self.actualBBC - 1]
+        raw = self.data.scan_samples(self.actualBBC, scanNumber)
         if preview is None:
             if baseline is None and fit is None and self._revision_view:
                 baseline = self.data.scan_review_baseline(scanNumber)
@@ -1205,29 +1208,23 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             try:
                 if fit is None:
                     if baseline is None:
-                        fit = self.data.fitChebyForScan(self.actualBBC, self.data.fitOrder, scanNumber)
+                        fit = self.data.scan_fit(self.actualBBC, self.data.fitOrder, scanNumber)
                     else:
-                        fit = self.data.fitChebyForScan(
+                        fit = self.data.scan_fit(
                             self.actualBBC, baseline.order, scanNumber, baseline.bounds,
                             edge_fraction=baseline.edge_fraction,
                         )
-                rms = self.data.calculateFitRMS(raw - fit[1])
+                rms = self.data.calculateFitRMS(fit.fit.residual)
             except (ValueError, np.linalg.LinAlgError) as exc:
                 self.statusBar().showMessage(str(exc))
                 fit, rms = None, np.nan
             else:
                 self.statusBar().clearMessage()
             stack = self.data.stack_mean()
-            samples = np.zeros(raw.size, dtype=bool)
-            if fit is not None:
-                bounds = self.data.fitBoundsChannels if baseline is None else baseline.bounds
-                fraction = self.data.edge_fraction if baseline is None else baseline.edge_fraction
-                samples = effective_fit_mask(raw, channel_mask(raw.size, bounds, offset=1), fraction)
-            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack), samples, baseline)
+            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack), baseline)
         self._scan_preview = preview
-        residual = None if preview.fit is None else preview.fit[2]
         labels = self.data.scan_segmentation(scanNumber) if self._revision_view else None
-        self._draw_scan_spectra(raw, preview.samples, preview.fit, residual, preview.stack, labels=labels)
+        self._draw_scan_spectra(raw, preview.fit, preview.stack, labels=labels)
         self._draw_scan_diagnostics(scanNumber, self.actualBBC)
         self.scanStacker.finishPol.setEnabled(bool(preview.stack.size))
         self.scanStacker.updateDataPlots()
@@ -1236,8 +1233,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self._revision_view:
             self._update_context()
 
-    def _draw_scan_spectra(self, raw, samples, fit, residual, stack, *, labels=None):
-        channels = np.arange(1, raw.size + 1, dtype=float)
+    def _draw_scan_spectra(self, raw, fit, stack, *, labels=None):
+        channels = np.arange(1, raw.size + 1, dtype=float) if fit is None else fit.channels
+        samples = np.zeros(raw.size, dtype=bool) if fit is None else fit.fit.mask
         categories = np.where(samples, 0, 1)
         figure = self.scanStacker.newScanFigure
         keys = figure.fullYScanPlots.keys() | figure.zoomedYScanPlots.keys()
@@ -1250,12 +1248,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if fit is None:
                 curve.setData([])
             else:
-                curve.setData(fit[0], fit[1])
+                curve.setData(fit.channels, fit.fit.baseline)
         stack_figure = self.scanStacker.newStackedFigure
-        if residual is None:
+        if fit is None:
             stack_figure.spectrumToStackPlot.setData([])
         else:
-            stack_figure.spectrumToStackPlot.setData(np.arange(residual.size), residual)
+            stack_figure.spectrumToStackPlot.setData(np.arange(fit.contribution.size), fit.contribution)
         stack_figure.stackPlot.setData(np.arange(stack.size), stack)
 
     def _draw_scan_diagnostics(self, scan_number, bbc):
@@ -1500,6 +1498,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         return message
 
     def __show_final_spectrum(self, *, autorange=True):
+        from ncu_salsa_rt4.reduction import channel_mask
+
         pol = 'LHC' if self.lhcReduction else 'RHC'
         coefficient = self.data.applied_coefficients[pol]
         available = self.data.calCoeffLHC if self.lhcReduction else self.data.calCoeffRHC
@@ -1676,7 +1676,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             return
         order = self.data.fitOrder if order is None else order
         try:
-            fit = self.data.fitChebyForScan(self.actualBBC, order, self.actualScanNumber, bounds)
+            fit = self.data.scan_fit(self.actualBBC, order, self.actualScanNumber, bounds)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.display_message(str(exc))
             return
@@ -1690,8 +1690,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__plotScanNo(self.actualScanNumber, fit, baseline=baseline)
 
     def __scan_channel_ranges(self, selection):
-        scan = self.data.obs.mergedScans[self.actualScanNumber]
-        size = len(scan.pols[self.actualBBC - 1])
+        size = self.data.scan_samples(self.actualBBC, self.actualScanNumber).size
         return self.scanStacker.selectedChannelRanges(selection, size)
 
     @QtCore.pyqtSlot()
@@ -2265,6 +2264,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if not worker.automatic:
             self.statusBar().showMessage("Updating calibration tables…")
         worker.start()
+
+    def _detach_calibration_session(self, session):
+        if self._calibration_session is session:
+            self._calibration_session = None
 
     @QtCore.pyqtSlot(object, str)
     def __calibration_updated(self, tables, error):

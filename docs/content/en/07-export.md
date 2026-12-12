@@ -7,11 +7,13 @@ The combined view offers LHC, RHC, I and V. The individual reductions, summaries
 SSDDR computes these combinations at matching channel indices on the **LHC reference grid**.
 
 - **Stokes I = (LHC + RHC) / 2**
-- **Stokes V = RHC − LHC**
+- **Stokes V = (RHC − LHC) / 2**
+
+For identical circular spectra, the working V amplitude and any RMS calculated from it are half those in older SSDDR versions that displayed `RHC − LHC`. The FITS columns continue to contain the two circular spectra.
 
 Use the SSDDR sign and normalization when comparing V with another reduction. For two equal-length grids with different coordinates, manual reduction warns and can still publish. Automatic reduction requires **Allow index-wise pairing of different grids** before it will do the same. Index-wise pairing keeps the original channel correspondence, with no frequency or velocity alignment, shifting or resampling. A displaced line can create structure in the difference spectrum, so inspect individual grids and prefer matched BBCs for polarization measurements. Unequal array lengths or mixed K and Jy block combination and FITS export. You can still inspect individual spectra.
 
-![Final Cep A spectra in K on the radio LSR velocity axis. The strongest component is near −2.4 km/s](../../screenshots/combined-polarization-view.png)
+![Final Cep A spectra in K on the radio LSR velocity axis. The strongest component is near −2.4 km/s. The screenshot uses the earlier V scale.](../../screenshots/combined-polarization-view.png)
 
 ## FITS files, destinations and revisions {#fits-export}
 

@@ -3,9 +3,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from legacy_numerics import BaselineSupportError as HistoricalBaselineSupportError
+from legacy_numerics import fit_scan_residual, install_legacy_grids
+from ncu_salsa_rt4.reduction import BaselineSupportError, channel_mask
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.caltabClass import caltab
-from simpleSingleDishDataReductor.data.numerics import BaselineSupportError, channel_mask, fit_scan_residual
 
 
 def reduction():
@@ -105,7 +108,7 @@ def test_export_uses_selected_band_and_row_order(tmp_path, monkeypatch, onoff):
     data.obs.scans = [scan]
     data.obs.mjd = 50000.
     data.bbcs_used = [2, 2]
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     data.finalLHC = np.arange(7.)
     data.finalRHC = np.arange(7.) + 2
     data.saveReducedDataToFits()
@@ -145,7 +148,7 @@ def test_export_with_different_bbc_grids(tmp_path, monkeypatch, onoff):
     )]
     data.obs.mjd = 50000.
     data.bbcs_used = [2, 1]
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     data.finalLHC = np.arange(7.)
     data.finalRHC = np.arange(7.) ** 2
     data.actualBBC = 1  # Current selection is independent of the saved LHC slot.
@@ -219,7 +222,12 @@ def compatible_pair():
     data = reduction()
     data.velTab[0] = data.velTab[1]
     data.freqTab = np.tile(np.linspace(200, 201, 7), (2, 1))
-    data.obs.scans = [SimpleNamespace(rest=[200., 200.])]
+    data.obs.mjd = 60000.
+    data.obs.scans = [SimpleNamespace(
+        rest=[200., 200.], vlsr=[0., 0.], tsys=[None, None],
+        sourcename="synthetic", isotime="2023-02-25T00:00:00",
+        rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
+    )]
     data.bbcs_used = [None, None]
     return data
 
@@ -243,7 +251,7 @@ def test_independent_calibration_and_mixed_units():
     np.testing.assert_array_equal(lhc, x)
     np.testing.assert_array_equal(rhc, 3 * x + 3)
     np.testing.assert_array_equal(i, 2 * x + 1.5)
-    np.testing.assert_array_equal(v, 2 * x + 3)
+    np.testing.assert_array_equal(v, x + 1.5)
 
 
 @pytest.mark.parametrize("coordinate,delta,matches", [
@@ -271,7 +279,7 @@ def test_combine_on_distinct_grids_without_resampling(coordinate, delta, matches
     assert (data.final_grid_differences() is None) is matches
     i, v, actual_lhc, actual_rhc = data.getFinalPols()
     np.testing.assert_array_equal(i, (lhc + rhc) / 2)
-    np.testing.assert_array_equal(v, rhc - lhc)
+    np.testing.assert_array_equal(v, (rhc - lhc) / 2)
     np.testing.assert_array_equal(actual_lhc, lhc)
     np.testing.assert_array_equal(actual_rhc, rhc)
 
@@ -545,9 +553,7 @@ def test_session_selects_one_converter_per_polarization():
 
 
 def test_failed_fits_export_retains_editable_rhc(monkeypatch):
-    data = reduction()
-    data.freqTab = data.velTab.copy()
-    data.obs.scans = [SimpleNamespace(rest=[6668., 6668.])]
+    data = compatible_pair()
     data.finalLHC = np.ones(7)
     data.finalRHC = []
     data.bbcs_used = [1, None]
@@ -556,12 +562,13 @@ def test_failed_fits_export_retains_editable_rhc(monkeypatch):
     edited = np.arange(7.)
     data.finalFitRes = edited
 
-    from simpleSingleDishDataReductor.data import dataClass
+    from ncu_salsa_rt4 import reduced_fits
 
-    def fail(*args):
+    def fail(*args, **kwargs):
+        assert kwargs["profile"] is reduced_fits.FitsSerializationProfile.SSDDR_SUPPLIED
         raise OSError("disk full")
 
-    monkeypatch.setattr(dataClass, "write_fits", fail)
+    monkeypatch.setattr(reduced_fits, "write_reduced_fits", fail)
     with pytest.raises(OSError, match="disk full"):
         data.clearStack("RHC", export=True)
     np.testing.assert_array_equal(data.finalFitRes, edited)
@@ -643,7 +650,7 @@ def test_applied_calibration_fits_round_trip(tmp_path, monkeypatch, mjd, method,
         tsys=[1000., 2000.],
     )]
     data.obs.mjd = mjd
-    data.velTab = data._dataContainter__generateVelTab()
+    install_legacy_grids(data)
     base = np.arange(7.)
     data.finalFitRes = base
     first = caltab.from_text("first", (5, 8), [
@@ -724,12 +731,19 @@ def test_scan_baseline_and_rfi_singletons_on_selected_slot():
     data.remove_channels(2, 0, [(1, 1), (3, 3), (7, 7)])
     np.testing.assert_array_equal(pair.pols[0], np.zeros(7))
     expected = baseline + [.5, 0., 3.5, 7., 0., 0., -.5]
-    np.testing.assert_array_equal(pair.pols[1], expected)
-    with pytest.raises(BaselineSupportError, match="after edge exclusion"):
+    np.testing.assert_array_equal(data.scan_samples(2, 0), expected)
+    np.testing.assert_array_equal(pair.pols[1], spectrum)
+    with pytest.raises(HistoricalBaselineSupportError, match="after edge exclusion"):
         fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
+    with pytest.raises(BaselineSupportError, match="after edge exclusion"):
+        data.fitChebyForScan(2, 1, 0, [(1, 1), (7, 7)])
     _, fitted, residual = fit_scan_residual(spectrum, [(2, 2), (6, 6)], 1, on_off=True)
     np.testing.assert_allclose(fitted, baseline, atol=1e-12, rtol=0)
     np.testing.assert_allclose(residual, [0., 0., 9., 7., 0., 0., 0.], atol=1e-12, rtol=0)
+    data.cancel_removal(2, 0)
+    _, actual_baseline, actual_residual = data.fitChebyForScan(2, 1, 0, [(2, 2), (6, 6)])
+    np.testing.assert_array_equal(actual_baseline, fitted)
+    np.testing.assert_array_equal(actual_residual, residual)
 
 
 @pytest.mark.parametrize("fraction", [-.01, .5, np.nan, np.inf])
@@ -812,7 +826,7 @@ def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
     assert data.final_grid_differences()[0] == 1
     intensity, circular, _, _ = data.getFinalPols()
     np.testing.assert_array_equal(intensity, [0, 0, 2, 2, 0, 0, 0])
-    np.testing.assert_array_equal(circular, [0, 0, 4, -4, 0, 0, 0])
+    np.testing.assert_array_equal(circular, [0, 0, 2, -2, 0, 0, 0])
 
 
 @pytest.mark.parametrize("rest, label", [
@@ -825,10 +839,8 @@ def test_offset_grids_can_give_nonzero_stokes_v_for_one_physical_line():
     (7000., "UNKNOWN"),
     (42., "UNKNOWN"),
 ])
-def test_fits_observation_metadata(rest, label):
-    from astropy.io.fits import Header
-
-    from simpleSingleDishDataReductor.data.exports import add_spectral_header, primary_hdu
+def test_fits_observation_metadata(rest, label, tmp_path):
+    from astropy.io import fits
 
     first = SimpleNamespace(
         rest=[rest, 100.], vlsr=[0., 0.], bbcnr=[17, 81],
@@ -836,10 +848,14 @@ def test_fits_observation_metadata(rest, label):
         rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, AZ=1., EL=2.,
         tsys=[12000., np.nan], baryvel=np.inf,
     )
-    obs = SimpleNamespace(scans=[first, SimpleNamespace(tsys=[19000., 20000.])])
-    header = Header()
-    grid = np.array([[0., 1.], [2., 3.]])
-    add_spectral_header(header, obs, [1, 2], grid, grid, dict(LHC=None, RHC=None), False)
+    data = compatible_pair()
+    data.obs.scans = [first, SimpleNamespace(tsys=[19000., 20000.])]
+    data.bbcs_used = [1, 2]
+    data.finalLHC = data.finalRHC = np.ones(7)
+    output = data.saveReducedDataToFits(destination=tmp_path / "metadata.fits")
+    with fits.open(output) as hdus:
+        assert hdus[0].header["SOFTWARE"] == "simpleSingleDishDataReductor"
+        header = hdus[1].header
     assert header["MOLECULE"] == label
     assert header["TSYS1"] == 12.
     assert "TSYS2" not in header
@@ -850,7 +866,41 @@ def test_fits_observation_metadata(rest, label):
         assert header[key] is None
     assert type(header["DOPP_VTO"]) is float
     assert header["DOPP_VTO"] == 0.
-    assert primary_hdu().header["SOFTWARE"] == "simpleSingleDishDataReductor"
+
+
+def test_supplied_metadata_and_callback_failures_leave_destination_for_retry(tmp_path):
+    from astropy.io import fits
+    from ncu_salsa_rt4 import reduced_fits
+    from unittest.mock import patch
+
+    data = compatible_pair()
+    data.bbcs_used = [2, 1]
+    data.finalLHC = np.array([-0., 1., 2., 3., 4., 5., 6.])
+    data.finalRHC = np.arange(7.)
+    destination = tmp_path / "existing.fits"
+    destination.write_bytes(b"previous")
+    first = data.obs.scans[0]
+    first.AZ = np.nan
+    with patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer:
+        with pytest.raises(ValueError, match="azimuth"):
+            data.saveReducedDataToFits(destination=destination)
+        writer.assert_not_called()
+    first.AZ = 1.
+
+    def fail():
+        raise RuntimeError("before replacement")
+
+    with pytest.raises(RuntimeError, match="before replacement"):
+        data.saveReducedDataToFits(destination=destination, before_publish=fail)
+    with pytest.raises(FileExistsError):
+        data.saveReducedDataToFits(destination=destination, overwrite=False)
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]
+
+    data.saveReducedDataToFits(destination=destination, overwrite=True)
+    with fits.open(destination) as hdus:
+        assert hdus[1].header["NAXIS2"] == 7
+        assert np.signbit(hdus[1].data["Pol 1"][-1])
 
 
 def test_float32_fits_overflow_preserves_product_and_working_spectrum(tmp_path):

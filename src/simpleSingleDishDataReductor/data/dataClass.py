@@ -6,17 +6,14 @@ from operator import index as integer_index
 from pathlib import Path
 
 import numpy as np
+
 from ..directories import app_directories
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
-from .exports import observation_stem, pad_coordinate, write_fits, write_json
-from .numerics import (
-    DEFAULT_EDGE_FRACTION, channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels,
-    polynomial_baseline, validate_edge_fraction,
-)
-from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
+from .exports import observation_stem, publish_reduced_fits, write_json
+from .observation import load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
-from .session import DEFAULT_BBCS, Polarization, ReductionSelection
+from .session import DEFAULT_BBCS, DEFAULT_EDGE_FRACTION, Polarization, ReductionSelection, validate_edge_fraction
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +47,15 @@ class dataContainter:
         self._confirmed_revisions: set[Polarization] = set()
         self._revision_drafts: dict[Polarization, PolarizationDraft] = {}
         self._accepted_baselines: dict[int, BaselineSettings] = {}
+        self.prepared_observation = None
+        self._edited_scan_rows: dict[tuple[int, int], np.ndarray] = {}
+        self._scan_fit_cache = None
+        self._stack_cache = None
+        self._proposed_contributions = {}
+        self._working_calibration = None
+        self._working_product_row = None
+        self._confirmed_rows = {}
+        self._combined_product = None
         self._clear_decision_details()
         self._final_edits = []
         self.set_edge_fraction(edge_fraction)
@@ -60,16 +66,23 @@ class dataContainter:
             [3272, 4086]
         ]
         if target_filename is not None:
+            from ncu_salsa_rt4.programmatic import observation_diagnostics
+            from .salsa_backend import prepare_raw_observation
+
             self.obs = load_observation(target_filename, self.isOnOff)
             validate_observation(self.obs, self.noOfBBC, self.isOnOff)
-            diagnostic = diagnostics(self.obs, self.noOfBBC)
+            protect_pair_samples(self.obs)
+            self.prepared_observation = prepare_raw_observation(self.obs)
+            diagnostic = observation_diagnostics(self.prepared_observation)
             self.zTab = diagnostic.zenith_deg
             self.tsysTab = diagnostic.system_temperature_k
             self.totalFluxTab = diagnostic.total_amplitude
             self.startEpoch = diagnostic.start_mjd
             self.timeTab = diagnostic.scan_hours
             self.mergedTimeTab = diagnostic.pair_hours
-            self.velTab = self.__generateVelTab()
+            grids = tuple(bbc.grid for bbc in self.prepared_observation.bbcs)
+            self.freqTab = np.stack([grid.frequency_mhz for grid in grids])
+            self.velTab = np.stack([grid.velocity_kms for grid in grids])
             self.scans_proceed = self.__makeScansProceedTable()
 
         
@@ -122,8 +135,9 @@ class dataContainter:
 
     def export_scans(self, *, destination=None, overwrite=True) -> str:
         payload = [
-            {f"BBC_{bbc}": spectrum.tolist() for bbc, spectrum in enumerate(scan.pols, start=1)}
-            for scan in self.obs.mergedScans
+            {f"BBC_{bbc}": self.scan_samples(bbc, pair).tolist()
+             for bbc in range(1, scan.pols.shape[0] + 1)}
+            for pair, scan in enumerate(self.obs.mergedScans)
         ]
         return write_json(destination or observation_stem(self.obs) + "_scans.json", payload, overwrite=overwrite)
 
@@ -150,17 +164,47 @@ class dataContainter:
         validate_edge_fraction(fraction)
         self.edge_fraction = fraction
 
-    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
-        spectrum = self.obs.mergedScans[scannr].pols[bbc - 1]
+    def _original_scan_samples(self, bbc: int, scan_index: int) -> np.ndarray:
+        if self.prepared_observation is None:
+            # Compatibility for callers supplying rows to an empty container.
+            return self.obs.mergedScans[scan_index].pols[bbc - 1]
+        slot = self.prepared_observation.bbc(bbc).slot
+        return self.prepared_observation.pair(scan_index).row(slot)
+
+    def scan_samples(self, bbc: int, scan_index: int) -> np.ndarray:
+        """Return the active row for one one-based BBC and zero-based pair."""
+        edited = self._edited_scan_rows.get((bbc, scan_index))
+        return self._original_scan_samples(bbc, scan_index) if edited is None else edited
+
+    def scan_fit(self, bbc: int, order: int, scan_index: int, ranges=None, *, edge_fraction=None):
+        """Reuse the last fit for an unchanged pair, converter and continuum."""
+        from .salsa_backend import fit_scan_row
+
         if ranges is None:
             ranges = self.fitBoundsChannels
         fraction = self.edge_fraction if edge_fraction is None else edge_fraction
-        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff, edge_fraction=fraction)
+        settings = BaselineSettings(order, tuple(map(tuple, ranges)), fraction)
+        key = (bbc, scan_index, self.isOnOff, settings)
+        if self._scan_fit_cache is not None and self._scan_fit_cache[0] == key:
+            return self._scan_fit_cache[1]
+        result = fit_scan_row(self.scan_samples(bbc, scan_index), settings, on_off=self.isOnOff)
+        if self.prepared_observation is not None:
+            self._scan_fit_cache = (key, result)
+        return result
+
+    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
+        result = self.scan_fit(bbc, order, scannr, ranges, edge_fraction=edge_fraction)
+        return (readonly_samples(result.channels), readonly_samples(result.fit.baseline),
+                readonly_samples(result.contribution))
 
     def calculateFitRMS(self, data):
+        from ncu_salsa_rt4.reduction import fit_rms
+
         return fit_rms(data)
 
     def alternateRMSCalc(self, data):
+        from ncu_salsa_rt4.reduction import edge_rms
+
         return edge_rms(data)
 
     def _scan_contribution(self, scan_index, baseline=None):
@@ -179,7 +223,7 @@ class dataContainter:
             raise ValueError("Scan residuals do not match the selected BBC grid.")
         if not residuals.size or not np.isfinite(residuals).all():
             raise ValueError("Cannot stack a scan with empty or nonfinite residuals.")
-        return residuals.copy()
+        return readonly_samples(residuals if not residuals.flags.writeable else residuals.copy())
 
     def addToStack(self, scan_index: int, *, baseline: BaselineSettings | None = None) -> None:
         """Accept or replace this scan using its current data and fit settings."""
@@ -187,7 +231,7 @@ class dataContainter:
         settings = self._baseline_settings(self.fitBoundsChannels) if baseline is None else baseline
         self._accept_contribution(scan_index, residuals, settings)
 
-    def _accept_contribution(self, scan_index, residuals, baseline):
+    def _accept_contribution(self, scan_index, residuals, baseline, *, scientific=None):
         if scan_index in self.scansInStack:
             position = self.scansInStack.index(scan_index)
             if (self.revision_polarization and np.array_equal(self.stack[position], residuals)
@@ -198,6 +242,11 @@ class dataContainter:
             self.stack.append(residuals)
             self.scansInStack.append(scan_index)
         self._accepted_baselines[scan_index] = baseline
+        if scientific is None:
+            self._proposed_contributions.pop(scan_index, None)
+        else:
+            self._proposed_contributions[scan_index] = (residuals, scientific)
+        self._stack_cache = None
         self._mark_revision()
         self.scans_proceed[scan_index] = 'ADDED'
         self._rejection_reasons.pop(scan_index, None)
@@ -221,8 +270,10 @@ class dataContainter:
         self._rejection_reasons = {}
         self._proposal_bbc = None
         self._scan_proposals = {}
+        self._original_scan_proposals = {}
         self._scan_overrides = set()
         self._final_proposal = None
+        self._original_final_proposal = None
         self._original_final_input = None
 
     def scan_proposal(self, scan_index):
@@ -269,8 +320,11 @@ class dataContainter:
             return self._accepted_baselines.get(scan_index, proposal.baseline)
         return None
 
-    def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal) -> None:
+    def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal, *, original: ScanProposal | None = None) -> None:
         """Validate an input decision before changing the scan or its contribution."""
+        from ncu_salsa_rt4 import programmatic, reduction as scan_science
+        from .salsa_backend import fit_scan_row, scan_decision
+
         scan_index = integer_index(scan_index)
         if not 0 <= scan_index < len(self.scans_proceed):
             raise ValueError("Scan index is outside the observation.")
@@ -278,8 +332,7 @@ class dataContainter:
             raise ValueError("This scan already has an original proposal.")
         if self._proposal_bbc not in (None, self.actualBBC):
             raise ValueError("The original proposals belong to another BBC.")
-        scan = self.obs.mergedScans[scan_index]
-        raw = scan.pols[self.actualBBC - 1]
+        raw = self.scan_samples(self.actualBBC, scan_index)
         labels = proposal.labels
         if labels is not None:
             labels = tuple(integer_index(label) for label in labels)
@@ -290,33 +343,50 @@ class dataContainter:
         if baseline is not None:
             baseline = BaselineSettings(integer_index(baseline.order),
                                         tuple(tuple(bounds) for bounds in baseline.bounds), baseline.edge_fraction)
-            channel_mask(raw.size, baseline.bounds, offset=1)
+            scan_science.channel_mask(raw.size, baseline.bounds, offset=1)
             if baseline.order < 0:
                 raise ValueError("Baseline order must be nonnegative.")
         if proposal.accepted and baseline is None:
             raise ValueError("An accepted scan needs baseline settings.")
-        removal = channel_mask(raw.size, rfi, offset=1)
+        prepared = self.prepared_observation
+        use_prepared = prepared is not None and (self.actualBBC, scan_index) not in self._edited_scan_rows
+        if not use_prepared:
+            removal = scan_science.channel_mask(raw.size, rfi, offset=1)
+        else:
+            decision = scan_decision(prepared, scan_index, baseline, rfi=rfi)
+            # Keep invalid range input distinct from failures during scientific execution.
+            if rfi:
+                scan_science.channel_mask(raw.size, rfi, offset=1)
+        scientific = None
         try:
-            edited = interpolate_channels(raw, removal)
+            if use_prepared:
+                result = programmatic.reduce_scan(prepared, self.actualBBC, decision, fit=proposal.accepted)
+                edited = result.interpolated
+                scientific = result.contribution
+            else:
+                edited = scan_science.interpolate_channels(raw, removal) if rfi else raw
             if proposal.accepted:
-                _, _, residuals = fit_scan_residual(
-                    edited, baseline.bounds, baseline.order, on_off=self.isOnOff, edge_fraction=baseline.edge_fraction,
-                )
-                contribution = self._validated_contribution(residuals)
+                samples = (scientific.samples if scientific is not None
+                           else fit_scan_row(edited, baseline, on_off=self.isOnOff).contribution)
+                contribution = self._validated_contribution(samples)
         except (ValueError, np.linalg.LinAlgError) as exc:
             raise ScanFitError(str(exc)) from exc
         stored = replace(proposal, baseline=baseline, labels=labels, rfi=rfi)
         if rfi:
-            raw[:] = edited
+            self._store_scan_edit(self.actualBBC, scan_index, edited)
             self._scan_rfi.setdefault(scan_index, []).append(rfi)
         if proposal.accepted:
-            self._accept_contribution(scan_index, contribution, baseline)
+            self._accept_contribution(scan_index, contribution, baseline, scientific=scientific)
         else:
             self._remove_contribution(scan_index, 'DISCARDED')
             self._rejection_reasons[scan_index] = proposal.reason or "Proposal rejected"
         self._mark_revision()
         self._proposal_bbc = self.actualBBC
         self._scan_proposals[scan_index] = stored
+        if original is not None:
+            self._original_scan_proposals[scan_index] = replace(
+                stored, accepted=original.accepted, rfi=tuple(map(tuple, original.rfi)), reason=original.reason,
+            )
 
     def _remove_contribution(self, scan_index, status):
         if not 0 <= scan_index < len(self.scans_proceed):
@@ -325,6 +395,8 @@ class dataContainter:
             position = self.scansInStack.index(scan_index)
             self.scansInStack.pop(position)
             self.stack.pop(position)
+            self._stack_cache = None
+            self._proposed_contributions.pop(scan_index, None)
             self._accepted_baselines.pop(scan_index, None)
             self._reset_working_spectrum()
         if status != self.scans_proceed[scan_index]:
@@ -334,9 +406,33 @@ class dataContainter:
 
     def stack_mean(self):
         """Return the accepted mean without changing the editable spectrum."""
+        from ncu_salsa_rt4.programmatic import stack_scans
+        from ncu_salsa_rt4.reduction import stack_mean
+
         if not self.stack:
-            return np.empty(0)
-        return np.mean(self.stack, axis=0)
+            return stack_mean((), channel_count=0)
+        count = self.velTab[self.actualBBC - 1].size
+        if self._stack_cache is not None:
+            bbc, cached_count, contributions, mean, _ = self._stack_cache
+            if bbc == self.actualBBC and count == cached_count and len(self.stack) == len(contributions) and all(
+                row is saved for row, saved in zip(self.stack, contributions, strict=True)
+            ):
+                return mean
+        scientific = None
+        prepared = self.prepared_observation
+        if len(self.stack) == len(self.scansInStack) == len(self._proposed_contributions) and prepared is not None:
+            accepted = tuple(self._proposed_contributions.get(pair) for pair in self.scansInStack)
+            if count == prepared.bbc(self.actualBBC).grid.velocity_kms.size and all(
+                saved is not None and row is saved[0] and saved[1].bbc_slot == self.actualBBC
+                for row, saved in zip(self.stack, accepted, strict=True)
+            ):
+                scientific = stack_scans(prepared, self.actualBBC, (saved[1] for saved in accepted))
+        mean = scientific.mean if scientific is not None else stack_mean(self.stack, channel_count=count)
+        self._stack_cache = None
+        if all(not row.flags.writeable for row in self.stack):
+            mean = readonly_samples(mean)
+            self._stack_cache = self.actualBBC, count, tuple(self.stack), mean, scientific
+        return mean
 
     def _require_stack_mean(self):
         mean = self.stack_mean()
@@ -350,12 +446,16 @@ class dataContainter:
         self._working_pol = pol
         if pol is not None and pol != self.revision_polarization:
             self.applied_coefficients[pol] = self.applied_provenance[pol] = None
-        self.meanStack = mean
+        self.meanStack = mean.copy()
         self._final_unscaled = mean.copy()
         return self.finalFitRes
 
-    def apply_final_proposal(self, proposal: FinalProposal) -> None:
+    def apply_final_proposal(self, proposal: FinalProposal, *, original: FinalProposal | None = None) -> None:
         """Prepare the stack and final edits together, committing only on success."""
+        from ncu_salsa_rt4.programmatic import calibrate_final, finish_stack
+        from ncu_salsa_rt4.reduction import finalize_spectrum
+        from .salsa_backend import applied_calibration, final_decision
+
         if self._final_proposal is not None:
             raise ValueError("This polarization already has an original final proposal.")
         pol = self.selection.polarization
@@ -366,27 +466,43 @@ class dataContainter:
             if len(labels) != mean.size:
                 raise ValueError("Final segmentation labels must match the stack channels.")
         bounds = tuple(tuple(interval) for interval in proposal.rfi)
-        edited = interpolate_channels(mean, channel_mask(mean.size, bounds))
         baseline = proposal.baseline
-        trace = None
         if baseline is not None:
             baseline = BaselineSettings(integer_index(baseline.order),
                                         tuple(tuple(interval) for interval in baseline.bounds), baseline.edge_fraction)
-            trace = self._evaluate_final_baseline(self.actualBBC, edited, baseline)
-            edited = edited - trace.polynomial
+        decision = final_decision(replace(proposal, rfi=bounds, baseline=baseline))
+        grid = self.velTab[self.actualBBC - 1]
+        stack = self._stack_cache[4] if self._stack_cache is not None else None
+        final = None
+        if stack is not None and np.array_equal(grid, stack.bbc.grid.velocity_kms):
+            final = finish_stack(stack, decision)
+            edited, fit = final.unscaled.samples, final.baseline_fit
+            interpolated = final.interpolated
+        else:
+            result = finalize_spectrum(grid, mean, rfi_ranges=decision.rfi_ranges, baseline=decision.baseline,
+                                       retain_interpolation=True)
+            edited, fit, interpolated = result.spectrum, result.fit, result.interpolated
+        trace = None if fit is None else FinalFitTrace(interpolated, fit.mask, fit.baseline)
         factor = None if proposal.coefficient is None else float(proposal.coefficient)
         if proposal.calibration is not None and factor is None:
             raise ValueError("Calibration provenance requires a coefficient.")
-        if factor is not None:
-            self._validate_calibration_factor(factor)
-            self._scaled_spectrum(edited, factor)
-        if not np.isfinite(edited).all():
-            raise ValueError("Final edits give nonfinite spectrum values.")
+        source = None if factor is None else proposal.calibration or CalibrationProvenance("MANUAL")
+        row = None
+        if (final is not None and edited.size > 1 and self._matches_grid(final.bbc.grid, self.actualBBC)
+                and final.bbc.systemic_kms == self.obs.scans[0].vlsr[self.actualBBC - 1]):
+            calibration = applied_calibration(factor, source)
+            if self._matches_calibration(calibration, source, pol, self.actualBBC):
+                row = calibrate_final(final, pol, calibration)
+        calibrated = row.spectrum if row is not None else self._calibrate_row(
+            edited, factor, source, unscaled=final.unscaled if final is not None else None,
+        )
         self._mark_revision()
         self._reset_working_spectrum()
         self._working_pol = pol
         self.meanStack = mean
         self._final_unscaled = edited
+        self._working_calibration = (edited, factor, source, calibrated)
+        self._working_product_row = row
         self._final_baseline = baseline
         if bounds:
             self._final_edits.append(bounds)
@@ -394,14 +510,18 @@ class dataContainter:
             self._final_edits.append(baseline)
             self.finalFitBoundChannels = [list(interval) for interval in baseline.bounds]
         self._final_fit_trace = trace
-        original = mean.copy()
-        original.setflags(write=False)
-        self._original_final_input = (self.actualBBC, original)
+        self._original_final_input = (self.actualBBC, readonly_samples(mean))
         self._final_proposal = replace(proposal, baseline=baseline, rfi=bounds, coefficient=factor, labels=labels)
+        if original is not None:
+            original_baseline = original.baseline
+            if original_baseline is not None:
+                original_baseline = replace(original_baseline, bounds=tuple(map(tuple, original_baseline.bounds)))
+            self._original_final_proposal = replace(
+                self._final_proposal, baseline=original_baseline, rfi=tuple(map(tuple, original.rfi)),
+                reason=original.reason,
+            )
         self.applied_coefficients[pol] = factor
-        self.applied_provenance[pol] = (
-            None if factor is None else proposal.calibration or CalibrationProvenance("MANUAL")
-        )
+        self.applied_provenance[pol] = source
 
     def deleteFromStack(self, scanIndex):
         self.discardFromStack(scanIndex)
@@ -422,6 +542,8 @@ class dataContainter:
             return bool(indices)
         self._mark_revision()
         self.stack = contributions
+        self._stack_cache = None
+        self._proposed_contributions.clear()
         self.scansInStack = indices
         self._accepted_baselines = dict.fromkeys(indices, baseline)
         self.scans_proceed = decisions
@@ -431,41 +553,46 @@ class dataContainter:
         return bool(indices)
 
     def setLHCTab(self):
-        self.LHCTab = np.mean(self.stack, axis=0)
+        self.LHCTab = self.stack_mean()
     def setRHCTab(self):
-        self.RHCTab = np.mean(self.stack, axis=0)
-
-    def __generateVelTab(self):
-        scan = self.obs.scans[0]
-        self.freqTab = np.array([
-            self._frequency_grid(bbc) for bbc in range(1, len(scan.rest) + 1)
-        ])
-        # FITS rows run in increasing frequency. The working spectrum is reversed.
-        return -299792.458 * (self.freqTab[:, ::-1] / np.asarray(scan.rest)[:, None] - 1.0)
-
-    def _frequency_grid(self, bbc: int) -> np.ndarray:
-        return frequency_grid_mhz(self.obs.scans[0], bbc, self.isOnOff)
+        self.RHCTab = self.stack_mean()
 
     def remove_channels(self, bbc_index, scan_index, remove_tab):
-        scan = self.obs.mergedScans[scan_index]
-        spectrum = scan.pols[bbc_index - 1]
+        from ncu_salsa_rt4 import reduction as scan_science
+
+        spectrum = self.scan_samples(bbc_index, scan_index)
         bounds = tuple(tuple(interval) for interval in remove_tab)
-        mask = channel_mask(len(spectrum), bounds, offset=1)
-        interpolated = interpolate_channels(spectrum, mask)
+        if not bounds:
+            return
+        mask = scan_science.channel_mask(len(spectrum), bounds, offset=1)
+        interpolated = scan_science.interpolate_channels(spectrum, mask)
         if not np.array_equal(interpolated, spectrum, equal_nan=True):
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
-            spectrum[:] = interpolated
             if bbc_index == self.actualBBC:
                 self._scan_rfi.setdefault(scan_index, []).append(bounds)
                 self._record_scan_override(scan_index)
+            self._store_scan_edit(bbc_index, scan_index, interpolated)
             self._mark_revision()
 
+    def _store_scan_edit(self, bbc, scan_index, samples):
+        key = (bbc, scan_index)
+        if np.array_equal(samples, self._original_scan_samples(*key), equal_nan=True):
+            self._edited_scan_rows.pop(key, None)
+        else:
+            samples.setflags(write=False)
+            self._edited_scan_rows[key] = readonly_samples(samples)
+        self._invalidate_scan_fit(*key)
+
+    def _invalidate_scan_fit(self, bbc, scan_index):
+        if self._scan_fit_cache is not None and self._scan_fit_cache[0][:2] == (bbc, scan_index):
+            self._scan_fit_cache = None
+
     def cancel_removal(self, bbc_index, scan_index):
-        scan = self.obs.mergedScans[scan_index]
-        edited = not np.array_equal(scan.pols[bbc_index - 1], scan.backupPols[bbc_index - 1], equal_nan=True)
+        self._original_scan_samples(bbc_index, scan_index)
+        edited = self._edited_scan_rows.pop((bbc_index, scan_index), None) is not None
         if edited or (bbc_index == self.actualBBC and scan_index in self._scan_rfi):
+            self._invalidate_scan_fit(bbc_index, scan_index)
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
-            scan.pols[bbc_index - 1][:] = scan.backupPols[bbc_index - 1]
             if bbc_index == self.actualBBC:
                 self._scan_rfi.pop(scan_index, None)
                 self._record_scan_override(scan_index)
@@ -473,69 +600,71 @@ class dataContainter:
 
     @property
     def finalFitRes(self):
-        coefficient = self.applied_coefficients.get(self._working_pol)
-        if coefficient is None:
+        if not self._final_unscaled.size:
             return self._final_unscaled.copy()
-        return self._final_unscaled * coefficient
+        return self._working_spectrum().samples
 
     @finalFitRes.setter
     def finalFitRes(self, spectrum):
+        from ncu_salsa_rt4.calibration import unscale_supplied_calibrated_row
+
         coefficient = self.applied_coefficients.get(self._working_pol)
-        unscaled = np.array(spectrum, dtype=float, copy=True)
-        if coefficient is not None:
-            unscaled /= coefficient
+        assigned = np.asarray(spectrum, dtype=float)
+        if coefficient is None:
+            unscaled = assigned.copy()
+        else:
+            if np.array_equal(assigned, self.finalFitRes, equal_nan=True):
+                return
+            unscaled = unscale_supplied_calibrated_row(assigned, coefficient)
         if not np.array_equal(self._final_unscaled, unscaled, equal_nan=True):
             self._mark_revision()
+            self._final_fit_trace = None
         self._final_unscaled = unscaled
 
     def fitChebyToFinalSpec(self, BBC, ranges=None):
+        from ncu_salsa_rt4.reduction import channel_mask, interpolate_channels
+        from .salsa_backend import fit_final_row
+
         spectrum = self._final_unscaled
         if ranges is None:
             ranges = self.finalFitBoundChannels
         baseline = self._baseline_settings(ranges)
-        trace = self._evaluate_final_baseline(BBC, spectrum, baseline)
-        fitted = spectrum - trace.polynomial
-        if baseline != self._final_baseline or not np.array_equal(spectrum, fitted, equal_nan=True):
+        previous = None
+        pending_edits = ()
+        if self._final_fit_trace is not None:
+            spectrum = self._final_fit_trace.spectrum
+            previous = max(i for i, step in enumerate(self._final_edits) if isinstance(step, BaselineSettings))
+            pending_edits = self._final_edits[previous + 1:]
+            # Reapply edits made after the last fit to its pre-baseline row before refitting.
+            for bounds in pending_edits:
+                spectrum = interpolate_channels(spectrum, channel_mask(spectrum.size, bounds))
+        fit = fit_final_row(self.velTab[BBC - 1], spectrum, baseline)
+        if (pending_edits or baseline != self._final_baseline
+                or not np.array_equal(self._final_unscaled, fit.residual, equal_nan=True)):
             self._mark_revision()
+            if previous is not None:
+                del self._final_edits[previous]
             self._final_edits.append(baseline)
-        self._final_unscaled = fitted
+            self._final_unscaled = fit.residual
         self._final_baseline = baseline
-        self._final_fit_trace = trace
-
-    def _evaluate_final_baseline(self, bbc, spectrum, settings):
-        axis = self.velTab[bbc - 1]
-        mask = channel_mask(len(axis), settings.bounds, inclusive=False)
-        polynomial, mask = polynomial_baseline(
-            axis, spectrum, mask, settings.order, edge_fraction=settings.edge_fraction, return_mask=True,
-        )
-        return FinalFitTrace(spectrum, mask, polynomial)
+        self._final_fit_trace = FinalFitTrace(spectrum, fit.mask, fit.baseline)
 
     def convertVelsToChannels(self, BBC, velTab):
         """Map physical intervals to inclusive, zero-based indices in array order."""
-        axis = self.velTab[BBC]
-        differences = np.diff(axis)
-        if not len(axis) or not np.isfinite(axis).all() or not (
-            (differences > 0).all() or (differences < 0).all()
-        ):
-            raise ValueError("The velocity grid must be finite and strictly monotonic.")
-        channels = []
-        for bounds in velTab:
-            if len(bounds) != 2 or not np.isfinite(bounds).all():
-                raise ValueError("Velocity bounds must be finite pairs.")
-            lower, upper = sorted(bounds)
-            selected = np.flatnonzero((axis >= lower) & (axis <= upper))
-            if selected.size:
-                channels.append([int(selected[0]), int(selected[-1])])
-        return channels
+        from ncu_salsa_rt4.reduction import velocity_intervals
+
+        return [list(bounds) for bounds in velocity_intervals(self.velTab[BBC], velTab)]
 
     def removeChansOnFinalSpectrum(self, channelsToRemove):
+        from ncu_salsa_rt4.reduction import channel_mask, interpolate_channels
+
         bounds = tuple(tuple(interval) for interval in channelsToRemove)
         mask = channel_mask(len(self._final_unscaled), bounds)
         edited = interpolate_channels(self._final_unscaled, mask)
         if not np.array_equal(edited, self._final_unscaled, equal_nan=True):
             self._mark_revision()
             self._final_edits.append(bounds)
-        self._final_unscaled = edited
+            self._final_unscaled = edited
 
     def cancelChangesFinal(self):
         if self._final_edits or not np.array_equal(self._final_unscaled, self.meanStack):
@@ -546,6 +675,8 @@ class dataContainter:
         self._final_edits.clear()
 
     def _reset_working_spectrum(self):
+        self._working_calibration = None
+        self._working_product_row = None
         if self._working_pol is not None and self._working_pol != self.revision_polarization:
             pol = self._working_pol
             self.applied_coefficients[pol], self.applied_provenance[pol] = self.saved_calibration.get(pol, (None, None))
@@ -560,13 +691,12 @@ class dataContainter:
         return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds), self.edge_fraction)
 
     def _polarization_review(self):
-        index = self.actualBBC - 1
-        edited = {}
-        for scan_index, scan in enumerate(self.obs.mergedScans):
-            if scan is not None and not np.array_equal(scan.pols[index], scan.backupPols[index], equal_nan=True):
-                spectrum = scan.pols[index].copy()
-                spectrum.setflags(write=False)
-                edited[scan_index] = spectrum
+        edited = {scan: samples for (bbc, scan), samples in self._edited_scan_rows.items() if bbc == self.actualBBC}
+        factor = self.applied_coefficients.get(self._working_pol)
+        source = self.applied_provenance.get(self._working_pol)
+        cached = self._working_calibration
+        calibrated = (cached[3] if cached is not None and cached[0] is self._final_unscaled
+                      and cached[1] == factor and cached[2] is source else None)
         return PolarizationReview(
             self.actualBBC, tuple(self.scans_proceed), tuple(self.scansInStack), tuple(self.stack),
             self._accepted_baselines.copy(), self._baseline_settings(self.fitBoundsChannels),
@@ -574,7 +704,9 @@ class dataContainter:
             tuple(tuple(interval) for interval in self.finalFitBoundChannels),
             {scan: tuple(edits) for scan, edits in self._scan_rfi.items()}, self._rejection_reasons.copy(),
             self._proposal_bbc, self._scan_proposals.copy(), frozenset(self._scan_overrides),
-            self._final_proposal, tuple(self._final_edits), self._original_final_input, self._final_fit_trace,
+            self._final_proposal, tuple(self._final_edits), self._original_final_input, self._final_fit_trace, calibrated,
+            original_scan_proposals=self._original_scan_proposals.copy(),
+            original_final_proposal=self._original_final_proposal,
         )
 
     def _mark_revision(self):
@@ -593,9 +725,9 @@ class dataContainter:
         )
 
     def _restore_edited_scans(self, bbc, edited):
-        index = bbc - 1
-        for scan_index, scan in enumerate(self.obs.mergedScans):
-            scan.pols[index][:] = edited.get(scan_index, scan.backupPols[index])
+        self._edited_scan_rows = {key: samples for key, samples in self._edited_scan_rows.items() if key[0] != bbc}
+        self._edited_scan_rows.update(((bbc, scan), samples) for scan, samples in edited.items())
+        self._scan_fit_cache = None
 
     def open_revision(self, pol: Polarization):
         """Activate the retained reduction or draft for this polarization."""
@@ -616,6 +748,8 @@ class dataContainter:
         self.scans_proceed = list(record.decisions)
         self.scansInStack = list(record.accepted)
         self.stack = list(record.residuals)
+        self._stack_cache = None
+        self._proposed_contributions.clear()
         self._accepted_baselines = record.accepted_baselines.copy()
         self.fitOrder = record.scan_baseline.order
         self.fitBoundsChannels = [list(bounds) for bounds in record.scan_baseline.bounds]
@@ -628,12 +762,16 @@ class dataContainter:
         self._rejection_reasons = record.rejection_reasons.copy()
         self._proposal_bbc = record.proposal_bbc
         self._scan_proposals = record.scan_proposals.copy()
+        self._original_scan_proposals = record.original_scan_proposals.copy()
         self._scan_overrides = set(record.scan_overrides)
         self._final_proposal = record.final_proposal
+        self._original_final_proposal = record.original_final_proposal
         self._original_final_input = record.original_final_input
         self._final_fit_trace = record.final_fit_trace
         self._working_pol = pol if record.final_unscaled.size else None
         self.applied_coefficients[pol], self.applied_provenance[pol] = draft.applied
+        self._working_calibration = (record.final_unscaled, *draft.applied, record.calibrated) if record.calibrated else None
+        self._working_product_row = None
         self.available_calibration.pop(pol, None)
         if draft.available is not None:
             self.available_calibration[pol] = draft.available
@@ -657,21 +795,24 @@ class dataContainter:
         spectra = [self.finalLHC, self.finalRHC]
         bbcs = self.bbcs_used.copy()
         calibration = self.saved_calibration.copy()
+        rows = self._confirmed_rows.copy()
         for index, pol in enumerate(("LHC", "RHC")):
             if pol in self.revised_polarizations:
                 draft = self._revision_drafts[pol]
-                factor, _ = draft.applied
-                spectrum = draft.review.final_unscaled
-                spectra[index] = spectrum.copy() if factor is None else spectrum * factor
+                factor, source = draft.applied
+                calibrated = draft.review.calibrated or self._calibrate_row(draft.review.final_unscaled, factor, source)
+                spectra[index] = calibrated.samples
                 bbcs[index] = draft.review.bbc
                 calibration[pol] = draft.applied
+                rows[pol] = self._product_row(calibrated, bbcs[index], pol, source)
         coefficients = {pol: pair[0] for pol, pair in calibration.items()}
         provenance = {pol: pair[1] for pol, pair in calibration.items()}
         path = self._write_fits(*spectra, *bbcs, coefficients, provenance,
-                                destination=destination, overwrite=overwrite, before_publish=before_publish)
+                                destination=destination, overwrite=overwrite, before_publish=before_publish, rows=rows)
 
         self.finalLHC, self.finalRHC = spectra
         self.bbcs_used = bbcs
+        self._confirmed_rows = rows
         self.saved_calibration = calibration
         self.applied_coefficients.update(coefficients)
         self.applied_provenance.update(provenance)
@@ -691,20 +832,28 @@ class dataContainter:
             raise ValueError(f"A finite {pol} spectrum on the selected grid is required.")
         if self._working_pol not in (None, pol):
             raise ValueError("The editable spectrum belongs to the other polarization.")
+        calibrated = self._working_spectrum()
+        row = self._working_product_row
+        if row is None or row.spectrum is not calibrated or not self._matches_grid(row.grid, self.actualBBC):
+            row = self._product_row(calibrated, self.actualBBC, pol, self.applied_provenance[pol])
+        rows = self._confirmed_rows | {pol: row}
         review = self._polarization_review()
         path = None
         if pol == 'RHC':
             args = (np.asarray(self.finalLHC), spectrum, self.bbcs_used[0], self.actualBBC)
             if export:
                 if destination is None and overwrite and before_publish is None:
-                    path = self._export_fits(*args)
+                    path = self._export_fits(*args, rows=rows)
                 else:
                     path = self._export_fits(*args, destination=destination, overwrite=overwrite,
-                                             before_publish=before_publish)
+                                             before_publish=before_publish, rows=rows)
             else:
                 coefficients, _ = self._result_calibration("RHC")
                 self._validate_polarizations(*args, coefficients=coefficients)
         setattr(self, f"final{pol}", spectrum)
+        self._confirmed_rows = rows
+        if path is None:
+            self._combined_product = None
         self.bbcs_used[0 if pol == 'LHC' else 1] = self.actualBBC
         self.saved_calibration[pol] = (self.applied_coefficients[pol], self.applied_provenance[pol])
         self.polarization_reviews[pol] = review
@@ -713,6 +862,9 @@ class dataContainter:
         return path
 
     def clearStackedData(self, *, retain_proposals=False):
+        self._scan_fit_cache = None
+        self._stack_cache = None
+        self._proposed_contributions.clear()
         self._reset_working_spectrum()
         self.stack = []
         self.scansInStack = []
@@ -804,19 +956,84 @@ class dataContainter:
         return self._grid_differences(*self.selection.bbcs)
 
     def _grid_differences(self, lhc_bbc, rhc_bbc):
-        lhc, rhc = lhc_bbc - 1, rhc_bbc - 1
-        velocity_difference = float(np.max(np.abs(self.velTab[lhc] - self.velTab[rhc])))
-        frequency_difference = float(np.max(np.abs(self.freqTab[lhc] - self.freqTab[rhc])))
-        rest = self.obs.scans[0].rest
-        if rest[lhc] == rest[rhc] and velocity_difference <= 1e-9 and frequency_difference <= 1e-9:
+        from ncu_salsa_rt4.reduction import grid_differences
+
+        return grid_differences(self._reduction_grid(lhc_bbc), self._reduction_grid(rhc_bbc))
+
+    def _reduction_grid(self, bbc):
+        from ncu_salsa_rt4.reduction import ReductionGrid
+
+        index = bbc - 1
+        return ReductionGrid(float(self.obs.scans[0].rest[index]), self.freqTab[index], self.velTab[index])
+
+    def _matches_grid(self, grid, bbc):
+        index = bbc - 1
+        velocity, frequency = self.velTab[index], self.freqTab[index]
+        return (grid.rest_mhz == self.obs.scans[0].rest[index]
+                and grid.velocity_kms.dtype == velocity.dtype and grid.frequency_mhz.dtype == frequency.dtype
+                and np.array_equal(grid.velocity_kms, velocity)
+                and np.array_equal(grid.frequency_mhz, frequency))
+
+    def _matches_calibration(self, decision, source, pol, bbc):
+        from .salsa_backend import hardware_bbc_id, retains_fits_provenance
+
+        first = self.obs.scans[0]
+        rest_mhz = first.rest[bbc - 1]
+        if source is not None and (
+            (source.polarization is not None and source.polarization != pol)
+            or (source.bbc_slot is not None and source.bbc_slot != bbc)
+            or (source.hardware_id is not None and source.hardware_id != hardware_bbc_id(first, bbc))
+            or (source.rest_mhz is not None and source.rest_mhz != rest_mhz)
+        ):
+            return False
+        table = decision.table
+        return retains_fits_provenance(decision, source) and (table is None or (
+            table.polarization == pol and table.rest_mhz == rest_mhz and table.observation_mjd == self.obs.mjd
+        ))
+
+    def _product_row(self, calibrated, bbc, pol, source):
+        from ncu_salsa_rt4.reduced_product import ProductPolarization
+
+        if self.prepared_observation is None or calibrated.samples.size < 2:
             return None
-        return velocity_difference, frequency_difference
+        if not self._matches_calibration(calibrated.calibration, source, pol, bbc):
+            return None
+        metadata = self.prepared_observation.bbc(bbc)
+        grid = metadata.grid
+        if not self._matches_grid(grid, bbc) or metadata.systemic_kms != self.obs.scans[0].vlsr[bbc - 1]:
+            return None
+        return ProductPolarization(calibrated, grid, bbc_slot=bbc, systemic_kms=metadata.systemic_kms,
+                                   hardware_id=metadata.hardware_id, first_tsys_mk=metadata.first_tsys_mk)
+
+    def _science_product(self, rows, spectra, bbcs):
+        from ncu_salsa_rt4.reduced_product import ReducedProduct
+
+        left, right = rows.get("LHC"), rows.get("RHC")
+        for row, samples, bbc in zip((left, right), spectra, bbcs, strict=True):
+            if row is None or row.bbc_slot != bbc:
+                return None
+            validated_samples = row.spectrum.samples
+            if (not np.shares_memory(validated_samples, samples)
+                    or validated_samples.strides != samples.strides
+                    or not np.array_equal(validated_samples, samples)
+                    or not self._matches_grid(row.grid, bbc)):
+                return None
+        existing = self._combined_product
+        if existing is not None and existing.lhc is left and existing.rhc is right:
+            return existing
+        # Explicit-plan and automatic gates remain with the application. Manual review permits mismatch.
+        return ReducedProduct(self.prepared_observation.metadata, left, right, allow_grid_mismatch=True)
 
     def getFinalPols(self):
+        from ncu_salsa_rt4.reduction import stokes_from_circular
+
         lhc, rhc = np.asarray(self.finalLHC), np.asarray(self.finalRHC)
         coefficients, _ = self._result_calibration()
         self._validate_polarizations(lhc, rhc, *self.bbcs_used, coefficients=coefficients)
-        return lhc / 2.0 + rhc / 2.0, rhc - lhc, lhc, rhc
+        product = self._science_product(self._confirmed_rows, (lhc, rhc), self.bbcs_used)
+        self._combined_product = product
+        stokes = product.stokes if product is not None else stokes_from_circular(lhc, rhc)
+        return stokes.i, stokes.v, lhc, rhc
 
     def findProperCaltabIndex(self, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
@@ -828,20 +1045,36 @@ class dataContainter:
 
     def findCalCoefficients(self, lhc=True, *, use_nearest=False, bbc=None):
         """Return the table and valid coefficient for the active BBC and polarization."""
+        table, decision = self._table_decision(lhc, use_nearest=use_nearest, bbc=bbc)
+        return table, decision.factor
+
+    def _table_decision(self, lhc, *, use_nearest, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
         table_index = self.findProperCaltabIndex(bbc)
         if table_index is None:
             raise ValueError(f"No calibration table covers BBC {bbc}.")
         table = self.caltabs[table_index]
-        return table, table.coefficient(self.obs.mjd, lhc, use_nearest=use_nearest)
+        return table, table.evaluate(self.obs.mjd, lhc, use_nearest=use_nearest,
+                                     rest_mhz=self.obs.scans[0].rest[bbc - 1])
+
+    def table_calibration_proposal(self, lhc, *, use_nearest):
+        table, decision = self._table_decision(lhc, use_nearest=use_nearest)
+        return decision.factor, self._table_provenance(table, decision, lhc, self.actualBBC)
+
+    def _table_provenance(self, table, decision, lhc, bbc):
+        from .salsa_backend import hardware_bbc_id
+
+        return replace(table.provenance_for(decision, lhc), bbc_slot=bbc,
+                       hardware_id=hardware_bbc_id(self.obs.scans[0], bbc))
 
     def prepare_table_calibration(self, lhc=True, *, use_nearest=False):
         pol = 'LHC' if lhc else 'RHC'
         self.available_calibration.pop(pol, None)
         setattr(self, f"calCoeff{pol}", None)
         bbc = self.selection.bbcs[0 if lhc else 1]
-        table, coefficient = self.findCalCoefficients(lhc, use_nearest=use_nearest, bbc=bbc)
-        source = table.provenance(self.obs.mjd, lhc)
+        table, decision = self._table_decision(lhc, use_nearest=use_nearest, bbc=bbc)
+        coefficient = decision.factor
+        source = self._table_provenance(table, decision, lhc, bbc)
         self.available_calibration[pol] = (coefficient, source)
         setattr(self, f"calCoeff{pol}", coefficient)
         if source.method == "ENDPOINT":
@@ -850,6 +1083,8 @@ class dataContainter:
         return table, source
 
     def calibrate(self, lhc=True, coefficient=None):
+        from ncu_salsa_rt4.calibration import manual_calibration
+
         pol = 'LHC' if lhc else 'RHC'
         source = CalibrationProvenance("MANUAL")
         if coefficient is None:
@@ -857,29 +1092,43 @@ class dataContainter:
             available = self.available_calibration.get(pol)
             if available is not None and available[0] == coefficient:
                 source = available[1]
-        self._validate_calibration_factor(coefficient)
+        coefficient = manual_calibration(coefficient).factor
         if not self._final_unscaled.size or self._working_pol not in (None, pol):
             raise ValueError(f"No editable {pol} spectrum is available for calibration.")
-        scaled = self._scaled_spectrum(self._final_unscaled, coefficient)
+        scaled = self._working_spectrum(coefficient, source)
         if (self.applied_coefficients[pol], self.applied_provenance[pol]) != (coefficient, source):
             self._mark_revision()
         self._working_pol = pol
         self.applied_coefficients[pol] = float(coefficient)
         self.applied_provenance[pol] = source
-        return scaled
+        return scaled.samples
 
     @staticmethod
-    def _validate_calibration_factor(coefficient):
-        if coefficient is None or not np.isfinite(coefficient) or coefficient <= 0:
-            raise ValueError("Calibration coefficients must be finite and positive.")
+    def _calibrate_row(samples, factor, source, *, unscaled=None):
+        from ncu_salsa_rt4.calibration import UnscaledSpectrum, apply_calibration
+        from .salsa_backend import applied_calibration
 
-    @staticmethod
-    def _scaled_spectrum(spectrum, coefficient):
-        with np.errstate(over="ignore", invalid="ignore"):
-            scaled = spectrum * coefficient
-        if not np.isfinite(scaled).all():
-            raise ValueError("Calibration gives nonfinite spectrum values.")
-        return scaled
+        if unscaled is None:
+            unscaled = UnscaledSpectrum(samples, amplitude_unit="K")
+        return apply_calibration(unscaled, applied_calibration(factor, source))
+
+    def _working_spectrum(self, factor=None, source=None):
+        if source is None:
+            factor = self.applied_coefficients.get(self._working_pol)
+            source = self.applied_provenance.get(self._working_pol)
+        samples = self._final_unscaled
+        cached = self._working_calibration
+        unscaled = None
+        if cached is not None and cached[0] is samples:
+            if cached[1] == factor and (cached[2] is source or (cached[2] == source and (
+                source is None or source.method == "MANUAL"
+            ))):
+                self._working_calibration = (samples, factor, source, cached[3])
+                return cached[3]
+            unscaled = cached[3].unscaled
+        calibrated = self._calibrate_row(samples, factor, source, unscaled=unscaled)
+        self._working_calibration = (samples, factor, source, calibrated)
+        return calibrated
 
     def uncalibrate(self, lhc=True):
         pol = 'LHC' if lhc else 'RHC'
@@ -918,22 +1167,36 @@ class dataContainter:
         return coefficients, provenance
 
     def _export_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, *, pending="RHC", destination=None, overwrite=True,
-                     before_publish=None):
+                     before_publish=None, rows=None):
         coefficients, provenance = self._result_calibration(pending)
         return self._write_fits(lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance,
-                                destination=destination, overwrite=overwrite, before_publish=before_publish)
+                                destination=destination, overwrite=overwrite, before_publish=before_publish, rows=rows)
 
     def _write_fits(self, lhc, rhc, lhc_bbc, rhc_bbc, coefficients, provenance, *, destination, overwrite,
-                    before_publish=None):
-        self._validate_polarizations(lhc, rhc, lhc_bbc, rhc_bbc, coefficients=coefficients)
-        matches = self._grid_differences(lhc_bbc, rhc_bbc) is None
-        options = {} if destination is None and overwrite else dict(destination=destination, overwrite=overwrite)
-        if before_publish is not None:
-            options["before_publish"] = before_publish
-        return write_fits(
-            self.obs, (lhc, rhc), (lhc_bbc, rhc_bbc),
-            self.freqTab, self.velTab, coefficients, matches, provenance, **options,
-        )
+                    before_publish=None, rows=None):
+        from ncu_salsa_rt4.scientific_contracts import SALSA_FITS
+        from .salsa_backend import supplied_product
+
+        spectra, bbcs = (lhc, rhc), (lhc_bbc, rhc_bbc)
+        self._validate_polarizations(*spectra, *bbcs, coefficients=coefficients)
+        product = self._science_product(self._confirmed_rows if rows is None else rows, spectra, bbcs)
+        if product is not None and any(
+            row.spectrum.calibration.factor != coefficients[pol]
+            or not self._matches_calibration(row.spectrum.calibration, provenance.get(pol), pol, row.bbc_slot)
+            for pol, row in (("LHC", product.lhc), ("RHC", product.rhc))
+        ):
+            product = None
+        serialized = product
+        # The strict reader-compatible profile requires channels outside both edge windows.
+        if product is None or lhc.size <= 2 * SALSA_FITS.edge_zero_channels:
+            serialized = supplied_product(
+                self.obs, spectra, bbcs, self.freqTab, self.velTab, coefficients, provenance,
+                prepared_metadata=getattr(self.prepared_observation, "metadata", None),
+            )
+        path = publish_reduced_fits(self.obs, serialized, destination=destination, overwrite=overwrite,
+                                    before_publish=before_publish)
+        self._combined_product = product
+        return path
 
     def saveReducedDataToFits(self, *, destination=None, overwrite=True, before_publish=None):
         if self.revised_polarizations:
@@ -943,11 +1206,12 @@ class dataContainter:
                                  before_publish=before_publish)
 
     def append0(self, napis):
-        return pad_coordinate(napis)
+        if napis[0] == "-":
+            return "-0" + napis[1] if len(napis) == 2 else napis
+        return "0" + napis if len(napis) == 1 else napis
 
     def calculateSNR(self, spectrum=None):
+        from ncu_salsa_rt4.reduction import peak_snr
+
         spectr = self.stack_mean() if spectrum is None else spectrum
-        if not spectr.size:
-            return 0
-        noise = self.alternateRMSCalc(spectr)
-        return spectr.max() / noise if noise > 0 else np.nan
+        return peak_snr(spectr)

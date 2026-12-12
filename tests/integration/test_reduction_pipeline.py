@@ -15,6 +15,8 @@ from astropy.config import set_temp_cache
 from astropy.io import fits
 from astropy.utils import data, iers
 
+from legacy_numerics import install_legacy_grids
+
 from simpleSingleDishDataReductor.data.dataClass import dataContainter
 from simpleSingleDishDataReductor.data.exports import fits_filename
 
@@ -46,6 +48,11 @@ def local_observation_environment(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
 def test_observational_reduction(archive, onoff, pairs, channels, local_observation_environment):
+    from unittest.mock import patch
+
+    from ncu_salsa_rt4 import reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
+
     output = local_observation_environment
     reducer = dataContainter(str(SOFTWARE), str(ROOT / "tests" / archive), onoff,
                              load_calibration=False)
@@ -70,7 +77,11 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
 
     assert reducer.bbcs_used == [3, 2]
     assert reducer.applied_coefficients == {"LHC": None, "RHC": None}
-    reducer.saveReducedDataToFits()
+    with patch.object(reduced_fits, "write_reduced_fits", wraps=reduced_fits.write_reduced_fits) as writer:
+        reducer.saveReducedDataToFits()
+    writer.assert_called_once()
+    assert isinstance(writer.call_args.args[0], ReducedProduct)
+    assert "profile" not in writer.call_args.kwargs
     with fits.open(next(output.glob("*.fits"))) as hdus:
         hdus.verify("exception")
         table = hdus[1]
@@ -101,6 +112,51 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         np.testing.assert_allclose(
             [table.header["VEL_BEG"], table.header["VEL_END"]], velocities[[0, -1]], atol=1e-9, rtol=0
         )
+
+
+def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
+    from ncu_salsa_rt4 import programmatic as science
+    from ncu_salsa_rt4.scan_set import ScanSet
+
+    from simpleSingleDishDataReductor.data import salsa_backend as adapter
+    from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan, prepare_reduction
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
+
+    # Effective decisions from the independent S.6A onoff-manual case.
+    archive = ROOT / "tests" / "sample_data_k/g111p25_20170318.tar.bz2"
+    session = dataContainter(None, str(archive), True, load_calibration=False, bbcs=(3, 2))
+    assert isinstance(session.obs, ScanSet)
+    prepared = session.prepared_observation
+    assert prepared.on_off
+    assert prepared.raw_provenance is session.obs.reduction_provenance
+    assert len(prepared.pairs) == 20
+    assert np.shares_memory(prepared.pair(2).row(3), session.obs.mergedScans[2].pols[2])
+
+    membership = ((1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19),
+                  (0, 2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19))
+    plans = []
+    for accepted, order, final_order, factor in zip(membership, (4, 2), (1, 3), (1.15, 1.35), strict=True):
+        scans = []
+        for i in range(len(prepared.pairs)):
+            baseline = BaselineSettings(order + (i == 2), ((2, 819), (1365, 2048), (3072, 4094)), 0.02)
+            rfi = ((13, 15), (2048, 2048)) if i in (2, 6, 10, 14, 18) else ()
+            scans.append(ScanProposal(i in accepted, baseline if i in accepted else None, rfi))
+        final = FinalProposal(BaselineSettings(final_order, ((2, 1024), (3072, 4094)), 0.02), ((6, 8),), factor)
+        plans.append(PolarizationPlan(tuple(scans), final))
+    mapped = [adapter.polarization_plan(prepared, bbc, plan)
+              for bbc, plan in zip(session.selection.bbcs, plans, strict=True)]
+    assert tuple(plan.accepted for plan in mapped) == membership
+    compact = science.reduce_observation(prepared, science.ReductionPlan(*mapped))
+    assert compact.traces is None
+    product = compact.product
+    prepare_reduction(session, plans)
+    session.clearStack("RHC")
+    actual_i, actual_v, actual_lhc, actual_rhc = session.getFinalPols()
+    np.testing.assert_array_equal(product.lhc.spectrum.samples, actual_lhc)
+    np.testing.assert_array_equal(product.rhc.spectrum.samples, actual_rhc)
+    np.testing.assert_array_equal(product.stokes.i, actual_i)
+    np.testing.assert_array_equal(product.stokes.v, actual_v)
+    assert np.shares_memory(prepared.pair(2).row(3), session.obs.mergedScans[2].pols)
 
 
 @pytest.mark.parametrize("case,digest,rest,endpoints,tsys,label", [
@@ -269,7 +325,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         dialogs = (window.advanced_properties_view, window.about_view, window.help_view)
         # Styling must leave the session and its calculations alone.
         with monkeypatch.context() as patch:
-            for method in ("fitChebyForScan", "calculateSNR", "calibrate", "clearStack"):
+            for method in ("scan_fit", "calculateSNR", "calibrate", "clearStack"):
                 patch.setattr(reducer, method, lambda *args: pytest.fail("Theme recalculated reduction data"))
             for dialog in dialogs:
                 dialog.show()
@@ -435,7 +491,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         # Simulate a different systemic velocity for the selected RHC BBC.
         rhc_index = window.actualBBC - 1
         window.data.obs.scans[0].vlsr[rhc_index] += 1.
-        window.data.velTab = window.data._dataContainter__generateVelTab()
+        install_legacy_grids(window.data)
         window.polEnd.goToNextPol.click()
         assert window.finishW.isVisible()
         assert window.finishW.gridWarning.isVisible()
@@ -838,10 +894,11 @@ def test_concurrent_observations(same_archive, local_observation_environment, mo
         assert not np.shares_memory(getattr(left, attr), getattr(right, attr))
     preserved = right.pols.copy()
     first.remove_channels(3, 0, [(80, 90)])
-    assert not np.array_equal(left.pols, left.backupPols)
+    assert not np.array_equal(first.scan_samples(3, 0), left.pols[2])
+    np.testing.assert_array_equal(second.scan_samples(3, 0), preserved[2])
     np.testing.assert_array_equal(right.pols, preserved)
     first.cancel_removal(3, 0)
-    np.testing.assert_array_equal(left.pols, left.backupPols)
+    np.testing.assert_array_equal(first.scan_samples(3, 0), left.pols[2])
 
     invalid = root / "invalid.tar.bz2"
     invalid.write_bytes(b"invalid archive")
@@ -1022,9 +1079,28 @@ def test_mixed_mode_workspace_matches_independent_reductions(local_observation_e
 
 
 @pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
-def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog):
+def test_headless_actual_archive(archive, onoff, pairs, channels, local_observation_environment, caplog, monkeypatch):
+    from ncu_salsa_rt4 import programmatic, reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
+
     from simpleSingleDishDataReductor.headless import main
 
+    prepared_inputs = []
+    reduce_scan = programmatic.reduce_scan
+    write = reduced_fits.write_reduced_fits
+    products = []
+
+    def observe_scan(prepared, *args, **kwargs):
+        prepared_inputs.append(prepared)
+        return reduce_scan(prepared, *args, **kwargs)
+
+    def observe_write(product, path, **kwargs):
+        assert isinstance(product, ReducedProduct) and "profile" not in kwargs
+        products.append(product)
+        return write(product, path, **kwargs)
+
+    monkeypatch.setattr(programmatic, "reduce_scan", observe_scan)
+    monkeypatch.setattr(reduced_fits, "write_reduced_fits", observe_write)
     output = local_observation_environment / "headless.fits"
     args = [str(ROOT / "tests" / archive), str(output), "--accept", "1", str(pairs),
             "--baseline", "10", "824", "--baseline", "1224", "2872", "--allow-grid-mismatch"]
@@ -1032,6 +1108,11 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
         args.append("--onoff")
     with caplog.at_level("INFO"):
         assert main(args) == 0
+    assert len(prepared_inputs) == 2 * pairs
+    assert all(prepared is prepared_inputs[0] for prepared in prepared_inputs)
+    [product] = products
+    assert product.stokes.convention == "ssddr_working_stokes_v2"
+    np.testing.assert_array_equal(product.stokes.v, (product.rhc.spectrum.samples - product.lhc.spectrum.samples) / 2)
     assert f"Accepted 2 of {pairs}" in caplog.text
     with fits.open(output) as hdus:
         assert hdus[1].header["NAXIS2"] == channels
@@ -1090,6 +1171,8 @@ def test_automatic_gui_and_cli_exact_equivalence(
 ):
     from time import monotonic
 
+    from ncu_salsa_rt4 import programmatic, reduced_fits
+    from ncu_salsa_rt4.reduced_product import ReducedProduct
     from PyQt6 import sip
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
@@ -1099,6 +1182,22 @@ def test_automatic_gui_and_cli_exact_equivalence(
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
     from simpleSingleDishDataReductor.headless import main
 
+    calls = []
+
+    def watch(module, name):
+        original = getattr(module, name)
+
+        def observe(*args, **kwargs):
+            if name == "write_reduced_fits":
+                assert isinstance(args[0], ReducedProduct) and "profile" not in kwargs
+            calls.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, observe)
+
+    for name in ("stack_scans", "finish_stack", "calibrate_final"):
+        watch(programmatic, name)
+    watch(reduced_fits, "write_reduced_fits")
     directory = local_observation_environment
     gui_dir = directory / "gui"
     gui_dir.mkdir()
@@ -1156,6 +1255,8 @@ def test_automatic_gui_and_cli_exact_equivalence(
         args.append("--onoff")
     with caplog.at_level("INFO"):
         assert main(args) == 3
+    one_polarization = ["stack_scans", "finish_stack", "calibrate_final"]
+    assert calls == (one_polarization * 2 + ["write_reduced_fits"]) * 2
     assert "Completed 1, failed 1" in caplog.text
     assert "Publishing FITS" in caplog.text
     assert failed_input.name in caplog.text

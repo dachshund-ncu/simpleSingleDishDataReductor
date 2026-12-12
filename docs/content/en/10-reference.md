@@ -60,5 +60,5 @@ SSDDR lists the core bindings under **Help → Keyboard shortcuts…**. The tabl
 | **Rest frequency** | Laboratory frequency of the transition used for interpreting the velocity axis. |
 | **RFI** | Radio-frequency interference. Narrow contaminated samples may be interpolated across. Strong or overlapping effects may require rejecting a scan. |
 | **RMS / SNR** | Root-mean-square scatter and signal-to-noise ratio. Scan diagnostics help identify problematic measurements. |
-| **Stokes I / V** | In SSDDR, I is the mean of LHC and RHC, and V is RHC minus LHC. |
+| **Stokes I / V** | I is the mean of LHC and RHC, and V is `(RHC − LHC) / 2`. |
 | **Tsys** | System temperature, a diagnostic of receiver and environmental noise. |

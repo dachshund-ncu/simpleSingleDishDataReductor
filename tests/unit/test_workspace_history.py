@@ -31,6 +31,7 @@ def test_restore_observations_and_products(tmp_path):
     # An obsolete device value in schema 1 must not discard the other settings.
     old_record = history.load()[0]
     old_record.settings["automation"]["device"] = "cuda:1"
+    old_record.settings["automation"]["policy"]["old_optional_policy"] = 1
     restored, mode, restored_options = old_record.restore(tmp_path)
     assert record.id == history.load()[0].id
     assert (restored.output_directory, restored.default_calibrate, mode, restored_options) == (

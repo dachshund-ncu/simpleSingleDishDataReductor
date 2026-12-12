@@ -5,6 +5,12 @@ from typing import Literal
 
 Polarization = Literal["LHC", "RHC"]
 DEFAULT_BBCS = (3, 4)
+DEFAULT_EDGE_FRACTION = 0.01
+
+
+def validate_edge_fraction(fraction):
+    if not 0 <= fraction < 0.5:
+        raise ValueError("The baseline edge fraction must be at least zero and less than 0.5 per side.")
 
 
 @dataclass(frozen=True)

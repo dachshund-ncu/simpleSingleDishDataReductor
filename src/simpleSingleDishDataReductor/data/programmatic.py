@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 
 from .dataClass import dataContainter
-from .numerics import BaselineSupportError
 from .review import FinalProposal, ScanFitError, ScanProposal
 
 
@@ -30,6 +29,8 @@ class NoAcceptedScans(ValueError):
 def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch=False,
                       checkpoint=lambda: None, progress=lambda *_: None):
     """Populate an isolated candidate and leave RHC ready for atomic publication."""
+    from ncu_salsa_rt4.reduction import BaselineSupportError
+
     if (plans is None) == (provider is None):
         raise ValueError("Supply either polarization plans or a decision provider.")
     if plans is not None and len(plans) != 2:
@@ -62,7 +63,7 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
                     raise
                 session.apply_scan_proposal(index, replace(
                     proposal, accepted=False, rfi=(), reason=f"Fit support: {exc}",
-                ))
+                ), original=proposal)
         if provider is not None and not session.scansInStack:
             raise NoAcceptedScans(pol, [session.scan_proposal(i) for i in range(count)])
         checkpoint()
@@ -76,7 +77,8 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
                 raise
             session.apply_final_proposal(replace(
                 final, baseline=None, rfi=(), reason=f"Final edits skipped: {exc}",
-            ))
+            ), original=final)
+        checkpoint()
         if pol == "LHC":
             session.clearStack(pol)
     return mismatch
