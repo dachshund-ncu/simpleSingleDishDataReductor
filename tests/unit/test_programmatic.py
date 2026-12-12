@@ -34,7 +34,7 @@ def candidate(monkeypatch, tmp_path):
             bbcnr=[71, 23, 42, 84], tsys=[22000.] * 4, AZ=1., EL=2.,
             rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
         )
-        return SimpleNamespace(scans=[first] * 6, mergedScans=pairs, mjd=60000.)
+        return SimpleNamespace(scans=[first] * 6, mergedScans=pairs, mjd=60000., isOnOff=_on_off)
 
     monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", read)
     return tmp_path / "synthetic.tar.bz2"
@@ -147,13 +147,13 @@ def test_failed_stages_and_publication_keep_prior_state(candidate, tmp_path):
     session.apply_scan_proposal(0, plans()[0].scans[0])
     session.calculateSpectrumFromStack("LHC")
     spectrum = session.finalFitRes.copy()
-    raw = session.obs.mergedScans[1].pols.copy()
+    raw = session.scan_samples(session.actualBBC, 1).copy()
     with pytest.raises(ValueError, match="distinct finite"):
         session.apply_scan_proposal(1, ScanProposal(True, BaselineSettings(2, ((1, 1),)), ((6, 6),)))
     with pytest.raises(ValueError, match="Segmentation"):
         session.apply_scan_proposal(1, ScanProposal(False, labels=(0,)))
     assert session.scan_proposal(1) is None
-    np.testing.assert_array_equal(session.obs.mergedScans[1].pols, raw)
+    np.testing.assert_array_equal(session.scan_samples(session.actualBBC, 1), raw)
     with pytest.raises(ValueError, match="finite and positive"):
         session.apply_final_proposal(FinalProposal(FINAL_BASELINE, ((4, 4),), 0.))
     assert session.scansInStack == [0] and session.final_edit_steps == ()
@@ -205,11 +205,11 @@ def test_shared_bbc_starts_each_polarization_with_its_own_scan_samples(candidate
     assert saved_right.edited_scans == saved_right.scan_rfi == {}
     reducer.open_revision("RHC")
     pair = reducer.obs.mergedScans[0]
-    np.testing.assert_array_equal(pair.pols[2], pair.backupPols[2])
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), pair.pols[2])
     _, _, clean = reducer.fitChebyForScan(3, SCAN_BASELINE.order, 0, SCAN_BASELINE.bounds)
     np.testing.assert_array_equal(saved_right.residuals[0], clean)
     reducer.open_revision("LHC")
-    np.testing.assert_array_equal(pair.pols[2], saved_left.edited_scans[0])
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), saved_left.edited_scans[0])
     assert not reducer.revised_polarizations
 
 

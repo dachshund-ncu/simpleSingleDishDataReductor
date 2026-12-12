@@ -115,7 +115,7 @@ def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
     archive = ROOT / "tests" / "sample_data_k/g111p25_20170318.tar.bz2"
     session = dataContainter(None, str(archive), True, load_calibration=False, bbcs=(3, 2))
     assert isinstance(session.obs, ScanSet)
-    prepared = adapter.prepare_raw_observation(session.obs)
+    prepared = session.prepared_observation
     assert prepared.on_off
     assert prepared.raw_provenance is session.obs.reduction_provenance
     assert len(prepared.pairs) == 20
@@ -138,8 +138,6 @@ def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
     compact = science.reduce_observation(prepared, science.ReductionPlan(*mapped))
     assert compact.traces is None
     product = compact.product
-    del prepared  # The legacy replay edits its pair buffers in place.
-
     prepare_reduction(session, plans)
     session.clearStack("RHC")
     legacy_i, legacy_v, legacy_lhc, legacy_rhc = session.getFinalPols()
@@ -147,6 +145,7 @@ def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
     np.testing.assert_array_equal(product.rhc.spectrum.samples, legacy_rhc)
     np.testing.assert_array_equal(product.stokes.i, legacy_i)
     np.testing.assert_array_equal(product.stokes.v, legacy_v / 2)
+    assert np.shares_memory(prepared.pair(2).row(3), session.obs.mergedScans[2].pols)
 
 
 @pytest.mark.parametrize("case,digest,rest,endpoints,tsys,label", [
@@ -315,7 +314,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         dialogs = (window.advanced_properties_view, window.about_view, window.help_view)
         # Styling must leave the session and its calculations alone.
         with monkeypatch.context() as patch:
-            for method in ("fitChebyForScan", "calculateSNR", "calibrate", "clearStack"):
+            for method in ("scan_fit", "calculateSNR", "calibrate", "clearStack"):
                 patch.setattr(reducer, method, lambda *args: pytest.fail("Theme recalculated reduction data"))
             for dialog in dialogs:
                 dialog.show()
@@ -884,10 +883,11 @@ def test_concurrent_observations(same_archive, local_observation_environment, mo
         assert not np.shares_memory(getattr(left, attr), getattr(right, attr))
     preserved = right.pols.copy()
     first.remove_channels(3, 0, [(80, 90)])
-    assert not np.array_equal(left.pols, left.backupPols)
+    assert not np.array_equal(first.scan_samples(3, 0), left.pols[2])
+    np.testing.assert_array_equal(second.scan_samples(3, 0), preserved[2])
     np.testing.assert_array_equal(right.pols, preserved)
     first.cancel_removal(3, 0)
-    np.testing.assert_array_equal(left.pols, left.backupPols)
+    np.testing.assert_array_equal(first.scan_samples(3, 0), left.pols[2])
 
     invalid = root / "invalid.tar.bz2"
     invalid.write_bytes(b"invalid archive")

@@ -15,9 +15,8 @@ the package metadata. CI and native installers use the lock. A future
 published SALSA version can replace the Git pin in both places once its
 scientific API and packaging are verified. [Accepted SALSA commit](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/9bcfc370b1d8a32a7430aea3436a55be73dcc3ea)
 
-S.6E.1 adds the adapter and verification. The existing GUI, CLI and
-programmatic workflows still use SSDDR's scientific implementation above
-the RAW reader. SALSA's working Stokes convention is
+S.6E.1 added the adapter and verified it alongside the then-legacy GUI, CLI
+and programmatic workflows. SALSA's working Stokes convention is
 `ssddr_working_stokes_v2`, with I = (R + L) / 2 and V = (R − L) / 2. Use the
 product's V directly when migrating the combined view. The independent
 SSDDR fixtures keep their original values. Calibration remains optional,
@@ -108,7 +107,7 @@ separate mutable revision state. Carry these decisions into the explicit
 SALSA inputs as their stages migrate. Keep scientific result objects in
 memory and preserve existing no-refit/no-recalibration resume behavior.
 
-Two boundaries need attention before their legacy paths are removed:
+Two boundaries matter for the final handoff:
 
 - One scan decision describes one interpolation mask on an original pair row.
   Sequential manual edits can change the result of subsequent interpolation.
@@ -118,10 +117,11 @@ Two boundaries need attention before their legacy paths are removed:
   path to admit sequential edits, a public composition API needs to accept an
   independently edited row for the specified observation occurrence, BBC
   and pair, validate its shape and create the corresponding checked
-  contribution. Keep the legacy edit branch during the staged cutover until
-  that path is verified. For final edits, preserve operation order and undo
-  checkpoints. The public final kernels can process a supplied working row,
-  and `UnscaledSpectrum` and `ProductPolarization` can carry the result.
+  contribution. S.6E.2 uses the public row kernels for both original and
+  edited inputs and passes their residual arrays to the existing stack.
+  For final edits, preserve operation order and undo checkpoints. The public
+  final kernels can process a supplied working row, and `UnscaledSpectrum`
+  and `ProductPolarization` can carry the result.
 - Newly applied table calibration can retain SALSA's `Calibration` and its
   original validated band. A legacy saved factor with table metadata and
   normalized samples alone lacks the original source text. SALSA's public
@@ -137,13 +137,13 @@ Two boundaries need attention before their legacy paths are removed:
 
 | Stage | Call sites and verification gate |
 | --- | --- |
-| S.6E.2 — Interactive scans | Prepare once in `observation.load_observation` / `dataContainter.__init__` and preserve `ObservationEntry.initialize` start/retry behavior. Migrate `fitChebyForScan`, `_scan_contribution` and `__plotScanNo`, `__fitAndPlot`, `_draw_scan_diagnostics` to `reduce_scan`. Wire `addToStack`, `discardFromStack`, `_accept_contribution`, `_remove_contribution` and the corresponding UI slots to ordered identities and reusable contributions. Check fit-support failure, unfolded preview RMS, scan edit/undo, acceptance replacement and isolated sessions. Resolve the sequential RFI boundary before retiring its current path. |
+| S.6E.2 — Interactive scans | `dataContainter.__init__` prepares the loaded RAW once. `scan_fit` and `apply_scan_proposal` use the public SALSA row kernels. The UI plots the returned mask and baseline, uses unfolded RMS and displays the running stack's peak SNR. Ordered acceptance, rejection and sequential edits retain application ownership. See the [S.6E.2 record](#s6e2-interactive-scan-reduction). |
 | S.6E.3 — Final spectrum, calibration and FITS | Migrate `stack_mean`, `calculateSpectrumFromStack`, `apply_final_proposal`, `fitChebyToFinalSpec` and final edit/undo methods with `__finishPol`, `__show_final_spectrum` and `__fitToFinalSpectum`. Use the saved unscaled row for calibration and revisions. Route `findCalCoefficients`, `prepare_table_calibration`, `calibrate`, `uncalibrate` and their UI actions through the public calibration API. Keep downloads, availability warnings and prompts with the app. Move `getFinalPols` and `__finishDataReduction` to the SALSA product with the v2 result. In `_export_fits` / `_write_fits`, use `build_reduced_fits` with the SSDDR producer release and the app-owned staged writer. `write_reduced_fits` opens a new path exclusively, while SSDDR's publisher creates its staging file first. Keep workspace reservation, atomic replacement and retry semantics. Verify grid/units checks, FITS headers and circular payloads against independent references. |
 | S.6E.4 — Automatic and programmatic | Translate complete plans from `data/programmatic.prepare_reduction`, `Workspace._reduce_candidate` and `headless.manual_main` and validate against `reduce_observation`. In `DecisionProvider.propose_scans` / `propose_final`, `data/batch.run_batch`, `headless.automatic_main` and `doAutoReduction`, use staged results because final segmentation needs the computed stack. Keep inference, labels, rejected/fallback decisions, cancellation and progress with SSDDR. Verify proposal-to-effective decision parity, review projection, batch/CLI output and publication order. |
 | S.6E.5 — Session and packaging | Check `_polarization_review`, `open_revision`, `publish_revisions`, `UI/workspace_state.py` and `WorkspaceRecord.restore` for untouched peer results, independent drafts, no-refit resume, stable output identities and retry after failed publication. Verify source install, wheel and the native PyInstaller targets with the locked dependency. Keep the application and SALSA releases independent. |
 | S.6F — Final regression and duplicate removal | Run the application and scientific reference suites against the SALSA-backed production paths. Retire duplicated code in `data/numerics.py`, reduction methods, legacy FITS construction and calibration arithmetic only after all callers and regression gates have migrated. Preserve the independent historical SSDDR checkout and fixtures. |
 
-## Verification
+## S.6E.1 verification
 
 Linux x86-64, CPython 3.12.16, NumPy 2.4.2, Astropy 7.2.0, PyQt6/Qt 6.11.0
 and ONNX Runtime 1.32.0. Tests used local IERS B and DE430 resources and
@@ -171,3 +171,177 @@ At `QT_SCALE_FACTOR=1.25` under the offscreen Qt plugin, the baseline and
 candidate each passed eight appearance cases and failed the same two
 window-geometry restoration checks with identical rectangle differences.
 Native desktop and installer verification is scheduled for S.6E.5.
+
+## S.6E.2 interactive scan reduction
+
+The before revision was SSDDR `32b000b7e5f78c6b22f5a4db82fef1447580d279`
+on `salsa-backend-migration`, descended from independent reference
+`421f70b80b619b5427fa7eeb2994cce332c99934`. Both repositories were clean
+at intake. The package declaration and lock still select SALSA
+`9bcfc370b1d8a32a7430aea3436a55be73dcc3ea`. The existing `.venv` pointed to
+an older SALSA commit. A disposable locked installation verified the actual
+module path and installed VCS commit with uv 0.11.7. `uv pip check` found no
+dependency conflicts. The immediate S.6E.1 suite reproduced 395 passes,
+one PowerShell-dependent skip and 168 known RAW warnings.
+
+### Production handoff and lifetime
+
+`ObservationEntry.initialize` keeps lazy loading and publishes the session
+only after its construction succeeds. The constructor validates the
+loaded `ScanSet`, protects its pair arrays and prepares once. It uses
+SALSA's per-BBC grids and observation diagnostics. The existing
+`freqTab` and `velTab` matrices project those axes for application callers.
+The reader still controls archive order and RAW science. A failed initialization
+or replacement follows the existing workspace error path.
+
+The SSDDR-owned `ScanSet` stores a single original sample buffer per pair.
+The owner is marked read-only and `pols` and `backupPols` expose read-only
+buffer views. Both the prepared view and the app borrow this storage.
+`scan_samples(bbc, pair)` takes a one-based slot and a zero-based archive
+pair and returns the effective row. Explicit edits allocate just the row
+that changes. The session freezes that row before retaining it. Subsequent
+edits use the preceding edited row and replace it. Undo drops the row
+replacement. Reviews and drafts can reuse these read-only rows and have
+independent mappings, including when both polarizations use one BBC.
+JSON export retains the effective rows. The ML provider reads the same
+effective rows through `scan_samples`.
+
+`fitChebyForScan` remains the tuple projection of `scan_fit`. It returns
+the full channel axis and baseline with the contribution already folded
+for frequency-switch or unfolded for on-off. The adapter's `fit_scan_row`
+passes SSDDR's baseline settings to `reduction.fit_scan_residual` and
+preserves the application's fit-support exception. `apply_scan_proposal`
+and `remove_channels` use the public channel mask and interpolation kernels.
+`__plotScanNo` and `__fitAndPlot` use the returned mask, full baseline and
+residual. `calculateFitRMS` uses the full unfolded residual, and
+`calculateSNR` uses the existing peak-to-edge-RMS estimator on the running
+stack. Raw Tsys, elapsed time, zenith and amplitude plots use the prepared
+observation diagnostics. The fit applies the configured edge fraction,
+rounded down with one channel minimum per edge. GUI intervals still select
+the one-based channel centers they cover.
+
+The session keeps one computed scan fit keyed by BBC slot, pair ordinal,
+observing mode, degree, continuum bounds and edge fraction. A sample change
+evicts a matching fit. Clearing scan state or restoring BBC edits clears
+that entry. After acceptance or rejection, the GUI updates the running stack
+display, while a scan fit with the same inputs can be reused. Workspace
+resume and polarization review restore their retained presentation snapshots.
+Membership changes clear the affected final edits through the existing
+invalidation path. Acceptance retains the read-only SALSA contribution's
+samples and the existing ordered application membership and baseline records.
+
+### S.6E.3 handoff
+
+- `stack_mean`, `_require_stack_mean`, `calculateSpectrumFromStack` and
+  the legacy `setLHCTab` / `setRHCTab` entry points still consume the ordered
+  sample arrays. Route them through SALSA's public `stack_mean` with the
+  validated BBC channel count. A typed `stack_scans` path needs a public
+  way to admit an edited-row contribution with its pair and BBC identity.
+- `apply_final_proposal`, `fitChebyToFinalSpec`, `_evaluate_final_baseline`,
+  `removeChansOnFinalSpectrum`, `cancelChangesFinal` and `alternateRMSCalc`
+  still use the legacy final kernels or state. Preserve sequential edits,
+  undo and the unscaled checkpoint when moving final baseline and diagnostics.
+- Move `findCalCoefficients`, `prepare_table_calibration`, `calibrate` and
+  `uncalibrate` with the saved calibration. Keep the original table snapshot
+  or address the legacy provenance boundary described above. Then route
+  `getFinalPols` and the combined view through `ReducedProduct.stokes` and
+  consume working V = (R − L) / 2 once. The existing production V remains
+  the historical R − L through S.6E.2.
+- Move scientific FITS construction in `_write_fits` and `exports.write_fits`
+  to the SALSA HDU builder. SSDDR retains staging, overwrite rules, product
+  ownership and failure/retry behavior. `data/numerics.py` retains the
+  legacy final operations and independent scan comparison helpers. The
+  legacy `_frequency_grid` / `__generateVelTab` helpers support callers that
+  explicitly recompute the compatibility grids from modified metadata.
+
+### Verification
+
+The locked Linux x86-64 environment used CPython 3.12.16, NumPy 2.4.2,
+Astropy 7.2.0, PyQt6/Qt 6.11.0 and ONNX Runtime 1.32.0. The suite ran
+offline with the local IERS B and DE430 cache and Git revision `2185bc6`.
+At normal offscreen scaling the unit and integration files passed in
+separate processes. S.6E.2 passed 397 tests with the same PowerShell skip
+and 168 established RAW ACF warnings. The new GUI test instruments the
+production SALSA calls and checks redraw reuse, baseline bounds and degree,
+folding, RMS and SNR inputs, acceptance, rejection, sequential removal and
+undo, BBC changes and lazy preparation. A session-isolation test verifies
+that two sessions can borrow the same RAW rows and keep independent edits
+and contributions. Existing tests cover suspended sessions, independent
+drafts, both themes, automatic models, programmatic and CLI reduction,
+and FITS publication. With the actual factory models, the baseline and
+candidate produced identical model input and label hashes for both
+polarizations of the frequency-switch and on-off test archives. Accepted
+membership, statuses, stack means and unscaled final rows also matched.
+At 125% offscreen scaling both revisions reproduced the two known
+window-geometry assertions (eight passed). Desktop and native installer
+verification remain S.6E.5 work.
+
+Ruff 0.15.10, lock validation, source and wheel builds, and installed-wheel
+checks passed. The installed wheel was exercised outside the checkout with
+CLI help, both themes, icons, branding, calibration configuration and factory
+model inference. An installed-wheel smoke test also loaded a real archive
+offline, prepared it once, fitted and accepted a 2,048-channel contribution.
+
+The installed SALSA API and fixture suites passed 149 tests with the two
+established RAW pair-semantic and concurrent JSON writer xfails, and six
+RAW ACF warnings. Frozen fixture integrity passed. The SSDDR scan replay
+matched 1,342 arrays bit for bit in each numerical dispatch across three
+frequency-switch cases and one on-off case. The replay verifies grids,
+original and interpolated rows, fit membership, coefficients and evaluated
+baselines, residuals, fit RMS, ordered stack contributions and peak SNR
+against independent SSDDR captures. Re-run it with the installed backend
+and the existing complete S.6D reference captures:
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+uv run --locked --no-sync python scripts/verify_salsa_scan_reference.py \
+  --salsa-source ../ncu-salsa-rt4 \
+  --replay ../ncu-salsa-rt4/build/s6d/reference-native \
+  --de430 "$DE430_FILE"
+OPENBLAS_CORETYPE=Haswell NPY_DISABLE_CPU_FEATURES=X86_V4,AVX512_ICL \
+  uv run --locked --no-sync python scripts/verify_salsa_scan_reference.py \
+  --salsa-source ../ncu-salsa-rt4 \
+  --replay ../ncu-salsa-rt4/build/s6d/reference-replay \
+  --de430 "$DE430_FILE"
+```
+
+### Interactive measurements
+
+Measured on Linux with an Intel Core i5-11400F and the versions above.
+Frequency-switch used the 15-pair `g30p398_20160517.tar.bz2` archive. On-off
+used the 20-pair `g111p25_20170318.tar.bz2` archive. Both have 4,096 input
+channels per BBC. Each revision ran with warm local astronomy caches and
+single-threaded BLAS. The core measurement used BBC 3, degree 4, and
+continuum ranges 10–824, 1224–2872 and 3272–4086. Refit alternated the first
+upper bound between 823 and 824. The degree test alternated 4 and 5, and the
+edit removed channels 800–833. Acceptance followed a preview, with reset
+and warm-up outside the timer. `perf_counter_ns` medians used 100 core
+iterations, 60 Qt iterations and three whole-session loads. Peak traced
+Python and NumPy allocations came from separate `tracemalloc` runs (20
+iterations, one for whole-session load). Post-RAW setup received already
+loaded pairs and isolates validation, diagnostics, grids and preparation.
+The offscreen timings include Qt plot updates and event processing at 100%
+scaling. The initial multi-window baseline benchmark hit a segfault. The
+reported runs used one process per revision, archive and measurement group.
+
+| Operation | Frequency-switch ms, baseline → S.6E.2 | On-off ms, baseline → S.6E.2 | Frequency-switch peak KiB, baseline → S.6E.2 | On-off peak KiB, baseline → S.6E.2 |
+| --- | ---: | ---: | ---: | ---: |
+| Warm archive load through session setup | 501.43 → 397.00 | 593.35 → 550.63 | 8,307 → 8,054 | 11,097 → 10,719 |
+| Setup after RAW | 0.742 → 1.013 | 0.929 → 1.366 | 264 → 303 | 391 → 571 |
+| Scan navigation, fit and RMS | 0.777 → 0.733 | 0.705 → 0.726 | 394 → 394 | 394 → 394 |
+| Refit with changed continuum | 0.720 → 0.728 | 0.690 → 0.715 | 394 → 394 | 394 → 394 |
+| Change polynomial degree | 0.789 → 0.752 | 0.710 → 0.716 | 419 → 419 | 419 → 419 |
+| Remove channels | 0.036 → 0.055 | 0.036 → 0.054 | 133 → 133 | 133 → 133 |
+| Accept after preview | 0.369 → 0.011 | 0.331 → 0.011 | 394 → 4 | 394 → 6 |
+| Reject an accepted scan | 0.0027 → 0.0014 | 0.0027 → 0.0014 | 0.19 → 0.19 | 0.19 → 0.19 |
+| Repeat preview science | 0.747 → 0.368 | 0.689 → 0.353 | 394 → 0.35 | 394 → 0.35 |
+| Offscreen scan navigation and paint | 48.06 → 46.02 | 44.26 → 45.16 | 1,431 → 1,431 | 1,463 → 1,431 |
+| Repeat offscreen redraw and paint | 21.29 → 21.39 | 20.73 → 19.90 | 1,431 → 1,314 | 1,462 → 1,330 |
+
+The whole-session trace retained 7.99 → 6.28 MiB in frequency-switch and
+10.71 → 8.53 MiB in on-off. The app drops the eager copy of every pair while
+keeping one fit trace and, after an edit, its 32 KiB effective row. A new
+numerical fit has roughly the same peak scratch allocation. The raw-load
+medians include reader timing variability. The isolated setup is about
+0.27–0.44 ms longer and the measured offscreen redraws are dominated by
+plotting and painting.

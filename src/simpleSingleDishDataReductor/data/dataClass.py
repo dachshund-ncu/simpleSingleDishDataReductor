@@ -6,15 +6,16 @@ from operator import index as integer_index
 from pathlib import Path
 
 import numpy as np
+
 from ..directories import app_directories
 from .calibration_cache import CalibrationCache
 from .caltabClass import CalibrationProvenance
 from .exports import observation_stem, pad_coordinate, write_fits, write_json
 from .numerics import (
-    DEFAULT_EDGE_FRACTION, channel_mask, edge_rms, fit_rms, fit_scan_residual, interpolate_channels,
+    DEFAULT_EDGE_FRACTION, channel_mask, edge_rms, interpolate_channels,
     polynomial_baseline, validate_edge_fraction,
 )
-from .observation import diagnostics, frequency_grid_mhz, load_observation, validate_observation
+from .observation import frequency_grid_mhz, load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
 from .session import DEFAULT_BBCS, Polarization, ReductionSelection
 
@@ -50,6 +51,9 @@ class dataContainter:
         self._confirmed_revisions: set[Polarization] = set()
         self._revision_drafts: dict[Polarization, PolarizationDraft] = {}
         self._accepted_baselines: dict[int, BaselineSettings] = {}
+        self.prepared_observation = None
+        self._edited_scan_rows: dict[tuple[int, int], np.ndarray] = {}
+        self._scan_fit_cache = None
         self._clear_decision_details()
         self._final_edits = []
         self.set_edge_fraction(edge_fraction)
@@ -60,16 +64,23 @@ class dataContainter:
             [3272, 4086]
         ]
         if target_filename is not None:
+            from ncu_salsa_rt4.programmatic import observation_diagnostics
+            from .salsa_backend import prepare_raw_observation
+
             self.obs = load_observation(target_filename, self.isOnOff)
             validate_observation(self.obs, self.noOfBBC, self.isOnOff)
-            diagnostic = diagnostics(self.obs, self.noOfBBC)
+            protect_pair_samples(self.obs)
+            self.prepared_observation = prepare_raw_observation(self.obs)
+            diagnostic = observation_diagnostics(self.prepared_observation)
             self.zTab = diagnostic.zenith_deg
             self.tsysTab = diagnostic.system_temperature_k
             self.totalFluxTab = diagnostic.total_amplitude
             self.startEpoch = diagnostic.start_mjd
             self.timeTab = diagnostic.scan_hours
             self.mergedTimeTab = diagnostic.pair_hours
-            self.velTab = self.__generateVelTab()
+            grids = tuple(bbc.grid for bbc in self.prepared_observation.bbcs)
+            self.freqTab = np.stack([grid.frequency_mhz for grid in grids])
+            self.velTab = np.stack([grid.velocity_kms for grid in grids])
             self.scans_proceed = self.__makeScansProceedTable()
 
         
@@ -122,8 +133,9 @@ class dataContainter:
 
     def export_scans(self, *, destination=None, overwrite=True) -> str:
         payload = [
-            {f"BBC_{bbc}": spectrum.tolist() for bbc, spectrum in enumerate(scan.pols, start=1)}
-            for scan in self.obs.mergedScans
+            {f"BBC_{bbc}": self.scan_samples(bbc, pair).tolist()
+             for bbc in range(1, scan.pols.shape[0] + 1)}
+            for pair, scan in enumerate(self.obs.mergedScans)
         ]
         return write_json(destination or observation_stem(self.obs) + "_scans.json", payload, overwrite=overwrite)
 
@@ -150,14 +162,42 @@ class dataContainter:
         validate_edge_fraction(fraction)
         self.edge_fraction = fraction
 
-    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
-        spectrum = self.obs.mergedScans[scannr].pols[bbc - 1]
+    def _original_scan_samples(self, bbc: int, scan_index: int) -> np.ndarray:
+        if self.prepared_observation is None:
+            # Compatibility for callers supplying rows to an empty container.
+            return self.obs.mergedScans[scan_index].pols[bbc - 1]
+        slot = self.prepared_observation.bbc(bbc).slot
+        return self.prepared_observation.pair(scan_index).row(slot)
+
+    def scan_samples(self, bbc: int, scan_index: int) -> np.ndarray:
+        """Return the active row for one one-based BBC and zero-based pair."""
+        edited = self._edited_scan_rows.get((bbc, scan_index))
+        return self._original_scan_samples(bbc, scan_index) if edited is None else edited
+
+    def scan_fit(self, bbc: int, order: int, scan_index: int, ranges=None, *, edge_fraction=None):
+        """Reuse the last fit for an unchanged pair, converter and continuum."""
+        from .salsa_backend import fit_scan_row
+
         if ranges is None:
             ranges = self.fitBoundsChannels
         fraction = self.edge_fraction if edge_fraction is None else edge_fraction
-        return fit_scan_residual(spectrum, ranges, order, on_off=self.isOnOff, edge_fraction=fraction)
+        settings = BaselineSettings(order, tuple(map(tuple, ranges)), fraction)
+        key = (bbc, scan_index, self.isOnOff, settings)
+        if self._scan_fit_cache is not None and self._scan_fit_cache[0] == key:
+            return self._scan_fit_cache[1]
+        result = fit_scan_row(self.scan_samples(bbc, scan_index), settings, on_off=self.isOnOff)
+        if self.prepared_observation is not None:
+            self._scan_fit_cache = (key, result)
+        return result
+
+    def fitChebyForScan(self, bbc: int, order: int, scannr: int, ranges=None, *, edge_fraction=None):
+        result = self.scan_fit(bbc, order, scannr, ranges, edge_fraction=edge_fraction)
+        return (readonly_samples(result.channels), readonly_samples(result.fit.baseline),
+                readonly_samples(result.contribution))
 
     def calculateFitRMS(self, data):
+        from ncu_salsa_rt4.reduction import fit_rms
+
         return fit_rms(data)
 
     def alternateRMSCalc(self, data):
@@ -179,7 +219,7 @@ class dataContainter:
             raise ValueError("Scan residuals do not match the selected BBC grid.")
         if not residuals.size or not np.isfinite(residuals).all():
             raise ValueError("Cannot stack a scan with empty or nonfinite residuals.")
-        return residuals.copy()
+        return readonly_samples(residuals if not residuals.flags.writeable else residuals.copy())
 
     def addToStack(self, scan_index: int, *, baseline: BaselineSettings | None = None) -> None:
         """Accept or replace this scan using its current data and fit settings."""
@@ -271,6 +311,9 @@ class dataContainter:
 
     def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal) -> None:
         """Validate an input decision before changing the scan or its contribution."""
+        from ncu_salsa_rt4 import reduction as scan_science
+        from .salsa_backend import fit_scan_row
+
         scan_index = integer_index(scan_index)
         if not 0 <= scan_index < len(self.scans_proceed):
             raise ValueError("Scan index is outside the observation.")
@@ -278,8 +321,7 @@ class dataContainter:
             raise ValueError("This scan already has an original proposal.")
         if self._proposal_bbc not in (None, self.actualBBC):
             raise ValueError("The original proposals belong to another BBC.")
-        scan = self.obs.mergedScans[scan_index]
-        raw = scan.pols[self.actualBBC - 1]
+        raw = self.scan_samples(self.actualBBC, scan_index)
         labels = proposal.labels
         if labels is not None:
             labels = tuple(integer_index(label) for label in labels)
@@ -290,24 +332,22 @@ class dataContainter:
         if baseline is not None:
             baseline = BaselineSettings(integer_index(baseline.order),
                                         tuple(tuple(bounds) for bounds in baseline.bounds), baseline.edge_fraction)
-            channel_mask(raw.size, baseline.bounds, offset=1)
+            scan_science.channel_mask(raw.size, baseline.bounds, offset=1)
             if baseline.order < 0:
                 raise ValueError("Baseline order must be nonnegative.")
         if proposal.accepted and baseline is None:
             raise ValueError("An accepted scan needs baseline settings.")
-        removal = channel_mask(raw.size, rfi, offset=1)
+        removal = scan_science.channel_mask(raw.size, rfi, offset=1)
         try:
-            edited = interpolate_channels(raw, removal)
+            edited = scan_science.interpolate_channels(raw, removal) if rfi else raw
             if proposal.accepted:
-                _, _, residuals = fit_scan_residual(
-                    edited, baseline.bounds, baseline.order, on_off=self.isOnOff, edge_fraction=baseline.edge_fraction,
-                )
-                contribution = self._validated_contribution(residuals)
+                result = fit_scan_row(edited, baseline, on_off=self.isOnOff)
+                contribution = self._validated_contribution(result.contribution)
         except (ValueError, np.linalg.LinAlgError) as exc:
             raise ScanFitError(str(exc)) from exc
         stored = replace(proposal, baseline=baseline, labels=labels, rfi=rfi)
         if rfi:
-            raw[:] = edited
+            self._store_scan_edit(self.actualBBC, scan_index, edited)
             self._scan_rfi.setdefault(scan_index, []).append(rfi)
         if proposal.accepted:
             self._accept_contribution(scan_index, contribution, baseline)
@@ -447,25 +487,41 @@ class dataContainter:
         return frequency_grid_mhz(self.obs.scans[0], bbc, self.isOnOff)
 
     def remove_channels(self, bbc_index, scan_index, remove_tab):
-        scan = self.obs.mergedScans[scan_index]
-        spectrum = scan.pols[bbc_index - 1]
+        from ncu_salsa_rt4 import reduction as scan_science
+
+        spectrum = self.scan_samples(bbc_index, scan_index)
         bounds = tuple(tuple(interval) for interval in remove_tab)
-        mask = channel_mask(len(spectrum), bounds, offset=1)
-        interpolated = interpolate_channels(spectrum, mask)
+        if not bounds:
+            return
+        mask = scan_science.channel_mask(len(spectrum), bounds, offset=1)
+        interpolated = scan_science.interpolate_channels(spectrum, mask)
         if not np.array_equal(interpolated, spectrum, equal_nan=True):
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
-            spectrum[:] = interpolated
             if bbc_index == self.actualBBC:
                 self._scan_rfi.setdefault(scan_index, []).append(bounds)
                 self._record_scan_override(scan_index)
+            self._store_scan_edit(bbc_index, scan_index, interpolated)
             self._mark_revision()
 
+    def _store_scan_edit(self, bbc, scan_index, samples):
+        key = (bbc, scan_index)
+        if np.array_equal(samples, self._original_scan_samples(*key), equal_nan=True):
+            self._edited_scan_rows.pop(key, None)
+        else:
+            samples.setflags(write=False)
+            self._edited_scan_rows[key] = readonly_samples(samples)
+        self._invalidate_scan_fit(*key)
+
+    def _invalidate_scan_fit(self, bbc, scan_index):
+        if self._scan_fit_cache is not None and self._scan_fit_cache[0][:2] == (bbc, scan_index):
+            self._scan_fit_cache = None
+
     def cancel_removal(self, bbc_index, scan_index):
-        scan = self.obs.mergedScans[scan_index]
-        edited = not np.array_equal(scan.pols[bbc_index - 1], scan.backupPols[bbc_index - 1], equal_nan=True)
+        self._original_scan_samples(bbc_index, scan_index)
+        edited = self._edited_scan_rows.pop((bbc_index, scan_index), None) is not None
         if edited or (bbc_index == self.actualBBC and scan_index in self._scan_rfi):
+            self._invalidate_scan_fit(bbc_index, scan_index)
             self._remove_contribution(scan_index, 'NOT_PROCEEDED')
-            scan.pols[bbc_index - 1][:] = scan.backupPols[bbc_index - 1]
             if bbc_index == self.actualBBC:
                 self._scan_rfi.pop(scan_index, None)
                 self._record_scan_override(scan_index)
@@ -560,13 +616,7 @@ class dataContainter:
         return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds), self.edge_fraction)
 
     def _polarization_review(self):
-        index = self.actualBBC - 1
-        edited = {}
-        for scan_index, scan in enumerate(self.obs.mergedScans):
-            if scan is not None and not np.array_equal(scan.pols[index], scan.backupPols[index], equal_nan=True):
-                spectrum = scan.pols[index].copy()
-                spectrum.setflags(write=False)
-                edited[scan_index] = spectrum
+        edited = {scan: samples for (bbc, scan), samples in self._edited_scan_rows.items() if bbc == self.actualBBC}
         return PolarizationReview(
             self.actualBBC, tuple(self.scans_proceed), tuple(self.scansInStack), tuple(self.stack),
             self._accepted_baselines.copy(), self._baseline_settings(self.fitBoundsChannels),
@@ -593,9 +643,9 @@ class dataContainter:
         )
 
     def _restore_edited_scans(self, bbc, edited):
-        index = bbc - 1
-        for scan_index, scan in enumerate(self.obs.mergedScans):
-            scan.pols[index][:] = edited.get(scan_index, scan.backupPols[index])
+        self._edited_scan_rows = {key: samples for key, samples in self._edited_scan_rows.items() if key[0] != bbc}
+        self._edited_scan_rows.update(((bbc, scan), samples) for scan, samples in edited.items())
+        self._scan_fit_cache = None
 
     def open_revision(self, pol: Polarization):
         """Activate the retained reduction or draft for this polarization."""
@@ -713,6 +763,7 @@ class dataContainter:
         return path
 
     def clearStackedData(self, *, retain_proposals=False):
+        self._scan_fit_cache = None
         self._reset_working_spectrum()
         self.stack = []
         self.scansInStack = []
@@ -946,8 +997,7 @@ class dataContainter:
         return pad_coordinate(napis)
 
     def calculateSNR(self, spectrum=None):
+        from ncu_salsa_rt4.reduction import peak_snr
+
         spectr = self.stack_mean() if spectrum is None else spectrum
-        if not spectr.size:
-            return 0
-        noise = self.alternateRMSCalc(spectr)
-        return spectr.max() / noise if noise > 0 else np.nan
+        return peak_snr(spectr)

@@ -1,18 +1,6 @@
-"""Adapt the locked reader's scan metadata and diagnostic arrays."""
-
-from dataclasses import dataclass
+"""Load and validate RAW observations and protect their original pair rows."""
 
 import numpy as np
-
-
-@dataclass(frozen=True)
-class ObservationDiagnostics:
-    zenith_deg: np.ndarray
-    system_temperature_k: np.ndarray
-    total_amplitude: np.ndarray
-    start_mjd: float
-    scan_hours: np.ndarray
-    pair_hours: np.ndarray
 
 
 def load_observation(filename: str, on_off: bool):
@@ -21,6 +9,18 @@ def load_observation(filename: str, on_off: bool):
     return ScanSet(filename, on_off, debug=False, compact_memory=True)
 
 
+def readonly_samples(samples: np.ndarray) -> np.ndarray:
+    """Expose a read-only buffer without allocating another array of samples."""
+    return np.asarray(memoryview(samples).toreadonly())
+
+
+def protect_pair_samples(observation) -> None:
+    """Freeze the original pair buffers before exposing a session to editors."""
+    for pair in observation.mergedScans:
+        pair.pols.setflags(write=False)
+        pair.pols = readonly_samples(pair.pols)
+        # SSDDR now keeps edited rows separately, so undo can use the original.
+        pair.backupPols = pair.pols
 
 def validate_observation(observation, bbc_count: int, on_off: bool) -> None:
     scans = observation.scans
@@ -43,30 +43,6 @@ def validate_observation(observation, bbc_count: int, on_off: bool) -> None:
     for index, pair in enumerate(pairs, start=1):
         if pair.pols.shape != (bbc_count, channels):
             raise ValueError(f"Merged scan {index} does not match the observation's BBC and channel counts.")
-
-
-def diagnostics(observation, bbc_count: int) -> ObservationDiagnostics:
-    scans = observation.scans
-    pairs = observation.mergedScans
-    time = np.asarray([scan.mjd for scan in scans])
-    start = time.min()
-    pair_hours = np.asarray([scan.mjd for scan in pairs])
-    pair_hours -= start
-    pair_hours *= 24
-    return ObservationDiagnostics(
-        zenith_deg=np.asarray([90.0 - scan.EL for scan in scans]),
-        system_temperature_k=np.asarray([
-            [scan.tsys[i] / 1000.0 for scan in scans] for i in range(bbc_count)
-        ]),
-        # Keep the original amplitude diagnostic and reduction order for auto-selection.
-        total_amplitude=np.asarray([
-            [np.sum(np.sqrt(scan.pols[i] * scan.pols[i])) for scan in pairs]
-            for i in range(bbc_count)
-        ]),
-        start_mjd=start,
-        scan_hours=(time - start) * 24.0,
-        pair_hours=pair_hours,
-    )
 
 
 def frequency_grid_mhz(scan, bbc: int, on_off: bool) -> np.ndarray:

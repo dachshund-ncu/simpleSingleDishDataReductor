@@ -724,7 +724,8 @@ def test_scan_baseline_and_rfi_singletons_on_selected_slot():
     data.remove_channels(2, 0, [(1, 1), (3, 3), (7, 7)])
     np.testing.assert_array_equal(pair.pols[0], np.zeros(7))
     expected = baseline + [.5, 0., 3.5, 7., 0., 0., -.5]
-    np.testing.assert_array_equal(pair.pols[1], expected)
+    np.testing.assert_array_equal(data.scan_samples(2, 0), expected)
+    np.testing.assert_array_equal(pair.pols[1], spectrum)
     with pytest.raises(BaselineSupportError, match="after edge exclusion"):
         fit_scan_residual(spectrum, [(1, 1), (7, 7)], 1, on_off=True)
     _, fitted, residual = fit_scan_residual(spectrum, [(2, 2), (6, 6)], 1, on_off=True)

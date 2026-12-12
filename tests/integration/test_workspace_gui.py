@@ -47,7 +47,7 @@ def workspace_gui(tmp_path, monkeypatch):
                     tsys=np.full(4, 1000. * (pair + 1)), AZ=45., EL=60.,
                     rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
                 ))
-        return SimpleNamespace(scans=scans, mergedScans=pairs, mjd=mjd)
+        return SimpleNamespace(scans=scans, mergedScans=pairs, mjd=mjd, isOnOff=on_off)
 
     monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", read)
     monkeypatch.setattr(mainWindowWidget, "display_message", lambda _, message: messages.append(message))
@@ -77,6 +77,93 @@ def select_row(window, index):
     view = window.startup_view
     view.table.setCurrentCell(index, 0)
     view.open.click()
+
+
+def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatch):
+    from ncu_salsa_rt4 import reduction
+
+    from simpleSingleDishDataReductor.data import numerics, salsa_backend
+
+    calls = {name: [] for name in ("prepare_observation", "fit_scan_residual", "fold_frequency_switch",
+                                   "interpolate_channels", "fit_rms", "peak_snr")}
+
+    def observe(module, name):
+        original = getattr(module, name)
+
+        def invoke(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls[name].append((args, result))
+            return result
+
+        monkeypatch.setattr(module, name, invoke)
+
+    observe(salsa_backend, "prepare_observation")
+    for name in tuple(calls)[1:]:
+        observe(reduction, name)
+    monkeypatch.setattr(numerics, "fit_scan_residual", lambda *_: pytest.fail("Legacy scan fit ran"))
+
+    window = workspace_gui.open()
+    assert not calls["prepare_observation"]
+    select_row(window, 0)
+    session = window.data
+    bbc = session.actualBBC
+    prepared = session.prepared_observation
+    original = prepared.pair(0).row(bbc).copy()
+    assert len(calls["prepare_observation"]) == len(calls["fit_scan_residual"]) == 1
+    assert np.shares_memory(prepared.pair(0).row(bbc), session.obs.mergedScans[0].pols)
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        session.obs.mergedScans[0].pols.setflags(write=True)
+
+    redraw = window._mainWindowWidget__plotScanNo
+    redraw(0)
+    assert len(calls["fit_scan_residual"]) == 1
+    window.scanStacker.fitBoundsChannels = [[1.1, 200], [220.1, 220.9], [3900, 4096]]
+    window._mainWindowWidget__fitAndPlot(order=3)
+    assert len(calls["fit_scan_residual"]) == 2
+    args, fit = calls["fit_scan_residual"][-1]
+    assert args[1:3] == (((2, 200), (3900, 4096)), 3)
+    assert window._scan_preview.fit is fit
+    assert calls["fit_rms"][-1][0][0] is fit.fit.residual
+    assert window._scan_preview.rms == calls["fit_rms"][-1][1]
+    assert window._scan_preview.rms == numerics.fit_rms(fit.fit.residual)
+    assert calls["fold_frequency_switch"][-1][1] is fit.contribution
+
+    window.scanStacker.addToStack.click()
+    assert window.actualScanNumber == 1 and len(calls["fit_scan_residual"]) == 3
+    assert session.scansInStack == [0]
+    assert np.shares_memory(session.stack[0], fit.contribution)
+    np.testing.assert_array_equal(window._scan_preview.stack, calls["peak_snr"][-1][0][0])
+    assert window._scan_preview.snr == calls["peak_snr"][-1][1]
+    window.scanStacker.discardFromStack.click()
+    assert session.scans_proceed[1] == "DISCARDED"
+    assert window.actualScanNumber == 2 and len(calls["fit_scan_residual"]) == 4
+    window._mainWindowWidget__nextScanSlot()
+    assert window.actualScanNumber == 0 and len(calls["fit_scan_residual"]) == 5
+
+    window.scanStacker.removeChannelsTab = [[110, 115]]
+    window._mainWindowWidget__removeAndPlot()
+    first_edit = session.scan_samples(bbc, 0)
+    assert not np.array_equal(first_edit, original)
+    assert session.scansInStack == [] and session.scans_proceed[0] == "NOT_PROCEEDED"
+    assert len(calls["interpolate_channels"]) == 1 and len(calls["fit_scan_residual"]) == 6
+    assert calls["fit_scan_residual"][-1][0][0] is first_edit
+
+    window.scanStacker.removeChannelsTab = [[117, 121]]
+    window._mainWindowWidget__removeAndPlot()
+    assert calls["interpolate_channels"][-1][0][0] is first_edit
+    assert len(calls["fit_scan_residual"]) == 7
+    assert session.scan_rfi_edits(0) == (((110, 115),), ((117, 121),))
+    window._mainWindowWidget__cancelRemoval()
+    np.testing.assert_array_equal(session.scan_samples(bbc, 0), original)
+    np.testing.assert_array_equal(prepared.pair(0).row(bbc), original)
+    assert not session.scan_rfi_edits(0) and len(calls["fit_scan_residual"]) == 8
+
+    window.changeBBCLHCActions[0].trigger()
+    assert session.actualBBC == 1
+    np.testing.assert_array_equal(calls["fit_scan_residual"][-1][0][0], prepared.pair(0).row(1))
+    np.testing.assert_array_equal(session.velTab[0], prepared.bbc(1).grid.velocity_kms)
+    assert len(calls["fit_scan_residual"]) == 9
+    assert len(calls["prepare_observation"]) == len(workspace_gui.calls) == 1
 
 
 def accept_and_summarize(window):
@@ -309,7 +396,7 @@ def test_resume_all_four_stages_without_refitting(workspace_gui, monkeypatch):
             def unexpected(*args, **kwargs):
                 pytest.fail("Resuming should reuse the retained fit and stack preview")
 
-            patch.setattr(session, "fitChebyForScan", unexpected)
+            patch.setattr(session, "scan_fit", unexpected)
             patch.setattr(session, "stack_mean", unexpected)
             window.workspace_back.click()
             select_row(window, 1)
@@ -863,7 +950,7 @@ def test_edit_completed_polarization_and_retry_atomic_export(workspace_gui, monk
     assert window.actualScanNumber == 2
     assert scan.tmpChans == pending
     np.testing.assert_array_equal(data.stack[0], record.residuals[0])
-    np.testing.assert_array_equal(data.obs.mergedScans[0].pols[record.bbc - 1], record.edited_scans[0])
+    np.testing.assert_array_equal(data.scan_samples(record.bbc, 0), record.edited_scans[0])
     scan.finishPol.click()
     np.testing.assert_array_equal(data.finalFitRes, original_finals[pol])
     assert entry.status is Lifecycle.COMPLETED

@@ -13,6 +13,7 @@ def test_label_mapping_and_exact_scan_mask_boundaries():
     provider = DecisionProvider(DecisionConfig(scan_order=2, min_continuum_span=0.4), scan_model=model)
     raw = SimpleNamespace(pols=[np.arange(8.)])
     session = SimpleNamespace(obs=SimpleNamespace(mergedScans=[raw]), actualBBC=1, tsysTab=np.array([[19., 20.]]))
+    session.scan_samples = lambda bbc, pair: session.obs.mergedScans[pair].pols[bbc - 1]
     proposal, = provider.propose_scans(session)
     assert proposal.accepted
     assert proposal.labels == (1, 2, 3, 0, 0, 0, 0, 1)
@@ -58,6 +59,7 @@ def test_quality_filter_passes_only_usable_pairs_to_inference():
     session = SimpleNamespace(
         obs=SimpleNamespace(mergedScans=[SimpleNamespace(pols=[spectrum]) for spectrum in spectra]),
         actualBBC=1, tsysTab=np.array([[0, 20, 1000, 20, 70, 71, 20, 20, 20, 20, 20, 70]]),
+        scan_samples=lambda _bbc, pair: spectra[pair],
     )
     proposals = provider.propose_scans(session)
     assert [scan.accepted for scan in proposals] == [False, False, False, False, False, True]
@@ -75,6 +77,9 @@ def test_empty_cohort_exposes_all_rejection_reasons():
         tsysTab = np.array([[71., 72.]])
         scansInStack = []
         selected_grid_differences = lambda self: None
+
+        def scan_samples(self, bbc, pair):
+            return self.obs.mergedScans[pair].pols[bbc - 1]
 
         def select_polarization(self, pol, *, fresh_scans):
             assert fresh_scans and pol == "LHC"

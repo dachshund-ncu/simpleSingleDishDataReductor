@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
+from ncu_salsa_rt4.reduction import ScanFit
 
 from ..data.review import BaselineSettings
 from ..data.workspace import Stage
@@ -11,11 +12,10 @@ from ..data.workspace import Stage
 
 @dataclass
 class ScanPreview:
-    fit: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+    fit: ScanFit | None
     rms: float
     stack: np.ndarray
     snr: float
-    samples: np.ndarray
     baseline: BaselineSettings | None = None
 
 

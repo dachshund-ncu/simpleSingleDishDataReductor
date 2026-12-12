@@ -137,9 +137,9 @@ class DecisionProvider:
     def propose_scans(self, session):
         bbc = session.actualBBC - 1
         pending, spectra, decisions = [], [], {}
-        for pair, scan in enumerate(session.obs.mergedScans):
+        for pair in range(len(session.obs.mergedScans)):
             self.checkpoint()
-            spectrum = scan.pols[bbc]
+            spectrum = session.scan_samples(bbc + 1, pair)
             reason = self._quality_reason(spectrum, session.tsysTab[bbc, 2 * pair:2 * pair + 2])
             if reason:
                 decisions[pair] = ScanProposal(False, reason=reason)

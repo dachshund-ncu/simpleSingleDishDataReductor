@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
+from ncu_salsa_rt4 import reduction
 from ncu_salsa_rt4.calibration import (
     Calibration, manual_calibration, no_calibration, parse_calibration_snapshot,
 )
@@ -14,6 +15,7 @@ from ncu_salsa_rt4.programmatic import (
 )
 from ncu_salsa_rt4.reduction import FinalBaseline
 
+from .numerics import BaselineSupportError
 from .review import BaselineSettings, ChannelRanges, FinalProposal
 
 if TYPE_CHECKING:
@@ -39,6 +41,16 @@ def scan_decision(
     pair = prepared.pair(scan_index)
     fit = None if baseline is None else ScanBaseline(baseline.order, baseline.bounds, baseline.edge_fraction)
     return ScanDecision(pair.index, fit, rfi)
+
+
+def fit_scan_row(samples, baseline: BaselineSettings, *, on_off: bool) -> reduction.ScanFit:
+    """Fit the current row, including any sequential edits applied by the session."""
+    try:
+        return reduction.fit_scan_residual(
+            samples, baseline.bounds, baseline.order, edge_fraction=baseline.edge_fraction, on_off=on_off,
+        )
+    except reduction.BaselineSupportError as exc:
+        raise BaselineSupportError(str(exc)) from exc
 
 
 def final_decision(proposal: FinalProposal) -> FinalDecision:

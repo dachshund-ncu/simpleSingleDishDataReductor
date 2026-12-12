@@ -48,7 +48,7 @@ def synthetic_sessions(monkeypatch, tmp_path):
             tsys=np.full(4, 1000.), AZ=45., EL=60., isotime="1995-10-12T00:00:00",
             rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
         ) for scan in range(6)]
-        return SimpleNamespace(scans=scans, mergedScans=pairs, mjd=mjd)
+        return SimpleNamespace(scans=scans, mergedScans=pairs, mjd=mjd, isOnOff=onoff)
 
     monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", load)
 
@@ -67,12 +67,12 @@ def prepare(reducer, pol):
     reducer.select_polarization(pol)
     bbc = reducer.actualBBC
     reducer.addToStack(0)
-    original = reducer.obs.mergedScans[0].pols.copy()
+    original = reducer.scan_samples(bbc, 0).copy()
     reducer.remove_channels(bbc, 0, [[10, 13]])
     assert 0 not in reducer.scansInStack
-    assert not np.array_equal(reducer.obs.mergedScans[0].pols, original)
+    assert not np.array_equal(reducer.scan_samples(bbc, 0), original)
     reducer.cancel_removal(bbc, 0)
-    np.testing.assert_array_equal(reducer.obs.mergedScans[0].pols, original)
+    np.testing.assert_array_equal(reducer.scan_samples(bbc, 0), original)
     reducer.addToStack(0)
     reducer.addToStack(1)
     reducer.discardFromStack(2)
@@ -92,8 +92,9 @@ def snapshot(reducer):
         reducer.totalFluxTab, *reducer.stack, reducer.meanStack, reducer._final_unscaled,
         reducer.finalFitRes, reducer.finalLHC, reducer.finalRHC,
     ]
-    for pair in reducer.obs.mergedScans:
-        arrays.extend((pair.pols, pair.backupPols))
+    for index, pair in enumerate(reducer.obs.mergedScans):
+        arrays.append(pair.pols)
+        arrays.extend(reducer.scan_samples(bbc, index) for bbc in range(1, 5))
     return copy.deepcopy(discrete), [np.array(array, copy=True) for array in arrays]
 
 
@@ -164,7 +165,8 @@ def test_mutable_array_isolation(synthetic_sessions):
         prepare(reducer, "RHC")
         scaled = reducer.calibrate(False, 3.)
         pair = reducer.obs.mergedScans[0]
-        groups.append([pair.pols, pair.backupPols, reducer.stack[0], reducer.meanStack,
+        assert pair.backupPols is pair.pols
+        groups.append([pair.pols, reducer.stack[0], reducer.meanStack,
                        reducer._final_unscaled, scaled, reducer.finalLHC])
     for left, right in combinations(groups, 2):
         for a in left:
@@ -175,11 +177,33 @@ def test_mutable_array_isolation(synthetic_sessions):
             assert not np.shares_memory(a, b)
     preserved = [snapshot(reducer) for reducer in sessions[1:]]
     scaled_reference = [group[-2].copy() for group in groups[1:]]
-    for array in groups[0]:
+    for array in groups[0][:2]:
+        with pytest.raises(ValueError, match="read-only"):
+            array.flat[0] += 1000
+    for array in groups[0][2:]:
         array.flat[0] += 1000
     for reducer, expected, group, scaled in zip(sessions[1:], preserved, groups[1:], scaled_reference):
         assert_state(snapshot(reducer), expected)
         np.testing.assert_array_equal(group[-2], scaled)
+
+
+def test_sessions_borrowing_same_raw_storage_keep_independent_edits(synthetic_sessions, monkeypatch):
+    first = synthetic_sessions("alpha", onoff=True)
+    monkeypatch.setattr("simpleSingleDishDataReductor.data.dataClass.load_observation", lambda *_: first.obs)
+    second = synthetic_sessions("alpha", onoff=True)
+    first_bbc, pair = first.actualBBC, 0
+    clean = second.scan_samples(first_bbc, pair).copy()
+    assert np.shares_memory(first.scan_samples(first_bbc, pair), second.scan_samples(first_bbc, pair))
+    first.addToStack(pair)
+    second.addToStack(pair)
+    second_contribution = second.stack[0].copy()
+    first.remove_channels(first_bbc, pair, [(10, 13)])
+    assert not np.array_equal(first.scan_samples(first_bbc, pair), clean)
+    assert first.scansInStack == [] and second.scansInStack == [pair]
+    np.testing.assert_array_equal(second.scan_samples(first_bbc, pair), clean)
+    np.testing.assert_array_equal(second.stack[0], second_contribution)
+    first.cancel_removal(first_bbc, pair)
+    np.testing.assert_array_equal(first.scan_samples(first_bbc, pair), clean)
 
 
 def save_fits(reducer):
@@ -404,9 +428,8 @@ def test_adopting_tables_takes_a_snapshot_of_the_collection(synthetic_sessions, 
 def test_review_preserves_two_polarizations_even_with_the_same_bbc(synthetic_sessions):
     reducer = synthetic_sessions("alpha", onoff=True, bbcs=(3, 3))
     bbc = reducer.actualBBC
-    pair = reducer.obs.mergedScans[0]
     reducer.remove_channels(bbc, 0, [[10, 13]])
-    original_edit = pair.pols[bbc - 1].copy()
+    original_edit = reducer.scan_samples(bbc, 0).copy()
     reducer.addToStack(0)
     reducer.discardFromStack(1)
     reducer.calculateSpectrumFromStack("LHC")
@@ -445,7 +468,7 @@ def test_revision_drafts_restore_independent_edits_for_one_shared_bbc(synthetic_
 
     reducer.open_revision("LHC")
     reducer.remove_channels(3, 0, [[10, 13]])
-    left = pair.pols[2].copy()
+    left = reducer.scan_samples(3, 0).copy()
     assert reducer.scansInStack == [1]
     assert reducer.scans_proceed[0] == "NOT_PROCEEDED"
     assert not reducer.has_editable_final
@@ -454,17 +477,17 @@ def test_revision_drafts_restore_independent_edits_for_one_shared_bbc(synthetic_
     reducer.confirm_revision("LHC")
 
     reducer.open_revision("RHC")
-    np.testing.assert_array_equal(pair.pols[2], original)
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), original)
     assert reducer.scansInStack == [0, 1]
     reducer.remove_channels(3, 0, [[15, 17]])
-    right = pair.pols[2].copy()
+    right = reducer.scan_samples(3, 0).copy()
     assert not np.array_equal(left, right)
     reducer.addToStack(0)
     reducer.calculateSpectrumFromStack("RHC")
     reducer.confirm_revision("RHC")
 
     reducer.open_revision("LHC")
-    np.testing.assert_array_equal(pair.pols[2], left)
+    np.testing.assert_array_equal(reducer.scan_samples(3, 0), left)
     assert reducer.has_editable_final
     reducer.publish_revisions(output, overwrite=False)
     assert output.exists()
