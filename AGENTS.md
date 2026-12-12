@@ -168,3 +168,14 @@
   verified installers and `SHA256SUMS.txt`, attach corresponding source or
   identify its equally accessible download location in the release notes,
   and publish after the licensing and verification requirements are met.
+
+## E.4.1 noise diagnostics
+
+Scan review shows fit residual RMS about zero and a separate stack peak SNR.
+The stack selector defaults to pooled within-region standard deviation and
+offers historical edge RMS for reproduction. Both use the SALSA reduction
+windows `[20:400]` and `[-400:-20]` with the established 1,024-channel minimum.
+Zero or unavailable edge noise gives unavailable SNR when the stack has data.
+The selector affects display only. Checkpoint decisions and FITS samples
+preserve their established meaning. Automatic rejection and ONNX preprocessing
+do not consume the displayed noise. See [the reduction contract](README.md#noise-diagnostics).

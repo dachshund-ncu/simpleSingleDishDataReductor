@@ -833,6 +833,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.startup_view.automation_requested.connect(self._start_automation)
         self.layout.addWidget(self.startup_view, 1, 0)
         self.scanStacker = scanStackingWidget()
+        self.scanStacker.noiseEstimator.currentIndexChanged.connect(self._update_preview_noise)
         self.scanStacker.hide()
         self.polEnd = polEndWidget()
         self.finishW = finishWidgetP()
@@ -1222,7 +1223,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             else:
                 self.statusBar().clearMessage()
             stack = self.data.stack_mean()
-            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack), baseline)
+            estimator = self.scanStacker.noiseEstimator.currentData()
+            preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack, estimator=estimator),
+                                  estimator, baseline)
         self._scan_preview = preview
         labels = self.data.scan_segmentation(scanNumber) if self._revision_view else None
         self._draw_scan_spectra(raw, preview.fit, preview.stack, labels=labels)
@@ -1230,9 +1233,19 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.finishPol.setEnabled(bool(preview.stack.size))
         self.scanStacker.updateDataPlots()
         self.fit_rms = preview.rms
-        self.__updateLabel(preview.snr)
+        self._update_preview_noise()
         if self._revision_view:
             self._update_context()
+
+    def _update_preview_noise(self):
+        preview = self._scan_preview
+        if self.data is None or preview is None:
+            return
+        estimator = self.scanStacker.noiseEstimator.currentData()
+        if preview.noise_estimator != estimator:
+            preview.snr = self.data.calculateSNR(preview.stack, estimator=estimator)
+            preview.noise_estimator = estimator
+        self.__updateLabel(preview.snr)
 
     def _draw_scan_spectra(self, raw, fit, stack, *, labels=None):
         channels = np.arange(1, raw.size + 1, dtype=float) if fit is None else fit.channels

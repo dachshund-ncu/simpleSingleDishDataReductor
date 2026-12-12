@@ -1210,8 +1210,8 @@ class dataContainter:
             return "-0" + napis[1] if len(napis) == 2 else napis
         return "0" + napis if len(napis) == 1 else napis
 
-    def calculateSNR(self, spectrum=None):
+    def calculateSNR(self, spectrum=None, *, estimator=None):
         from ncu_salsa_rt4.reduction import peak_snr
 
         spectr = self.stack_mean() if spectrum is None else spectrum
-        return peak_snr(spectr)
+        return peak_snr(spectr) if estimator is None else peak_snr(spectr, estimator=estimator)

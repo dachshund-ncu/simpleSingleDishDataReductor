@@ -222,3 +222,17 @@ version=$(python3 packaging/release_assets.py version)
 git tag -a "v$version" -m "SSDDR $version"
 git push origin "refs/tags/v$version"
 ```
+
+## Noise diagnostics
+
+**Fit residual RMS** measures residual amplitude about zero. **Stack SNR**
+divides the peak by the pooled within-region standard deviation of the existing
+two edge windows by default. Choose **Legacy edge RMS** in the scan panel to
+reproduce the previous SNR. The selector has no effect on scan acceptance,
+model inputs, checkpoints or archived FITS samples.
+
+Development verification requires NCU-SALSA source containing
+`ncu_salsa_rt4.noise`. Use the coordinated SALSA development source on
+`PYTHONPATH` together with this repository's `src` and the existing consumer
+environment. The published dependency pin will be selected after SALSA release
+review.

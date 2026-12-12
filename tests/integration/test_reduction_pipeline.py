@@ -416,6 +416,19 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert messages.pop() == "No scan passed the automatic selection threshold."
         window.scanStacker.autoThreshold = 1e99
         assert window.doAutoReduction()
+        from ncu_salsa_rt4.noise import LEGACY_REDUCTION_EDGE_RMS, POOLED_NOISE
+        from ncu_salsa_rt4.reduction import peak_snr
+
+        estimator = window.scanStacker.noiseEstimator
+        preview = window._scan_preview
+        decisions = tuple(window.data.scans_proceed)
+        assert preview.noise_estimator == POOLED_NOISE
+        assert preview.snr == pytest.approx(peak_snr(preview.stack, estimator=POOLED_NOISE))
+        estimator.setCurrentIndex(estimator.findData(LEGACY_REDUCTION_EDGE_RMS))
+        assert window._scan_preview is preview
+        assert preview.snr == pytest.approx(peak_snr(preview.stack, estimator=LEGACY_REDUCTION_EDGE_RMS))
+        assert tuple(window.data.scans_proceed) == decisions
+        estimator.setCurrentIndex(estimator.findData(POOLED_NOISE))
         window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(300)
         marker = window.scanStacker.newScanFigure.vlineTabTop[0]
         switch_theme()

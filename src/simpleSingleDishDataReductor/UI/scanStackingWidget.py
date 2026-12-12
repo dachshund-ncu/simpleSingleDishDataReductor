@@ -10,6 +10,7 @@ from math import ceil, floor, isfinite
 
 from PyQt6 import QtCore, QtWidgets
 from PyQt6.QtGui import QAction
+from ncu_salsa_rt4.noise import LEGACY_REDUCTION_EDGE_RMS, POOLED_NOISE
 
 from .ui_elements.custom_widget import Panel
 from .ui_elements.customButton import custom_button
@@ -120,8 +121,14 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.grid_labels.setColumnStretch(1, 1)
         self.props_labels = [
             QtWidgets.QLabel(text) for text in
-            ("Mode", "—", "Scan", "—", "Fit order", "—", "Fit RMS", "—", "Signal-to-noise", "—")
+            ("Mode", "—", "Scan", "—", "Fit order", "—", "Fit residual RMS", "—", "Stack SNR", "—")
         ]
+        self.noiseEstimator = QtWidgets.QComboBox()
+        self.noiseEstimator.setAccessibleName("Stack SNR noise estimator")
+        self.noiseEstimator.addItem("Pooled noise", POOLED_NOISE)
+        self.noiseEstimator.addItem("Legacy edge RMS", LEGACY_REDUCTION_EDGE_RMS)
+        self.noiseEstimator.setToolTip("Noise in the two stack edge windows used for peak SNR")
+        self.grid_labels.addWidget(self.noiseEstimator, 5, 0, 1, 2)
         # -- BBC --
         self.bbc_labels = [
             QtWidgets.QLabel(text) for i in range(1, 5) for text in (f"BBC {i}", "—")
@@ -142,7 +149,7 @@ class scanStackingWidget(QtWidgets.QWidget):
             for label in self.bbc_labels[i:i + 2]:
                 columns.addWidget(label, 1)
             self.bbc_rows.append(row)
-            self.grid_labels.addWidget(row, i // 2 + 5, 0, 1, 2)
+            self.grid_labels.addWidget(row, i // 2 + 6, 0, 1, 2)
         self.labelsWidget = QtWidgets.QWidget()
         self.labelsWidget.setLayout(self.grid_labels)
 
@@ -388,7 +395,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.props_labels[3].setText(str(int(scanNo)) + ' / ' + str(int(scanMax)))
         self.props_labels[5].setText(str(int(polyOrder)))
         self.props_labels[7].setText(str(fitRms))
-        self.props_labels[9].setText(str(SNR))
+        self.props_labels[9].setText(str(SNR) if isfinite(SNR) else "Unavailable")
 
         for bbc, row in enumerate(self.bbc_rows):
             name, value = self.bbc_labels[bbc * 2:bbc * 2 + 2]
