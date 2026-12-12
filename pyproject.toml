@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "simpleSingleDishDataReductor"
-version = "1.31"
+version = "1.40"
 description = "A simple single dish data reduction tool."
 authors = [
     { name = "Michał Durjasz", email = "md@astro.umk.pl" }
