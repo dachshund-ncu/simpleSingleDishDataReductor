@@ -1,0 +1,100 @@
+"""Translate SSDDR decisions at the boundary of the SALSA scientific API."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
+
+from ncu_salsa_rt4.calibration import (
+    Calibration, manual_calibration, no_calibration, parse_calibration_snapshot,
+)
+from ncu_salsa_rt4.programmatic import (
+    FinalDecision, PolarizationPlan, PreparedObservation, ScanBaseline, ScanDecision,
+    TableCalibration, prepare_observation,
+)
+from ncu_salsa_rt4.reduction import FinalBaseline
+
+from .review import BaselineSettings, ChannelRanges, FinalProposal
+
+if TYPE_CHECKING:
+    from ncu_salsa_rt4.scan_set import ScanSet
+
+    from .programmatic import PolarizationPlan as ApplicationPlan
+
+
+def prepare_raw_observation(raw: ScanSet) -> PreparedObservation:
+    """Prepare once from the loaded ScanSet before any working-row edits.
+
+    The prepared observation borrows the pair storage. Keep those buffers stable
+    while the view or its traces are live, and copy only rows that need editing.
+    """
+    return prepare_observation(raw)
+
+
+def scan_decision(
+    prepared: PreparedObservation, scan_index: int, baseline: BaselineSettings | None,
+    *, rfi: ChannelRanges = (),
+) -> ScanDecision:
+    """Translate a zero-based merged-scan index and one-based inclusive ranges."""
+    pair = prepared.pair(scan_index)
+    fit = None if baseline is None else ScanBaseline(baseline.order, baseline.bounds, baseline.edge_fraction)
+    return ScanDecision(pair.index, fit, rfi)
+
+
+def final_decision(proposal: FinalProposal) -> FinalDecision:
+    """Keep inclusive final RFI and half-open final continuum ranges as supplied."""
+    baseline = proposal.baseline
+    fit = None if baseline is None else FinalBaseline(baseline.order, baseline.bounds, baseline.edge_fraction)
+    return FinalDecision(fit, proposal.rfi)
+
+
+def table_calibration_decision(snapshot: Mapping, *, use_nearest: bool) -> TableCalibration:
+    """Use a complete app-owned cache snapshot with an explicit endpoint choice."""
+    if type(use_nearest) is not bool:
+        raise ValueError("Endpoint fallback must be explicitly True or False.")
+    return TableCalibration(parse_calibration_snapshot(snapshot), use_nearest=use_nearest)
+
+
+def calibration_decision(
+    proposal: FinalProposal, *, table: TableCalibration | None = None,
+    uncalibrated_reason: str = "disabled",
+) -> Calibration | TableCalibration:
+    """Translate a new table request, an explicit manual factor or no calibration."""
+    factor = proposal.coefficient
+    provenance = proposal.calibration
+    if provenance is not None and factor is None:
+        raise ValueError("Calibration provenance requires a coefficient.")
+    if table is not None:
+        if factor is not None:
+            raise ValueError("Choose a table request or an applied coefficient.")
+        return table
+    if factor is None:
+        return no_calibration(reason=uncalibrated_reason)
+    if provenance is not None and provenance.method != "MANUAL":
+        raise ValueError("Reusing an applied table factor requires its original calibration snapshot.")
+    return manual_calibration(factor)
+
+
+def polarization_plan(
+    prepared: PreparedObservation, bbc: int, plan: ApplicationPlan, *,
+    accepted_order: Iterable[int] | None = None, table: TableCalibration | None = None,
+    uncalibrated_reason: str = "disabled",
+) -> PolarizationPlan:
+    """Map an explicit app plan and, when supplied, its retained stack order."""
+    # SSDDR selections use one-based slot numbers. Hardware IDs are metadata.
+    slot = prepared.bbc(bbc).slot
+    if len(plan.scans) != len(prepared.pairs):
+        raise ValueError("Supply exactly one decision per merged scan in archive order.")
+    scans = tuple(scan_decision(prepared, index, scan.baseline, rfi=scan.rfi)
+                  for index, scan in enumerate(plan.scans))
+    accepted = tuple(decision.pair_index for proposal, decision in zip(plan.scans, scans, strict=True)
+                     if proposal.accepted)
+    if any(scans[pair].baseline is None for pair in accepted):
+        raise ValueError("An accepted scan needs baseline settings.")
+    if accepted_order is not None:
+        ordered = tuple(prepared.pair(index).index for index in accepted_order)
+        if len(ordered) != len(accepted) or set(ordered) != set(accepted):
+            raise ValueError("Stack order must include each accepted scan exactly once.")
+        accepted = ordered
+    calibration = calibration_decision(plan.final, table=table, uncalibrated_reason=uncalibrated_reason)
+    return PolarizationPlan(slot, scans, accepted, final_decision(plan.final), calibration)

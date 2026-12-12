@@ -74,6 +74,8 @@ Open **Simple Single Dish Data Reductor** from the application menu. Run
 Use the locked checkout commands above for a reproducible environment.
 For native installer build commands and prerequisites, see
 [Standalone packaging](AGENTS.md#standalone-packaging).
+For SALSA integration development on `salsa-backend-migration`, see the
+[maintainer integration record](docs/salsa-backend-migration.md).
 
 ## Reduce an observation
 

@@ -103,6 +103,52 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         )
 
 
+def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
+    from ncu_salsa_rt4 import programmatic as science
+    from ncu_salsa_rt4.scan_set import ScanSet
+
+    from simpleSingleDishDataReductor.data import salsa_backend as adapter
+    from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan, prepare_reduction
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, FinalProposal, ScanProposal
+
+    # Effective decisions from the independent S.6A onoff-manual case.
+    archive = ROOT / "tests" / "sample_data_k/g111p25_20170318.tar.bz2"
+    session = dataContainter(None, str(archive), True, load_calibration=False, bbcs=(3, 2))
+    assert isinstance(session.obs, ScanSet)
+    prepared = adapter.prepare_raw_observation(session.obs)
+    assert prepared.on_off
+    assert prepared.raw_provenance is session.obs.reduction_provenance
+    assert len(prepared.pairs) == 20
+    assert np.shares_memory(prepared.pair(2).row(3), session.obs.mergedScans[2].pols[2])
+
+    membership = ((1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19),
+                  (0, 2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19))
+    plans = []
+    for accepted, order, final_order, factor in zip(membership, (4, 2), (1, 3), (1.15, 1.35), strict=True):
+        scans = []
+        for i in range(len(prepared.pairs)):
+            baseline = BaselineSettings(order + (i == 2), ((2, 819), (1365, 2048), (3072, 4094)), 0.02)
+            rfi = ((13, 15), (2048, 2048)) if i in (2, 6, 10, 14, 18) else ()
+            scans.append(ScanProposal(i in accepted, baseline if i in accepted else None, rfi))
+        final = FinalProposal(BaselineSettings(final_order, ((2, 1024), (3072, 4094)), 0.02), ((6, 8),), factor)
+        plans.append(PolarizationPlan(tuple(scans), final))
+    mapped = [adapter.polarization_plan(prepared, bbc, plan)
+              for bbc, plan in zip(session.selection.bbcs, plans, strict=True)]
+    assert tuple(plan.accepted for plan in mapped) == membership
+    compact = science.reduce_observation(prepared, science.ReductionPlan(*mapped))
+    assert compact.traces is None
+    product = compact.product
+    del prepared  # The legacy replay edits its pair buffers in place.
+
+    prepare_reduction(session, plans)
+    session.clearStack("RHC")
+    legacy_i, legacy_v, legacy_lhc, legacy_rhc = session.getFinalPols()
+    np.testing.assert_array_equal(product.lhc.spectrum.samples, legacy_lhc)
+    np.testing.assert_array_equal(product.rhc.spectrum.samples, legacy_rhc)
+    np.testing.assert_array_equal(product.stokes.i, legacy_i)
+    np.testing.assert_array_equal(product.stokes.v, legacy_v / 2)
+
+
 @pytest.mark.parametrize("case,digest,rest,endpoints,tsys,label", [
     (
         CASES[0], "c7a0ba7970d143d41739f40d0ce1ab8c0ceffa555d030f53c0fb01a80fb19eb3",
