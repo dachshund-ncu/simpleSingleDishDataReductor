@@ -3,7 +3,7 @@
 import argparse
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -51,15 +51,20 @@ def verify(executable, platform, astronomy, cache):
     with tempfile.TemporaryDirectory(prefix="ssddr-smoke-") as directory:
         work = Path(directory)
         env = os.environ.copy()
+        if sys.platform == "win32":
+            # Windows os.environ normalizes keys, but its plain dict copy does not.
+            env = {key.upper(): value for key, value in env.items()}
+            root = env.get("SYSTEMROOT", "")
+            system_root = PureWindowsPath(root)
+            if not system_root.is_absolute() or os.pathsep in root:
+                raise RuntimeError("The Windows smoke test requires an absolute SYSTEMROOT containing one directory.")
+            env["PATH"] = os.pathsep.join((str(system_root / "System32"), str(system_root)))
         for key in ("PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
                     "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "VIRTUAL_ENV"):
             env.pop(key, None)
         env.update(HOME=str(work), USERPROFILE=str(work), XDG_CONFIG_HOME=str(work / "config"),
                    XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"),
                    QT_QPA_PLATFORM=platform, PYTHONNOUSERSITE="1")
-        if sys.platform == "win32":
-            # Use a clean runtime search path, preserving Windows system DLLs.
-            env["PATH"] = os.pathsep.join(str(Path(env["SystemRoot"]) / name) for name in ("System32", "."))
         if cache:
             shutil.copytree(cache / "astropy", work / "cache" / "astropy")
         (work / "cache" / "astropy").mkdir(parents=True, exist_ok=True)
