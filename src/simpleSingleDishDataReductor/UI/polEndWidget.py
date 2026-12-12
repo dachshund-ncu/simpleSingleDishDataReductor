@@ -85,6 +85,10 @@ class polEndWidget(QtWidgets.QWidget):
         self.context_label = QtWidgets.QLabel()
         self.context_label.setObjectName("reductionContext")
         self.vboxLeftWidget.addWidget(self.context_label)
+        self.noise_label = QtWidgets.QLabel()
+        self.noise_label.setWordWrap(True)
+        self.noise_label.setToolTip("Pooled standard deviation in the two final-spectrum edge windows")
+        self.vboxLeftWidget.addWidget(self.noise_label)
         # buttons placing
         self.vboxLeftWidget.addWidget(self.goToNextPol)
         self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())

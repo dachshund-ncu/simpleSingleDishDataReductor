@@ -120,8 +120,8 @@ def verify_case(session, decision, arrays, scan_results, final_results, exact):
                 exact(getattr(fit, field), arrays[f"{key}.{field}"])
         exact(row.spectrum.unscaled.samples, arrays[f"{key}.unscaled"])
         exact(row.spectrum.samples, arrays[f"{key}.calibrated_or_original"])
-        exact(row.rms, arrays[f"{key}.rms"])
-        exact(row.snr, arrays[f"{key}.snr"])
+        exact(row.legacy_rms, arrays[f"{key}.rms"])
+        exact(row.legacy_snr, arrays[f"{key}.snr"])
         assert row.spectrum.calibration.factor == settings["final"]["coefficient"]
 
 

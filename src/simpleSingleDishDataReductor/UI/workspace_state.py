@@ -16,7 +16,6 @@ class ScanPreview:
     rms: float
     stack: np.ndarray
     snr: float
-    noise_estimator: str
     baseline: BaselineSettings | None = None
 
 

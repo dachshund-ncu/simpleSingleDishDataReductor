@@ -225,14 +225,15 @@ git push origin "refs/tags/v$version"
 
 ## Noise diagnostics
 
-**Fit residual RMS** measures residual amplitude about zero. **Stack SNR**
-divides the peak by the pooled within-region standard deviation of the existing
-two edge windows by default. Choose **Legacy edge RMS** in the scan panel to
-reproduce the previous SNR. The selector has no effect on scan acceptance,
-model inputs, checkpoints or archived FITS samples.
+**Fit residual RMS** and **Stack SNR** in scan review use SALSA's historical
+reduction diagnostics. SNR uses the accepted running stack and its established
+about-zero edge RMS. Final polarization review shows **Pooled noise σ** from
+SALSA in the currently applied amplitude unit. Both stages retain their
+existing sample selection and masks. These diagnostics leave scan acceptance,
+model inputs, checkpoints and archived FITS samples intact.
 
-Development verification requires NCU-SALSA source containing
-`ncu_salsa_rt4.noise`. Use the coordinated SALSA development source on
+Development verification of the stage correction requires NCU-SALSA source
+containing the stage-specific `ncu_salsa_rt4.reduction` APIs. Use the coordinated SALSA development source on
 `PYTHONPATH` together with this repository's `src` and the existing consumer
 environment. The published dependency pin will be selected after SALSA release
 review.

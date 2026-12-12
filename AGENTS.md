@@ -169,13 +169,15 @@
   identify its equally accessible download location in the release notes,
   and publish after the licensing and verification requirements are met.
 
-## E.4.1 noise diagnostics
+## E.4.1 scan and final noise diagnostics
 
-Scan review shows fit residual RMS about zero and a separate stack peak SNR.
-The stack selector defaults to pooled within-region standard deviation and
-offers historical edge RMS for reproduction. Both use the SALSA reduction
-windows `[20:400]` and `[-400:-20]` with the established 1,024-channel minimum.
-Zero or unavailable edge noise gives unavailable SNR when the stack has data.
-The selector affects display only. Checkpoint decisions and FITS samples
-preserve their established meaning. Automatic rejection and ONNX preprocessing
-do not consume the displayed noise. See [the reduction contract](README.md#noise-diagnostics).
+Scan review delegates fit residual RMS and running-stack peak SNR to SALSA's
+historical stage APIs. The E.4.1 scan-stack estimator selector was removed.
+Final polarization review displays the pooled noise standard deviation of the
+current final working row, in K or Jy according to the existing calibration,
+using SALSA's `final_spectrum_noise`. The same stage policy applies to the
+scientific final product. SSDDR does not choose estimators from sample counts
+or amplitudes. RMS used by baseline processing or scaling is a fixed
+reduction operation. Keep its sample domain and order, including any
+caller-selected central window. Keep checkpoint decisions, FITS samples, automatic rejection
+and ONNX preprocessing independent of these diagnostics. [Reduction contract](README.md#noise-diagnostics).
