@@ -416,6 +416,12 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert messages.pop() == "No scan passed the automatic selection threshold."
         window.scanStacker.autoThreshold = 1e99
         assert window.doAutoReduction()
+        from legacy_numerics import edge_rms
+
+        preview = window._scan_preview
+        historical_noise = edge_rms(preview.stack)
+        assert preview.snr == preview.stack.max() / historical_noise
+        assert window.scanStacker.props_labels[9].text() == str(round(preview.snr, 3))
         window.scanStacker._scanStackingWidget__makeAfterClickActionOnSpectrumPlot(300)
         marker = window.scanStacker.newScanFigure.vlineTabTop[0]
         switch_theme()
@@ -424,6 +430,15 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert marker.pen.color() == QColor(plot_color(window.theme, "accepted"))
         window.scanStacker.finishPol.click()
         assert window.polEnd.isVisible()
+
+        def assert_final_noise(unit):
+            row = window.data.finalFitRes
+            windows = (row[20:400], row[-400:-20])
+            pooled = np.sqrt(sum(np.var(region, ddof=1, dtype=np.longdouble) * (len(region) - 1)
+                                 for region in windows) / (sum(map(len, windows)) - 2))
+            assert window.polEnd.noise_label.text() == f"Pooled noise σ · {pooled:.4g} {unit}"
+
+        assert_final_noise("K")
         axis = window.data.velTab[window.actualBBC - 1]
         window.polEnd.fitBoundChannels = [[axis[0] - 10., axis[30]]]
         QTest.keyClick(window, Qt.Key.Key_1)
@@ -448,6 +463,7 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         window.calCoeffChanger.setText(1.)
         window.calCoeffChanger.apply.click()
         assert window.data.applied_coefficients == {"LHC": 1., "RHC": None}
+        assert_final_noise("Jy")
         assert "Jy" in window.polEnd.newPolEndFig.pSpec.getAxis("left").labelText
         window.polEnd.cancelCalibrations.click()
         assert window.data.applied_coefficients == {"LHC": None, "RHC": None}

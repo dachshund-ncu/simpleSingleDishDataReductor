@@ -198,14 +198,14 @@ class dataContainter:
                 readonly_samples(result.contribution))
 
     def calculateFitRMS(self, data):
-        from ncu_salsa_rt4.reduction import fit_rms
+        from ncu_salsa_rt4.reduction import scan_residual_rms
 
-        return fit_rms(data)
+        return scan_residual_rms(data)
 
     def alternateRMSCalc(self, data):
-        from ncu_salsa_rt4.reduction import edge_rms
+        from ncu_salsa_rt4.reduction import scan_edge_rms
 
-        return edge_rms(data)
+        return scan_edge_rms(data)
 
     def _scan_contribution(self, scan_index, baseline=None):
         if not 0 <= scan_index < len(self.scans_proceed):
@@ -1211,7 +1211,8 @@ class dataContainter:
         return "0" + napis if len(napis) == 1 else napis
 
     def calculateSNR(self, spectrum=None):
-        from ncu_salsa_rt4.reduction import peak_snr
+        """Historical SNR for a running stack or an explicitly supplied row."""
+        from ncu_salsa_rt4.reduction import stack_peak_snr
 
-        spectr = self.stack_mean() if spectrum is None else spectrum
-        return peak_snr(spectr)
+        stack = self.stack_mean() if spectrum is None else spectrum
+        return stack_peak_snr(stack)

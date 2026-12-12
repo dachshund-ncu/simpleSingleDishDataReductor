@@ -1230,7 +1230,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.finishPol.setEnabled(bool(preview.stack.size))
         self.scanStacker.updateDataPlots()
         self.fit_rms = preview.rms
-        self.__updateLabel(preview.snr)
+        self.__updateLabel()
         if self._revision_view:
             self._update_context()
 
@@ -1499,7 +1499,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         return message
 
     def __show_final_spectrum(self, *, autorange=True):
-        from ncu_salsa_rt4.reduction import channel_mask
+        from ncu_salsa_rt4.reduction import channel_mask, final_spectrum_noise
 
         pol = 'LHC' if self.lhcReduction else 'RHC'
         coefficient = self.data.applied_coefficients[pol]
@@ -1507,6 +1507,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         axis = self.data.velTab[self.actualBBC - 1]
         result = self.data.finalFitRes
         self.polEnd.context_label.setText(f"{pol} · BBC {self.actualBBC}")
+        noise = final_spectrum_noise(result)
+        unit = "K" if coefficient is None else "Jy"
+        value = f"{noise:.4g} {unit}" if np.isfinite(noise) else "Unavailable"
+        self.polEnd.noise_label.setText(f"Pooled noise σ · {value}")
         proposal = self.data.final_proposal
         original, labels, notes = None, None, []
         if self.data.original_final_input is not None:
@@ -2339,10 +2343,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self._close_after_refresh:
             self.close()
 
-    def __updateLabel(self, snr=None):
+    def __updateLabel(self):
         if self.data is not None and self._scan_preview is not None:
             rms = self.fit_rms
-            snr = self._scan_preview.snr if snr is None else snr
+            snr = self._scan_preview.snr
             tsys1 = self.data.obs.scans[2*self.actualScanNumber].tsys
             tsys2 = self.data.obs.scans[2*self.actualScanNumber + 1].tsys
             tsys = ((tsys1 + tsys2) / 2.0) / 1000.0

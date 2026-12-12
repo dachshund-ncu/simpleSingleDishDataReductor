@@ -222,3 +222,18 @@ version=$(python3 packaging/release_assets.py version)
 git tag -a "v$version" -m "SSDDR $version"
 git push origin "refs/tags/v$version"
 ```
+
+## Noise diagnostics
+
+**Fit residual RMS** and **Stack SNR** in scan review use SALSA's historical
+reduction diagnostics. SNR uses the accepted running stack and its established
+about-zero edge RMS. Final polarization review shows **Pooled noise σ** from
+SALSA in the currently applied amplitude unit. Both stages retain their
+existing sample selection and masks. These diagnostics leave scan acceptance,
+model inputs, checkpoints and archived FITS samples intact.
+
+Development verification of the stage correction requires NCU-SALSA source
+containing the stage-specific `ncu_salsa_rt4.reduction` APIs. Use the coordinated SALSA development source on
+`PYTHONPATH` together with this repository's `src` and the existing consumer
+environment. The published dependency pin will be selected after SALSA release
+review.

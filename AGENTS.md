@@ -168,3 +168,16 @@
   verified installers and `SHA256SUMS.txt`, attach corresponding source or
   identify its equally accessible download location in the release notes,
   and publish after the licensing and verification requirements are met.
+
+## E.4.1 scan and final noise diagnostics
+
+Scan review delegates fit residual RMS and running-stack peak SNR to SALSA's
+historical stage APIs. The E.4.1 scan-stack estimator selector was removed.
+Final polarization review displays the pooled noise standard deviation of the
+current final working row, in K or Jy according to the existing calibration,
+using SALSA's `final_spectrum_noise`. The same stage policy applies to the
+scientific final product. SSDDR does not choose estimators from sample counts
+or amplitudes. RMS used by baseline processing or scaling is a fixed
+reduction operation. Keep its sample domain and order, including any
+caller-selected central window. Keep checkpoint decisions, FITS samples, automatic rejection
+and ONNX preprocessing independent of these diagnostics. [Reduction contract](README.md#noise-diagnostics).
