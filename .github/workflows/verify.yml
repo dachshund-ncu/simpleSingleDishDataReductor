@@ -118,7 +118,11 @@ jobs:
               salsa_origin = json.loads(salsa.read_text("direct_url.json"))
               assert salsa.version == salsa_pin["version"]
               assert salsa_origin["vcs_info"]["commit_id"] == salsa_pin["source"]["git"].rsplit("#", 1)[1]
-              assert salsa_origin["vcs_info"]["requested_revision"] == salsa_origin["vcs_info"]["commit_id"]
+              project = tomllib.loads(archive.extractfile(members["pyproject.toml"]).read().decode("utf-8"))
+              source = project["tool"]["uv"]["sources"]["ncu-salsa-rt4"]
+              assert salsa_origin["url"] == source["git"]
+              assert salsa_origin["vcs_info"]["requested_revision"] == source["tag"] == f"v{salsa.version}"
+              assert salsa_origin["vcs_info"]["git_lfs"] is source["lfs"] is True
               assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))
               for name in license_files | {
                   "packaging/licenses/CFITSIO-4.6.4",
