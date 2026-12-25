@@ -1445,8 +1445,14 @@ The script uses BBC slots 3 and 2, accepts every pair, verifies the final
 pyqtgraph x and y arrays and compares reversed FITS rows after Float32
 conversion. Frequency arrays increase in file order. Velocity and sample
 arrays increase in channel order with decreasing frequency. The shared
-FITS header follows LHC. A supplied product need not encode its entire
-working axis, especially if GRIDMATCH is false. Use the per-hand declarations
-and preserve the mismatch warning. Cross-reader checks and the producer audit
-are in `rt4-docs/docs/rt4-014/ssddr.md`. This check never changes reduction
-decisions in the application or writes into the fixture directories.
+FITS header follows LHC. Full-band RAW products use SALSA's
+`rt4-full-band-v2` centres, with nominal FRQ_RANG. FS halves the
+raw width and channel count once. ON/OFF preserves both. FRQ_MID
+is at the one-based RT4REF file row N−N//2. In ascending velocity
+it is at channel N//2+1. FRQ_BEG/END and VEL_BEG/END are row centres.
+Manual, revision and automatic workflows preserve the legacy numerical
+abscissa only for the polynomial fit. TUNGRID and TUNDIFF come from
+actual accepted pairs. Both hands keep their own grid. Direct supplied
+exports without a verified nominal band carry explicit double-precision
+RT4FRQ and RT4VEL columns for each hand. Preserve mismatch warnings.
+See `rt4-docs/docs/rt4-014/stage2` for the cross-reader checks.

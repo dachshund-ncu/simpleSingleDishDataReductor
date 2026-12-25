@@ -479,7 +479,7 @@ class dataContainter:
             edited, fit = final.unscaled.samples, final.baseline_fit
             interpolated = final.interpolated
         else:
-            result = finalize_spectrum(grid, mean, rfi_ranges=decision.rfi_ranges, baseline=decision.baseline,
+            result = finalize_spectrum(self._fit_velocity(self.actualBBC), mean, rfi_ranges=decision.rfi_ranges, baseline=decision.baseline,
                                        retain_interpolation=True)
             edited, fit, interpolated = result.spectrum, result.fit, result.interpolated
         trace = None if fit is None else FinalFitTrace(interpolated, fit.mask, fit.baseline)
@@ -638,7 +638,7 @@ class dataContainter:
             # Reapply edits made after the last fit to its pre-baseline row before refitting.
             for bounds in pending_edits:
                 spectrum = interpolate_channels(spectrum, channel_mask(spectrum.size, bounds))
-        fit = fit_final_row(self.velTab[BBC - 1], spectrum, baseline)
+        fit = fit_final_row(self._fit_velocity(BBC), spectrum, baseline)
         if (pending_edits or baseline != self._final_baseline
                 or not np.array_equal(self._final_unscaled, fit.residual, equal_nan=True)):
             self._mark_revision()
@@ -804,7 +804,7 @@ class dataContainter:
                 spectra[index] = calibrated.samples
                 bbcs[index] = draft.review.bbc
                 calibration[pol] = draft.applied
-                rows[pol] = self._product_row(calibrated, bbcs[index], pol, source)
+                rows[pol] = self._product_row(calibrated, bbcs[index], pol, source, draft.review.accepted)
         coefficients = {pol: pair[0] for pol, pair in calibration.items()}
         provenance = {pol: pair[1] for pol, pair in calibration.items()}
         path = self._write_fits(*spectra, *bbcs, coefficients, provenance,
@@ -835,7 +835,8 @@ class dataContainter:
         calibrated = self._working_spectrum()
         row = self._working_product_row
         if row is None or row.spectrum is not calibrated or not self._matches_grid(row.grid, self.actualBBC):
-            row = self._product_row(calibrated, self.actualBBC, pol, self.applied_provenance[pol])
+            row = self._product_row(calibrated, self.actualBBC, pol, self.applied_provenance[pol],
+                                    self.scansInStack)
         rows = self._confirmed_rows | {pol: row}
         review = self._polarization_review()
         path = None
@@ -960,6 +961,13 @@ class dataContainter:
 
         return grid_differences(self._reduction_grid(lhc_bbc), self._reduction_grid(rhc_bbc))
 
+    def _fit_velocity(self, bbc):
+        # Keep the exact pre-RT4-014 abscissa for the polynomial solver alone.
+        prepared = getattr(self, "prepared_observation", None)
+        if prepared is not None and self._matches_grid(prepared.bbc(bbc).grid, bbc):
+            return prepared.bbc(bbc).fit_velocity_kms
+        return self.velTab[bbc - 1]
+
     def _reduction_grid(self, bbc):
         from ncu_salsa_rt4.reduction import ReductionGrid
 
@@ -991,8 +999,8 @@ class dataContainter:
             table.polarization == pol and table.rest_mhz == rest_mhz and table.observation_mjd == self.obs.mjd
         ))
 
-    def _product_row(self, calibrated, bbc, pol, source):
-        from ncu_salsa_rt4.reduced_product import ProductPolarization
+    def _product_row(self, calibrated, bbc, pol, source, accepted):
+        from ncu_salsa_rt4.reduced_product import ProductPolarization, SelectionProvenance
 
         if self.prepared_observation is None or calibrated.samples.size < 2:
             return None
@@ -1002,8 +1010,17 @@ class dataContainter:
         grid = metadata.grid
         if not self._matches_grid(grid, bbc) or metadata.systemic_kms != self.obs.scans[0].vlsr[bbc - 1]:
             return None
+        selection = None
+        if accepted:
+            prepared = self.prepared_observation
+            selection = SelectionProvenance(
+                prepared.identity.observation_id, bbc, prepared.rest_policy, tuple(accepted),
+                prepared.tuning_diagnostics(bbc, accepted),
+                prepared.registry.digest if prepared.registry else None,
+            )
         return ProductPolarization(calibrated, grid, bbc_slot=bbc, systemic_kms=metadata.systemic_kms,
-                                   hardware_id=metadata.hardware_id, first_tsys_mk=metadata.first_tsys_mk)
+                                   hardware_id=metadata.hardware_id, first_tsys_mk=metadata.first_tsys_mk,
+                                   selection=selection)
 
     def _science_product(self, rows, spectra, bbcs):
         from ncu_salsa_rt4.reduced_product import ReducedProduct
@@ -1192,6 +1209,12 @@ class dataContainter:
             serialized = supplied_product(
                 self.obs, spectra, bbcs, self.freqTab, self.velTab, coefficients, provenance,
                 prepared_metadata=getattr(self.prepared_observation, "metadata", None),
+                full_bandwidths={
+                    slot: self.prepared_observation.bbc(slot).nominal_bandwidth_mhz for slot in bbcs
+                    if self.prepared_observation is not None
+                    and self._matches_grid(self.prepared_observation.bbc(slot).grid, slot)
+                    and self.prepared_observation.bbc(slot).systemic_kms == self.obs.scans[0].vlsr[slot - 1]
+                },
             )
         path = publish_reduced_fits(self.obs, serialized, destination=destination, overwrite=overwrite,
                                     before_publish=before_publish)

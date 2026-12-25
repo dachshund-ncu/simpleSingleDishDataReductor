@@ -250,8 +250,13 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label, 
         assert table.header["GRIDMATCH"] is True
         assert table.header["RESTFRQ"] == rest * 1e6
         assert table.header["MOLECULE"] == label
+        bandwidth = endpoints[1] - endpoints[0]
+        step = bandwidth / channels
+        assert table.header["RT4AXIS"] == "rt4-full-band-v2"
+        assert table.header["RT4REF"] == channels - channels // 2
         np.testing.assert_allclose(
-            [table.header["FRQ_BEG"], table.header["FRQ_END"]], endpoints, rtol=0, atol=1e-9,
+            [table.header["FRQ_BEG"], table.header["FRQ_MID"], table.header["FRQ_END"], table.header["FRQ_RANG"]],
+            [endpoints[0] + step, sum(endpoints) / 2, endpoints[1], bandwidth], rtol=0, atol=1e-9,
         )
         for column, (bbc, factor, temperature, spectrum) in enumerate(
             zip((3, 2), factors, tsys, (reducer.finalLHC, reducer.finalRHC), strict=True), start=1
@@ -600,7 +605,9 @@ def test_numerical_comparison_with_2185bc6(
         assert legacy_mean.shape == current_mean.shape == (channels,)
         np.testing.assert_allclose(current_mean, legacy_mean, rtol=1e-10, atol=1e-12)
         axis = old.velTab[bbc - 1]
-        np.testing.assert_allclose(new.velTab[bbc - 1], axis, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(new._fit_velocity(bbc), axis, rtol=0, atol=1e-9)
+        expected = (axis[0] + axis[-1])/2 + (np.arange(channels)-channels//2)*(axis[-1]-axis[0])/channels
+        np.testing.assert_allclose(new.velTab[bbc - 1], expected, rtol=0, atol=2e-10)
         assert new.finalFitBoundChannels == original_final_bounds
         edge = max(1, channels // 100)
         old.finalFitBoundChannels = [
@@ -648,8 +655,8 @@ def test_numerical_comparison_with_2185bc6(
             old_header, new_header = previous[1].header, current[1].header
             old_span = old_header["FRQ_END"] - old_header["FRQ_BEG"]
             new_span = new_header["FRQ_END"] - new_header["FRQ_BEG"]
-            np.testing.assert_allclose(new_span, new_header["FRQ_RANG"], rtol=0, atol=1e-9)
-            np.testing.assert_allclose(old_span * (2 if onoff else 1), new_span, rtol=0, atol=1e-9)
+            np.testing.assert_allclose(new_span, new_header["FRQ_RANG"] * (channels-1)/channels, rtol=0, atol=1e-9)
+            np.testing.assert_allclose(old_span * (2 if onoff else 1), new_header["FRQ_RANG"], rtol=0, atol=1e-9)
 
 
 def test_async_calibration_refresh_and_preferences(local_observation_environment, monkeypatch):

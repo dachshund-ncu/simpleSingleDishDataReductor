@@ -109,7 +109,7 @@ def _imported_calibration(factor, source):
 
 
 def supplied_product(obs, spectra, bbcs, frequency_grids, velocity_grids, coefficients, provenance,
-                     *, prepared_metadata=None):
+                     *, prepared_metadata=None, full_bandwidths=None):
     """Project existing circular samples, coordinate order and first-scan metadata."""
     first = obs.scans[0]
     metadata = ProductObservation(
@@ -125,6 +125,7 @@ def supplied_product(obs, spectra, bbcs, frequency_grids, velocity_grids, coeffi
         factor = coefficients[pol]
         rows.append(SuppliedPolarization(
             samples, frequency_grids[i], velocity_grids[i], rest_mhz=first.rest[i], bbc_slot=bbc,
+            nominal_bandwidth_mhz=full_bandwidths.get(bbc) if full_bandwidths else None,
             systemic_kms=first.vlsr[i], amplitude_unit="K" if factor is None else "Jy",
             hardware_id=hardware_bbc_id(first, bbc), first_tsys_mk=first.tsys[i],
             calibration=_imported_calibration(factor, provenance.get(pol)),
