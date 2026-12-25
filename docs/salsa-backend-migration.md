@@ -1426,3 +1426,27 @@ distribution approvals remain outside the acceptance scope.
 The worktree is ready for maintainer acceptance. The implementation and
 verification leave the accepted SALSA revision, the application release,
 historical fixtures and the workspace persistence format in place.
+
+## RT4-014 · Checking the final display and FITS round trip
+
+Use the existing test archives and offline astronomy cache. Run with the
+SSDDR environment and a fresh destination below a temporary directory.
+Repeat with a second SALSA checkout and distinct output directories.
+
+```sh
+work=$(mktemp -d)
+export QT_QPA_PLATFORM=offscreen
+export PYTHONPATH="$salsa_checkout:$PWD/src"
+.venv/bin/python scripts/rt4_014_roundtrip.py tests "$work/k"
+.venv/bin/python scripts/rt4_014_roundtrip.py tests "$work/jy" --jy
+```
+
+The script uses BBC slots 3 and 2, accepts every pair, verifies the final
+pyqtgraph x and y arrays and compares reversed FITS rows after Float32
+conversion. Frequency arrays increase in file order. Velocity and sample
+arrays increase in channel order with decreasing frequency. The shared
+FITS header follows LHC. A supplied product need not encode its entire
+working axis, especially if GRIDMATCH is false. Use the per-hand declarations
+and preserve the mismatch warning. Cross-reader checks and the producer audit
+are in `rt4-docs/docs/rt4-014/ssddr.md`. This check never changes reduction
+decisions in the application or writes into the fixture directories.
