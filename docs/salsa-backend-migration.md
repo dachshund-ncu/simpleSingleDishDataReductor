@@ -1,5 +1,17 @@
 # SALSA backend integration in SSDDR
 
+## RT4-015 · Conditional tuning extension
+
+Manual and batch reductions already supply the selected pair order for
+each hand to SALSA. With the local RT4-015 library the shared strict
+writer appends RT4TUNE v1 after the spectrum. Its records include both
+scans of each accepted pair, with the original and effective LO in Hz.
+The integration test compares the independent hand selections with the
+actual scan values. The released 0.4.2 pin still produces two HDUs.
+Use a fresh session when changing the library.
+
+## Released integration
+
 SALSA supplies the scientific operations for ordinary SSDDR reductions and
 exports of externally supplied circular spectra. The
 [S.6F.2 integration and acceptance record](#s6f2-final-integration-and-acceptance)

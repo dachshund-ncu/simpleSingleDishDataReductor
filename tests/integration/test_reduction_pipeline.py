@@ -226,7 +226,25 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label, 
     automatic = workspace.reduce(entry, provider=provider)
     with fits.open(output) as hdus, fits.open(automatic) as automatic_hdus:
         hdus.verify("exception")
-        assert len(hdus) == 2
+        # Keep the exact legacy expectation on the released SALSA pin.
+        if hasattr(reducer.obs.reduction_provenance, "mixer_settings"):
+            assert len(hdus) == len(automatic_hdus) == 3
+            tuning = hdus["RT4TUNE"].data
+            assert len(tuning) == len(accepted) * 4
+            assert tuning.tobytes() == automatic_hdus["RT4TUNE"].data.tobytes()
+            for hand, slot in enumerate((3, 2), 1):
+                assert hdus[1].header[f"TUNREF{hand}"] == 2 * accepted[0] + 1
+                assert hdus[1].header[f"SIDE{hand}"] == "USB"
+                rows = tuning[tuning["HAND"] == hand]
+                assert rows["PAIR"].tolist() == [i + 1 for i in accepted for _ in range(2)]
+                for row in rows:
+                    scan = reducer.obs.scans[row["SCAN"] - 1]
+                    assert row["SLOT"] == slot
+                    assert row["LO1RAW"] == scan.declared_lo_mhz[0] * 1e6
+                    assert row["LO1EFF"] == scan.lo[0] * 1e6
+                    assert row["FVIDEO"] == scan.fvideo[slot - 1] * 1e6
+        else:
+            assert len(hdus) == len(automatic_hdus) == 2
         assert hdus[0].data is None and hdus[0].header["SIMPLE"] is True
         assert hdus[0].header == automatic_hdus[0].header
         table = hdus[1]
