@@ -150,3 +150,28 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         window.close()
         app.processEvents()
         sip.delete(window)
+
+
+def test_y2038_observation_bounds_are_chronological(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    from simpleSingleDishDataReductor.UI.extended_inormation_widget import ObservationPropertiesDialog
+
+    app = QApplication.instance() or QApplication([])
+    properties = ObservationPropertiesDialog()
+    try:
+        scans = [SimpleNamespace(
+            mjd=40587 + (2147483640 + sec + .123456) / 86400,
+            isotime=f"2038-01-19T03:14:{sec:02}.123456", sourcename="RT4",
+            rah=1, ram=2, ras=3, decd=4, decm=5, decs=6, rest=[6668.518], AZ=0., EL=30.,
+        ) for sec in (9, 6, 8, 10, 7)]
+        properties.set_scans(scans)
+        properties.show()
+        app.processEvents()
+        table = properties.table
+        values = {table.item(i, 0).text(): table.item(i, 1).text()
+                  for i in range(table.rowCount()) if table.item(i, 1)}
+        assert values["UTC start"] == "2038-01-19T03:14:06.123456"
+        assert values["UTC end"] == "2038-01-19T03:14:10.123456"
+    finally:
+        properties.close()
