@@ -1293,7 +1293,7 @@ wheels = [
 
 [[package]]
 name = "simplesingledishdatareductor"
-version = "1.44"
+version = "1.44.1"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
