@@ -1,13 +1,26 @@
 # SALSA backend integration in SSDDR
 
+## RT4-063–065 · SALSA v0.5.0
+
+The application uses the [released backend](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.5.0)
+for scan reduction, calibration and FITS serialization. Its strict writer still
+checks the historical `SALSA_FITS` minimum width. The 24-channel mask belongs
+to the reduced reader. No SSDDR reduction call relies on the old interior-only
+integration or the default reduced FITS noise estimator.
+
+For the frequency-switch and ON/OFF fixtures, manual, automatic and model-driven
+runs produced 12 byte-identical FITS files with v0.4.4 and v0.5.0. Reopening them
+preserved the velocity grids and times and recovered channels 25 and N−24 in
+both hands. See the [upgrade instructions](../README.md#noise-diagnostics).
+
 ## RT4-015 · Conditional tuning extension
 
 Manual and batch reductions already supply the selected pair order for
-each hand to SALSA. With the local RT4-015 library the shared strict
+each hand to SALSA. Since RT4-015 the shared strict
 writer appends RT4TUNE v1 after the spectrum. Its records include both
 scans of each accepted pair, with the original and effective LO in Hz.
 The integration test compares the independent hand selections with the
-actual scan values. The released 0.4.2 pin still produces two HDUs.
+actual scan values. The earlier 0.4.2 pin produced two HDUs.
 Use a fresh session when changing the library.
 
 ## Released integration
