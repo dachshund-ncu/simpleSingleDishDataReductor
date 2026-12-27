@@ -21,6 +21,11 @@ for pattern in ("*.ini", "UI/styles/*.qss", "UI/icons/**/*.svg", "UI/branding/*"
                 "UI/help/*.html", "ml/factory/*"):
     datas.extend((str(path), str(Path(package) / path.parent.relative_to(src)))
                  for path in src.glob(pattern) if path.is_file())
+# SALSA reads its transition registry at runtime for RAW input and FITS export.
+registry = collect_data_files("ncu_salsa_rt4", includes=["configs/transitions.yaml"])
+if len(registry) != 1:
+    raise SystemExit("Expected the installed SALSA transition registry (configs/transitions.yaml)")
+datas += registry
 datas += collect_data_files("barycorrpy", includes=["data/hip2.dat"])
 datas += collect_data_files("astroquery", includes=["CITATION", "simbad/data/*.json"])
 datas.append((str(root / "README.md"), "documentation"))
