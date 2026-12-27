@@ -232,8 +232,13 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-Development verification of the stage correction requires NCU-SALSA source
-containing the stage-specific `ncu_salsa_rt4.reduction` APIs. Use the coordinated SALSA development source on
-`PYTHONPATH` together with this repository's `src` and the existing consumer
-environment. The published dependency pin will be selected after SALSA release
-review.
+The lock selects [NCU-SALSA v0.5.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.5.0)
+at `4417ed7c77b80c987002cd9e65f8da6b0fc64d6d` with Git LFS enabled. Check
+`git lfs version`, remove development source overrides and run `uv sync --locked`.
+Start a fresh session after upgrading.
+
+When reopening a product for reduced FITS analysis, SALSA masks 24 samples at
+each edge in memory, includes both channel endpoints and estimates noise with
+regional 3σ clipping. Keep the original data and software versions for historical
+replay. These reader settings leave the reduction stages above and the samples
+written to disk unchanged.
