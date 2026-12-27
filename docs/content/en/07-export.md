@@ -25,6 +25,8 @@ Use the SSDDR sign and normalization when comparing V with another reduction. Fo
 
 In the FITS spectral header, suffix `1` identifies LHC and `2` identifies RHC. For example, `FREQ1` is the LHC rest frequency in Hz, `FRQ_MIN1` and `FRQ_MAX1` are its bounds in MHz, and `VEL_MIN1` and `VEL_MAX1` are its bounds in km/s. `CALCOEF1` is the factor in Jy/K when applied, and `CALMETH1` records the method. Table calibration also records the table identity, generation, observation MJD and source epochs.
 
+For a full band with N channels, the channel spacing in frequency is the nominal bandwidth divided by N. The optional `RT4TUNE` table records tuning for accepted pairs. Do not apply a second Doppler or sideband correction.
+
 ## Open a reduced FITS in RT4SV++ {#rt4sv}
 
 1. Note the path under **Exported FITS** in SSDDR’s combined view.

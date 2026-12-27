@@ -1,6 +1,6 @@
 # SSDDR — Simple Single Dish Data Reductor
 
-SSDDR 1.30 reduces spectral observations from the Nicolaus Copernicus University
+[SSDDR 1.44](docs/release-1.44.md) reduces spectral observations from the Nicolaus Copernicus University
 32 m radio telescope in frequency-switch and on-off modes.
 
 - Manage multiple observation archives and resume or revise reductions in one workspace.
@@ -18,13 +18,16 @@ standalone HTML and PDF guides.
 
 The [GitHub Releases page](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases)
 hosts published installers. The standalone build targets below include Python,
-Qt, and the factory models. The [1.30 release](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v1.30)
-has no Windows installer. Windows x86_64 packaging verification remains unresolved.
+Qt and the factory models. Download the installer and `SHA256SUMS.txt` from
+the same release. Compare the matching entry with `sha256sum FILE` on Linux,
+`shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in
+PowerShell. Substitute the downloaded filename for `FILE`.
 
 | Platform | Installer | Installation |
 | --- | --- | --- |
 | Ubuntu 22.04, 24.04 or 26.04, x86_64 | Matching `*-ubuntu*-amd64.deb` | `sudo apt install ./<installer>.deb` |
 | Fedora 44 or 45, x86_64 | Matching `*.fc44.x86_64.rpm` or `*.fc45.x86_64.rpm` | `sudo dnf install ./<installer>.rpm` |
+| Windows x86_64 | `*-windows-x86_64-setup.exe` | Run Setup and follow the prompts. |
 | macOS 15 or later, Apple Silicon or Intel | `*-macos-arm64.dmg` or `*-macos-x86_64.dmg` | Open the image and drag SSDDR into Applications. |
 
 The macOS builds use an ad-hoc signature and have no Developer ID signature
@@ -55,6 +58,7 @@ Python 3.11 or newer. The checkout selects Python 3.12 by default.
 
 ```sh
 git lfs install
+git lfs pull
 export UV_GIT_LFS=true
 uv sync --locked
 uv run --locked --no-sync ssddr

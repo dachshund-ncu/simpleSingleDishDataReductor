@@ -2,12 +2,13 @@
 
 ## Instalatory wydania {#installers}
 
-Wydanie SSDDR 1.30 udostępnia pakiety dla Ubuntu i Fedory na x86-64 oraz obrazy dysków dla macOS na Apple Silicon i Intelu. Według stanu na 6 grudnia 2026 r. wydanie nie zawiera instalatora dla Windows. Windows x86-64 jest celem kompilacji, dla którego weryfikacja pozostaje nierozwiązana. Użytkownicy Windows mogą wypróbować uruchomienie z kodu źródłowego opisane poniżej. [Wydanie SSDDR 1.30 i pliki do pobrania](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v1.30)
+[Pobierz SSDDR](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases) i porównaj sumę SHA-256 instalatora z wpisem w pliku `SHA256SUMS.txt` z tego samego wydania.
 
 | System | Pakiet | Instalacja |
 | --- | --- | --- |
 | Ubuntu 22.04, 24.04 lub 26.04, x86-64 | Odpowiedni `*-ubuntu*-amd64.deb` | Uruchom `sudo apt install ./downloaded-file.deb`, podstawiając rzeczywistą nazwę pliku. |
 | Fedora 44 lub 45, x86-64 | Odpowiedni `*.fc44.x86_64.rpm` lub `*.fc45.x86_64.rpm` | Uruchom `sudo dnf install ./downloaded-file.rpm`. |
+| Windows x86-64 | `*-windows-x86_64-setup.exe` | Uruchom instalator i postępuj zgodnie z instrukcjami. |
 | macOS 15 lub nowszy | `*-macos-arm64.dmg` dla Apple Silicon lub `*-macos-x86_64.dmg` dla Intela | Otwórz obraz dysku i przenieś SSDDR do **Applications**. |
 
 Aplikacja dla macOS ma podpis ad hoc. Jeśli Gatekeeper blokuje pierwsze uruchomienie SSDDR, użyj **System Settings → Privacy & Security → Open Anyway**, jeśli macOS udostępnia tę opcję.
@@ -57,7 +58,7 @@ Tablice kalibracyjne mają [osobny magazyn](#calibration-tables). Pobierz lub za
 
 ## Instalacja opcjonalnego programu RT4SV++ {#rt4sv-install}
 
-RT4SV++ jest zalecany do wizualizacji i analizy zredukowanych widm FITS zapisanych przez SSDDR. SSDDR działa samodzielnie. RT4SV++ ma własne pakiety. Wydanie 1.53 udostępnia przenośne archiwum ZIP dla Windows, podczas gdy SSDDR 1.30 nie ma instalatora dla tego systemu. Wybierz pakiet odpowiedni dla swojego systemu na stronie [oficjalnych wydań RT4SV++ w GitHubie](https://github.com/dachshund-ncu/rt4svpp/releases). [Wydanie RT4SV++ 1.53](https://github.com/dachshund-ncu/rt4svpp/releases/tag/v1.53)
+RT4SV++ jest zalecany do wizualizacji i analizy zredukowanych widm FITS zapisanych przez SSDDR. SSDDR działa samodzielnie. RT4SV++ ma własne pakiety. Wybierz pakiet odpowiedni dla swojego systemu na stronie [oficjalnych wydań RT4SV++ w GitHubie](https://github.com/dachshund-ncu/rt4svpp/releases). [Wydanie RT4SV++ 1.53](https://github.com/dachshund-ncu/rt4svpp/releases/tag/v1.53)
 
 | System | Pobranie i uruchomienie |
 | --- | --- |

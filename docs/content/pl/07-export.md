@@ -25,6 +25,8 @@ Porównując V z inną redukcją, uwzględnij znak i normalizację używaną prz
 
 W nagłówku widmowym FITS przyrostek `1` oznacza LHC, a `2` oznacza RHC. Na przykład `FREQ1` to częstotliwość spoczynkowa LHC w Hz, `FRQ_MIN1` i `FRQ_MAX1` to jej granice częstotliwości w MHz, a `VEL_MIN1` i `VEL_MAX1` to granice prędkości w km/s. `CALCOEF1` zawiera zastosowany współczynnik w Jy/K, a `CALMETH1` określa metodę. Przy kalibracji z tablicy zapisywane są też identyfikator i wersja zestawu tablic, MJD obserwacji oraz epoki użytych wpisów.
 
+Dla pełnego pasma o N kanałach odstęp częstotliwości między kanałami to nominalna szerokość pasma podzielona przez N. Opcjonalna tabela `RT4TUNE` zapisuje parametry strojenia przyjętych par. Nie wprowadzaj ponownie poprawki dopplerowskiej ani korekty wstęgi bocznej.
+
 ## Odczyt pliku FITS w RT4SV++ {#rt4sv}
 
 1. Odczytaj ścieżkę w polu **Exported FITS** w widoku końcowym SSDDR.

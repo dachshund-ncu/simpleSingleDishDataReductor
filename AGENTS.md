@@ -126,7 +126,7 @@
   Build verification covers metadata, startup, CLI help and factory inference.
   It also covers offline reduction and FITS export when IERS B and DE430
   are available. Test desktop integration separately on clean user systems.
-  Windows x86_64 is a build target with unresolved release CI verification.
+  Check the Windows x86_64 installation and uninstallation logs for each release.
 
 - Preserve the root MIT license for SSDDR's original source and the distinct
   licenses of all bundled components. Keep

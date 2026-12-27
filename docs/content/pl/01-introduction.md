@@ -1,6 +1,6 @@
 # Do czego służy SSDDR {#introduction}
 
-Podręcznik dotyczy wersji 1.30. Simple Single Dish Data Reductor (SSDDR) przetwarza surowe obserwacje widmowe z 32-metrowego radioteleskopu Uniwersytetu Mikołaja Kopernika. Program przyjmuje oryginalne archiwa obserwacji UMK w formacie tar skompresowanym za pomocą bzip2 (`.tar.bz2`). Czytnik przetwarza zapisane w nich pliki skanów parami. Wynikiem redukcji jest plik FITS z widmami obu polaryzacji, przeznaczony do dalszej analizy.
+Podręcznik dotyczy wersji 1.44. Simple Single Dish Data Reductor (SSDDR) przetwarza surowe obserwacje widmowe z 32-metrowego radioteleskopu Uniwersytetu Mikołaja Kopernika. Program przyjmuje oryginalne archiwa obserwacji UMK w formacie tar skompresowanym za pomocą bzip2 (`.tar.bz2`). Czytnik przetwarza zapisane w nich pliki skanów parami. Wynikiem redukcji jest plik FITS z widmami obu polaryzacji, przeznaczony do dalszej analizy.
 
 Przed rozpoczęciem redukcji sprawdź w dzienniku obserwacji, w jakim trybie pracował teleskop.
 

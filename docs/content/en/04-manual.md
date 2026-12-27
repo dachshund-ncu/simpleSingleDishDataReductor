@@ -38,3 +38,5 @@ The screenshots use the Cep A frequency-switch observation `cepa_20220208.tar.bz
 5. In the RHC summary, choose **Choose FITS destination…** if you need a specific path. Click **Finish reduction** to validate and publish both polarizations together. The combined view opens after publication. Use **Save to JSON** to export the current spectrum samples under the selected BBC key.
 
 ![Averaged Cep A LHC spectrum with line-free velocity intervals bracketing the emission](../../screenshots/averaged-spectrum-editing.png)
+
+**Fit residual RMS** describes the scan residual. **Stack SNR** uses the running stack. **Pooled noise σ** estimates the scatter within the two edge windows of the current final spectrum in K or Jy. These indicators do not select scans.

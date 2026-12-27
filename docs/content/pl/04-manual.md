@@ -38,3 +38,5 @@ Zrzuty pokazują obserwację Cep A `cepa_20220208.tar.bz2` w trybie Frequency-sw
 5. W podsumowaniu RHC użyj **Choose FITS destination…**, jeśli potrzebujesz innej ścieżki. Kliknij **Finish reduction**, aby zweryfikować obie polaryzacje i zapisać je w pliku FITS. Po zapisie otworzy się widok końcowy. Przycisk **Save to JSON** w podsumowaniu zapisuje próbki aktualnego widma pod kluczem odpowiadającym numerowi BBC.
 
 ![Średnie widmo LHC dla Cep A z zaznaczonymi przedziałami prędkości poza emisją](../../screenshots/averaged-spectrum-editing.png)
+
+**Fit residual RMS** opisuje reszty dopasowania skanu. **Stack SNR** dotyczy bieżącej średniej ze stosu. **Pooled noise σ** szacuje rozrzut w dwóch oknach na brzegach bieżącego widma końcowego w K lub Jy. Wskaźniki te nie decydują o wyborze skanów.

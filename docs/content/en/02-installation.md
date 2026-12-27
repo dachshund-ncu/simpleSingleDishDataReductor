@@ -2,12 +2,13 @@
 
 ## Use a release installer {#installers}
 
-The SSDDR 1.30 release offers Ubuntu and Fedora packages for x86-64 and macOS disk images for Apple Silicon and Intel. The release has no Windows installer as of 6 December 2026. Windows x86-64 packaging remains an unverified build target. Windows users can try the Python checkout below. [SSDDR 1.30 release and assets](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v1.30)
+[Download SSDDR](https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases) and compare the installer’s SHA-256 digest with its entry in the same release’s `SHA256SUMS.txt`.
 
 | System | Asset | Install |
 | --- | --- | --- |
 | Ubuntu 22.04, 24.04 or 26.04, x86-64 | Matching `*-ubuntu*-amd64.deb` | Run `sudo apt install ./downloaded-file.deb`, substituting the actual file name. |
 | Fedora 44 or 45, x86-64 | Matching `*.fc44.x86_64.rpm` or `*.fc45.x86_64.rpm` | Run `sudo dnf install ./downloaded-file.rpm`. |
+| Windows x86-64 | `*-windows-x86_64-setup.exe` | Run Setup and follow the prompts. |
 | macOS 15 or later | `*-macos-arm64.dmg` for Apple Silicon or `*-macos-x86_64.dmg` for Intel | Open the image and drag SSDDR into **Applications**. |
 
 The macOS application has an ad-hoc signature. If Gatekeeper blocks SSDDR on first launch, use **System Settings → Privacy & Security → Open Anyway** if macOS offers it.
@@ -57,7 +58,7 @@ Flux calibration tables have a [separate cache](#calibration-tables). Download o
 
 ## Install the optional RT4SV++ companion {#rt4sv-install}
 
-RT4SV++ is recommended for viewing and analysing the reduced FITS spectra that SSDDR exports. SSDDR runs independently. RT4SV++ has its own release packages. Version 1.53 includes a portable Windows ZIP, while SSDDR 1.30 has no Windows installer. Choose the asset that matches your system from the [official RT4SV++ GitHub Releases](https://github.com/dachshund-ncu/rt4svpp/releases). [RT4SV++ 1.53 release](https://github.com/dachshund-ncu/rt4svpp/releases/tag/v1.53)
+RT4SV++ is recommended for viewing and analysing the reduced FITS spectra that SSDDR exports. SSDDR runs independently. RT4SV++ has its own release packages. Choose the asset that matches your system from the [official RT4SV++ GitHub Releases](https://github.com/dachshund-ncu/rt4svpp/releases). [RT4SV++ 1.53 release](https://github.com/dachshund-ncu/rt4svpp/releases/tag/v1.53)
 
 | System | Download and launch |
 | --- | --- |

@@ -1,6 +1,6 @@
 # What SSDDR does {#introduction}
 
-This guide covers version 1.30. Simple Single Dish Data Reductor (SSDDR) turns raw spectral observations from the Nicolaus Copernicus University (NCU) 32-m radio telescope into paired, reduced spectra. The GUI takes NCU raw scan archives in bzip2-compressed tar format (`.tar.bz2`). An archive contains the instrument’s scan files, which the reader processes in pairs. Supply the original observation archive. A reduced FITS file is a downstream product for viewing and analysis.
+This guide covers version 1.44. Simple Single Dish Data Reductor (SSDDR) turns raw spectral observations from the Nicolaus Copernicus University (NCU) 32-m radio telescope into paired, reduced spectra. The GUI takes NCU raw scan archives in bzip2-compressed tar format (`.tar.bz2`). An archive contains the instrument’s scan files, which the reader processes in pairs. Supply the original observation archive. A reduced FITS file is a downstream product for viewing and analysis.
 
 Choose the observing mode used at the telescope before processing.
 
