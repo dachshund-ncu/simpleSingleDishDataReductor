@@ -1157,6 +1157,9 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
     assert f"Accepted 2 of {pairs}" in caplog.text
     with fits.open(output) as hdus:
         assert hdus[1].header["NAXIS2"] == channels
+        assert hdus[1].header["RT4SMTH"] == "HANN1FULL"
+        from ncu_salsa_rt4 import NativeSpectrum, Taper
+        assert NativeSpectrum.from_fits(output).metadata.taper_provenance == Taper.HANNING
         assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 4
         assert hdus[1].header["TUNIT1"] == "K"
     product = output.read_bytes()

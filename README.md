@@ -245,8 +245,8 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-The lock selects [NCU-SALSA v0.5.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.5.0)
-at `4417ed7c77b80c987002cd9e65f8da6b0fc64d6d` with Git LFS enabled. Check
+The lock selects NCU-SALSA development revision
+`f686174007e22e7e444e20c49b6011771cd6fbed` with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 
@@ -255,3 +255,12 @@ each edge in memory, includes both channel endpoints and estimates noise with
 regional 3σ clipping. Keep the original data and software versions for historical
 replay. These reader settings leave the reduction stages above and the samples
 written to disk unchanged.
+
+### RT4-068 (unreleased)
+
+New RAW reductions use the pinned SALSA writer. The spectral binary table
+records `RT4SMTH=HANN1FULL` for one Hanning pass without decimation. This
+applies to the full-rate ON/OFF and frequency-switched workflows. The
+declaration describes the lag window before the FFT. It does not certify
+baseline fits or absolute calibration. Existing products stay unchanged.
+Use the immutable revision above until a SALSA release includes RT4-068.
