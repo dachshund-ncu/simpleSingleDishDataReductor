@@ -65,12 +65,13 @@ def prepare(revision, out, cache, policy):
     # Keep permission-sensitive files available locally at their exact build paths.
     held = {n: groups["application"].pop(n) for n in list(groups["application"])
             if n.endswith((".onnx", "/hip2.dat", "/deathstardeleter.svg", "/logo-umk-en.png"))}
-    if held:
-        groups["resources"] = held
+    for path, data in held.items():
+        group = "models" if path.endswith(".onnx") else "resources"
+        groups.setdefault(group, {})[path] = data
     manifest["resources"] = {n: sha256(v[0]).hexdigest() for n, v in held.items()}
     manifest["archives"] = {}
     for group, entries in groups.items():
-        suffix = "resources" if group == "resources" else f"{group}-sources"
+        suffix = group if group in ("models", "resources") else f"{group}-sources"
         dest = out / f"{prefix}-{suffix}.tar.gz"
         archive(dest, entries)
         if dest.stat().st_size >= 2**31:

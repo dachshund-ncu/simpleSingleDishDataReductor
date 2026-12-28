@@ -23,7 +23,7 @@ def decision(policy, name, evidence, default="REVIEW_REQUIRED"):
 
 def validate_sources(manifest, directory, policy, locked):
     errors = list(manifest["errors"])
-    for group in ("application", "third-party", "runtime", "resources"):
+    for group in ("application", "third-party", "runtime", "resources", "models"):
         item = manifest["archives"].get(group)
         if not item and group == "resources" and not manifest["resources"]:
             continue

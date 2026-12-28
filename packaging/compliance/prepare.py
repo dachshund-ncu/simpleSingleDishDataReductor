@@ -1,5 +1,6 @@
 """Generate offline review evidence and release supplements. Never publish."""
 import argparse
+from hashlib import file_digest
 import json
 from pathlib import Path
 import sys
@@ -67,6 +68,17 @@ def checksums(directory, paths):
 def release_status(problems):
     return max(["PASS", *(s for s, _ in problems)],
                key=["PASS", "WARNING", "REVIEW_REQUIRED", "BLOCKED"].index)
+
+
+def verify_model_archive(path, expected):
+    remaining = dict(expected)
+    with tarfile.open(path) as tar:
+        for member in tar:
+            checksum = remaining.pop(member.name, None)
+            if not checksum or not member.isfile() or file_digest(tar.extractfile(member), "sha256").hexdigest() != checksum:
+                raise ValueError(f"Unverified model archive member: {member.name}")
+    if remaining:
+        raise ValueError("Missing factory weights")
 
 
 def review(revision, installers, sums, evidence, out, cache, reuse=False):
@@ -143,6 +155,26 @@ def review(revision, installers, sums, evidence, out, cache, reuse=False):
         reviews[name] = dict(status=status, fingerprint=token)
         if status != "PASS":
             problems.append((status, message))
+    models = approval_inputs("models", manifest, inventories, policy)
+    for target, info in inventories.items():
+        installed = {Path(k).name: v for k, v in info["assets"].items() if k.endswith(".onnx")}
+        if installed != models:
+            problems.append(("BLOCKED", f"Factory model mismatch on {target}"))
+    approved = reviews["models"]["status"] == "PASS"
+    model_notice = "Factory model redistribution requires review."
+    if approved:
+        grant = policy["decisions"]["models"]
+        if models != grant["sha256"]:
+            raise ValueError("Model decision does not match the recorded digests")
+        expected = {f"{prefix}/src/simpleSingleDishDataReductor/ml/factory/{k}": v for k, v in models.items()}
+        verify_model_archive(out / f"{prefix}-models.tar.gz", expected)
+        notices["RT32-run-001.md"] = (PROJECT / grant["evidence"], False)
+        model_notice = """The factory ONNX model weights originating from RT32 Spectral Classifier,
+`run_001`, are distributed with the explicit permission of their owner,
+Jamnik zagłady, as part of SSDDR and its official distribution materials.
+The grant excludes training data and annotations. See RT32-run-001.md in
+the license archive for the two covered digests. This grant supersedes
+earlier requests for permission for these weights in the tagged notices."""
     status = release_status(problems)
     report = {"status": status, "issues": sorted(problems), "reviews": reviews, "targets": inventories,
               "revision": revision, "installer_manifest": digest(sums)}
@@ -151,7 +183,7 @@ def review(revision, installers, sums, evidence, out, cache, reuse=False):
     archive(notices_path, notices)
     for name in ("SOURCE_DOWNLOADS.md", "DISTRIBUTION_NOTICES.md"):
         files[name] = (HERE / name).read_text(encoding="utf-8").replace("@VERSION@", version).replace(
-            "@ARTWORK@", artwork.attribution(markdown=True)).replace(
+            "@MODELS@", model_notice).replace("@ARTWORK@", artwork.attribution(markdown=True)).replace(
             "@REVISION@", revision).replace("@EPOCH@", str(manifest["timestamp"])).encode()
     summary = [f"# SSDDR {version} · {status}", "", f"Revision `{revision}`", "",
                "| Target | Distributions | Native files | Notice files | Unmatched |",
@@ -170,6 +202,8 @@ def review(revision, installers, sums, evidence, out, cache, reuse=False):
         (out / name).write_bytes(data)
     assets = [manifest_path, notices_path, *(out / n for n in files)]
     for group, row in manifest["archives"].items():
+        if group == "models" and not approved:
+            continue
         if group != "resources" or status in ("PASS", "WARNING"):
             assets.append(out / row["name"])
     checksums(out, assets)

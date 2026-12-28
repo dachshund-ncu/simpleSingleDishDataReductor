@@ -240,3 +240,32 @@ def test_artwork_credit_and_independent_permissions():
     assert inputs("artwork") == icon and inputs("branding") != ncu
     manifest["resources"]["deathstardeleter.svg"] = "changed"
     assert inputs("artwork") != icon
+
+
+def test_factory_grant_tracks_only_the_two_approved_weights(tmp_path):
+    grant = POLICY["decisions"]["models"]
+    record = (prepare.PROJECT / grant["evidence"]).read_text(encoding="utf-8")
+    assert grant["fingerprint"] in record
+    assert len(grant["sha256"]) == 2
+    for name, digest in grant["sha256"].items():
+        assert name in record and digest in record
+    resources = {"ssddr-next/" + k: v for k, v in grant["sha256"].items()}
+    resources["logo.png"] = "unrelated"
+
+    def status():
+        models = prepare.approval_inputs("models", {"resources": resources}, {}, POLICY)
+        return review.decision(POLICY, "models", [POLICY["reviews"]["models"], models])
+
+    assert status() == ("PASS", grant["fingerprint"])
+    resources["ssddr-next/scan_annotator.onnx"] = "changed"
+    assert status()[0] == "REVIEW_REQUIRED"
+
+    path = tmp_path / "models.tar.gz"
+    expected = {"a.onnx": sha256(b"approved").hexdigest()}
+    files = {"a.onnx": (b"approved", False)}
+    sources.archive(path, files)
+    prepare.verify_model_archive(path, expected)
+    for wrong in ({}, {"a.onnx": (b"changed", False)}, {**files, "logo.png": (b"held", False)}):
+        sources.archive(path, wrong)
+        with pytest.raises(ValueError):
+            prepare.verify_model_archive(path, expected)

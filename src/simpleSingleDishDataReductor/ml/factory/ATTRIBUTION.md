@@ -3,9 +3,13 @@
 The ONNX models were exported by the RT32 Spectral Classifier training project
 (`rt32-spectral-classifier`, run `run_001`, bundle version `0.1.0`).
 Copyright (c) 2025 Jamnik zagłady. The training repository's MIT notice is
-included in [LICENSE.txt](LICENSE.txt). The export carries no separate model or
-dataset license notice. Confirm permission for both weight files and the
-applicable training-data terms before public redistribution.
+included in [LICENSE.txt](LICENSE.txt).
+
+The factory ONNX model weights originating from RT32 Spectral Classifier,
+`run_001`, are distributed with the explicit permission of their owner,
+Jamnik zagłady, as part of SSDDR and its official distribution materials.
+This permission covers identical weights in future SSDDR releases.
+It does not grant rights to the training dataset or annotations.
 
 Both ONNX files match the original `run_001/bundle` export byte for byte.
 The packaged manifest records SSDDR's inference

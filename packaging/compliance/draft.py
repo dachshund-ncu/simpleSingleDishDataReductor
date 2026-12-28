@@ -62,6 +62,9 @@ def stage(tag, revision, installers, sums, folder):
         raise ValueError("Cannot stage a blocked or unrecognized compliance report")
     if report["status"] == "REVIEW_REQUIRED" and any(p.name.endswith("-resources.tar.gz") for p in files):
         raise ValueError("Resource clearance incomplete")
+    if any(p.name.endswith("-models.tar.gz") for p in files) != (
+            report.get("reviews", {}).get("models", {}).get("status") == "PASS"):
+        raise ValueError("Model archive and grant disagree")
     if report["revision"] != revision or report["installer_manifest"] != digest(sums):
         raise ValueError("Review does not match this installer set")
     releases = json.loads(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"))

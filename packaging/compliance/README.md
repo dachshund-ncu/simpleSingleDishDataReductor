@@ -78,7 +78,9 @@ python3 packaging/compliance/prepare.py "$revision" installers SHA256SUMS.txt \
 
 Use a clean checkout with matching LFS content. Git sources are selected by
 full revision. The application archive omits observation fixtures, guide
-screenshots and development tests. The resource archive is created locally
+screenshots and development tests. The models archive is staged independently when the exact weight
+fingerprint passes and each installed pair matches. See the [authorization](records/rt32-run-001.md).
+The separate resource archive is created locally
 but withheld from the upload list during review. Never upload that directory
 wholesale. The manifest contains the local resource checksum even when
 the archive is withheld. For an existing draft, regenerate locally after

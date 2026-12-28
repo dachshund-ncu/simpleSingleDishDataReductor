@@ -36,6 +36,10 @@ texts cover optional components. The inventory identifies installed files.
 * Credit for icons, model provenance and the NCU mark appears under SSDDR.
   No trademark endorsement or separate grant over data is implied.
 
+### Factory models
+
+@MODELS@
+
 @ARTWORK@
 
 ## Replacing shared libraries

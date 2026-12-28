@@ -8,7 +8,20 @@
     "python_zlib": "1.3.1",
     "qt": "6.11.0"
   },
-  "decisions": {},
+  "decisions": {
+    "models": {
+      "fingerprint": "bbe28b3b772df450ac5b5968526b93718c46a6ffae0980760f1f53fe8a90a031",
+      "decision": "approved",
+      "reviewer": "Jamnik zagłady",
+      "date": "2026-12-28",
+      "scope": "SSDDR installers, supplementary resources and official release assets, including future SSDDR releases with identical weights",
+      "evidence": "packaging/compliance/records/rt32-run-001.md",
+      "sha256": {
+        "final_scan_annotator.onnx": "0e6e9938bb019873275e927217a7d3ffd3c57da67756a03bd5920ea0a9703061",
+        "scan_annotator.onnx": "b1e2b6d6933cef318b10a5eb56e71e21b37d6b2c61902969ea31ae1f356ce7c1"
+      }
+    }
+  },
   "git": {
     "barycorrpy": [
       "LICENSE.txt",

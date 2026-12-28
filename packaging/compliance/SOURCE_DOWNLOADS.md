@@ -8,8 +8,10 @@ release needs all applicable inputs.
 
 * ssddr-@VERSION@-application-sources.tar.gz contains SSDDR code, lock,
   build configuration, CI, packaging and the pinned barycorrpy fork.
-* ssddr-@VERSION@-resources.tar.gz restores the model weights,
-  application icon, university mark and Hipparcos file at their build paths.
+* ssddr-@VERSION@-models.tar.gz restores the two factory ONNX weights.
+* ssddr-@VERSION@-resources.tar.gz restores the application icon, university
+  mark and Hipparcos file at their build paths. Extract both archives
+  alongside the application sources before building.
 * ssddr-@VERSION@-third-party-sources.tar.gz contains the SALSA package,
   PyQt6, certifi, fitsio including CFITSIO, Qt modules and supplemental
   upstream inputs. See standalone.tar.gz for managed Python build scripts.
