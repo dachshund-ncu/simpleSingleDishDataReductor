@@ -3,14 +3,18 @@ function Get-InnoCompiler {
     if (-not (Test-Path -LiteralPath $compiler)) {
         $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
     }
-    # The Chocolatey shim's own ProductVersion describes the wrapper.
-    $engine = Join-Path (Split-Path $compiler) 'ISCmplr.dll'
-    if (-not (Test-Path -LiteralPath $engine)) {
-        throw 'Add the actual Inno Setup 6 directory to PATH or install under Program Files (x86).'
+    # The Chocolatey shim and engine DLL can both report version 0.0.0.0.
+    # Ask the compiler itself using a minimal script with output disabled.
+    $probe = [IO.Path]::GetTempFileName()
+    try {
+        @('[Setup]', 'AppName=Version probe', 'AppVersion=1', 'DefaultDirName={tmp}\probe', 'Output=no') |
+            Set-Content -LiteralPath $probe -Encoding ascii
+        $banner = (& $compiler $probe) -join "`n"
+        if ($banner -notmatch 'Compiler engine version: Inno Setup (6\.\d+\.\d+)') {
+            throw "Could not identify Inno Setup 6 from $banner"
+        }
+        [pscustomobject]@{ Path = $compiler; Version = $Matches[1] }
+    } finally {
+        Remove-Item -LiteralPath $probe
     }
-    $version = (Get-Item -LiteralPath $engine).VersionInfo.ProductVersion
-    if ($version -notmatch '^6\.') {
-        throw "Unexpected Inno Setup compiler engine version $version."
-    }
-    [pscustomobject]@{ Path = $compiler; Version = $version }
 }
