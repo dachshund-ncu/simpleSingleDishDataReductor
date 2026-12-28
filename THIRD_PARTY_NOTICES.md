@@ -11,6 +11,12 @@ independent GPL obligations of barycorrpy and fitsio in place.
 [Riverbank licensing](https://www.riverbankcomputing.com/software),
 [GPLv3 and MIT compatibility](https://www.gnu.org/licenses/license-list.html#Expat)
 
+[Automated release preparation](packaging/compliance/README.md) records
+the installed payload, source checksums and outstanding reviews. A generated
+inventory or an unchanged technical baseline does not grant permission.
+The [1.44.1 native checks](packaging/compliance/records/d870ee28f9f00b5c762aeadbc9c74e997f096bae.md)
+cover the tagged builds, including Windows runtime differences.
+
 ## Where to find the notices
 
 | Distribution | Notice location |
@@ -65,7 +71,7 @@ inputs in [uv.lock](uv.lock).
   `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll` and
   `vcruntime140_1.dll` checked in the installed application. Confirm each
   DLL's origin, applicable Microsoft redistributable terms and eligibility
-  of the distributor. Record the exact Inno Setup 6 version and retain its
+  of the distributor. Record the exact Inno Setup 6 compiler engine version and retain its
   required notices in the generated installer and uninstaller.
   [Microsoft redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files),
   [Inno Setup 6 license](https://github.com/jrsoftware/issrc/blob/is-6_6_1/license.txt)

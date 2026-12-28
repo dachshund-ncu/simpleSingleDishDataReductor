@@ -46,6 +46,15 @@ a = Analysis(
               "onnxruntime.quantization"],
 )
 
+if sys.platform == "win32":
+    # Avoid inheriting OpenSSL from unrelated software on the runner PATH.
+    for index, (dest, source, kind) in enumerate(a.binaries):
+        if dest.lower() in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
+            managed = Path(sys.base_prefix) / "DLLs" / dest
+            if not managed.is_file():
+                raise SystemExit(f"Missing managed Python dependency: {dest}")
+            a.binaries[index] = (dest, str(managed), kind)
+
 if sys.platform == "linux":
     # Keep wheel libraries private and let the native package resolve system libraries.
     a.exclude_system_libraries()
@@ -142,7 +151,7 @@ python_license = next(
 if python_license is None:
     raise SystemExit("Could not locate the bundled CPython runtime license")
 notices.append(("licenses/CPython/LICENSE", str(python_license), "DATA"))
-if ssl.OPENSSL_VERSION.startswith(("OpenSSL 3.5.5 ", "OpenSSL 3.5.7 ")):
+if ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5."):
     notices.append(("licenses/CPython/OpenSSL-3.5", str(root / "packaging/licenses/OpenSSL-3.5"), "DATA"))
 if zlib.ZLIB_RUNTIME_VERSION == "1.3.2":
     notices.append(("licenses/CPython/zlib-1.3.2", str(root / "packaging/licenses/zlib-1.3.2"), "DATA"))
