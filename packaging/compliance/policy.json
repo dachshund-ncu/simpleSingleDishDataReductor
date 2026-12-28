@@ -198,7 +198,8 @@
     }
   ],
   "reviews": {
-    "branding": "Document artwork and NCU mark permissions",
+    "artwork": "Confirm SSDDR artwork redistribution permission and applicable CorelDRAW terms",
+    "branding": "Confirm NCU mark permission",
     "catalogue": "Document hip2.dat redistribution basis",
     "combined": "Confirm combined GPLv3 distribution and final source access",
     "models": "Document model redistribution rights and applicable training data terms",

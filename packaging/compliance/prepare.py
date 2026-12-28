@@ -16,6 +16,10 @@ sys.path.insert(0, str(HERE.parent))
 from release_assets import TARGETS, generate_checksums, installer_name  # noqa: E402
 
 
+sys.path.insert(0, str(PROJECT / "src"))
+from simpleSingleDishDataReductor import artwork  # noqa: E402
+
+
 def verify_matrix(directory, sums, version):
     with tempfile.TemporaryDirectory() as work:
         actual = Path(work) / "sums"
@@ -25,7 +29,7 @@ def verify_matrix(directory, sums, version):
 
 
 def supplemental_notices(policy, cache):
-    texts = {}
+    texts = {"SSDDR-artwork.txt": ((artwork.attribution(markdown=False) + "\n").encode(), False)}
     for name in ("Inno.txt", "llvm.txt", "openssl.txt", "zlib.txt", "standalone.tar.gz", "mesa.tar.xz"):
         spec = policy["sources"][name]
         path = fetch(cache, spec["url"], spec["sha256"])
@@ -147,6 +151,7 @@ def review(revision, installers, sums, evidence, out, cache, reuse=False):
     archive(notices_path, notices)
     for name in ("SOURCE_DOWNLOADS.md", "DISTRIBUTION_NOTICES.md"):
         files[name] = (HERE / name).read_text(encoding="utf-8").replace("@VERSION@", version).replace(
+            "@ARTWORK@", artwork.attribution(markdown=True)).replace(
             "@REVISION@", revision).replace("@EPOCH@", str(manifest["timestamp"])).encode()
     summary = [f"# SSDDR {version} · {status}", "", f"Revision `{revision}`", "",
                "| Target | Distributions | Native files | Notice files | Unmatched |",
@@ -173,8 +178,11 @@ def review(revision, installers, sums, evidence, out, cache, reuse=False):
 
 
 def approval_inputs(name, manifest, inventories, policy):
+    if name == "artwork":
+        return [artwork.attribution(markdown=True),
+                {k: v for k, v in manifest["resources"].items() if k.endswith(".svg")}]
     if name in ("models", "branding", "catalogue"):
-        suffixes = {"models": (".onnx",), "branding": (".svg", ".png"), "catalogue": (".dat",)}
+        suffixes = {"models": (".onnx",), "branding": (".png",), "catalogue": (".dat",)}
         return {Path(k).name: v for k, v in manifest["resources"].items() if k.endswith(suffixes[name])}
     if name == "windows":
         return {k: v for k, v in inventories["windows-x86_64"]["binaries"].items()
@@ -183,6 +191,7 @@ def approval_inputs(name, manifest, inventories, policy):
         return [policy["native"], policy["runtime"], policy["sources"], {t: {p: v for p, v in d["binaries"].items()
                 if v["owner"] != "ssddr"} for t, d in inventories.items()}]
     return [policy["licenses"], policy["conditions"], policy["git"], policy["sdists"],
+            artwork.attribution(markdown=True),
             digest(HERE / "DISTRIBUTION_NOTICES.md"), digest(HERE / "SOURCE_DOWNLOADS.md")]
 
 

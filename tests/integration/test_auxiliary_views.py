@@ -14,6 +14,7 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QFormLayout, QLabel, QWidget
 
+    from simpleSingleDishDataReductor import artwork
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
 
@@ -77,7 +78,11 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
         )
         assert not about.findChild(QLabel, "universityLogo").pixmap().isNull()
         links = [label for label in about.findChildren(QLabel) if label.openExternalLinks()]
-        assert len(links) == 4
+        assert len(links) == 5
+        [artist] = [link for link in links if artwork.PORTFOLIO in link.text()]
+        assert artwork.ARTIST in artist.text() and artwork.CREDIT in artist.text()
+        texts = [label.text() for label in about.findChildren(QLabel)]
+        assert artwork.COPYRIGHT in texts and artwork.EXCLUSION in texts
         assert any("/blob/HEAD/LICENSE" in link.text() and "MIT License" in link.text() for link in links)
         assert any("/blob/HEAD/THIRD_PARTY_NOTICES.md" in link.text() for link in links)
 

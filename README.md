@@ -210,6 +210,15 @@ source availability obligations. See [Third-party notices and source
 availability](THIRD_PARTY_NOTICES.md) for asset provenance, installed
 notice locations and outstanding release requirements.
 
+### Logo and visual identity
+
+The SSDDR logo and application icon were designed by
+[Oliwia Binkowska-Durjasz](https://www.behance.net/gallery/246442747/Bookfolio-Oliwia-Binkowska-Durjasz).
+
+Copyright © Oliwia Binkowska-Durjasz. All rights reserved.
+
+The artwork is excluded from the MIT license covering SSDDR's original source code.
+
 ## Release builds
 
 GitHub Actions runs source verification on Python 3.11 and 3.12. The

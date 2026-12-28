@@ -220,3 +220,23 @@ def test_warning_is_advisory_and_blocked_wins():
     issues += [("BLOCKED", "missing source"), ("REVIEW_REQUIRED", "grant")]
     assert prepare.release_status(issues) == "BLOCKED"
     assert prepare.release_status([]) == "PASS"
+
+
+def test_artwork_credit_and_independent_permissions():
+    credit = prepare.artwork
+    assert credit.ARTIST == "Oliwia Binkowska-Durjasz"
+    for name in ("README.md", "THIRD_PARTY_NOTICES.md"):
+        assert credit.attribution(markdown=True) in (TOOLS.parents[1] / name).read_text(encoding="utf-8")
+    assert credit.PORTFOLIO in credit.attribution(markdown=False).splitlines()
+    manifest = {"resources": {"deathstardeleter.svg": "icon", "logo-umk-en.png": "logo"}}
+
+    def inputs(name):
+        return prepare.approval_inputs(name, manifest, {}, POLICY)
+
+    icon, ncu = inputs("artwork"), inputs("branding")
+    policy = dict(POLICY, decisions={})
+    assert review.decision(policy, "artwork", [policy["reviews"]["artwork"], icon])[0] == "REVIEW_REQUIRED"
+    manifest["resources"]["logo-umk-en.png"] = "changed"
+    assert inputs("artwork") == icon and inputs("branding") != ncu
+    manifest["resources"]["deathstardeleter.svg"] = "changed"
+    assert inputs("artwork") != icon

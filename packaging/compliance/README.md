@@ -18,6 +18,14 @@ dispatch builds artifacts and reports without writing to Releases.
    previous desktop version's browser handoff. Keep all source accessible
    for as long as the binaries are offered.
 
+## Logo and visual identity
+
+`src/simpleSingleDishDataReductor/artwork.py` supplies the About credit,
+draft text, distribution notices and plain-text SSDDR-artwork.txt in the
+license archive. Keep the matching README and THIRD_PARTY_NOTICES sections
+in sync. The maintainer confirmed ownership. Record explicit redistribution
+permission separately under `artwork`. Reserve `branding` for the NCU mark.
+
 ## Evidence and status
 
 The native jobs inspect the mounted Mac application, the installed Windows

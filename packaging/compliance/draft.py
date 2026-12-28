@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from collect import digest
-from prepare import verify_matrix
+from prepare import artwork, verify_matrix
 from release_assets import read_version
 
 
@@ -71,7 +71,8 @@ def stage(tag, revision, installers, sums, folder):
            "--notes", f"**{report['status']}** · Draft for maintainer review. See COMPLIANCE.md.\n\n"
            "Standalone binaries are distributed under GPLv3. SSDDR source retains its MIT license. "
            "See DISTRIBUTION_NOTICES.md and SOURCE_DOWNLOADS.md beside the source archives. "
-           "Check SHA256SUMS.txt and SOURCE-SHA256SUMS.txt before installation.")
+           "Check SHA256SUMS.txt and SOURCE-SHA256SUMS.txt before installation.\n\n"
+           + artwork.attribution(markdown=True))
         release_id = gh("release", "view", tag, "--json", "databaseId", "--jq", ".databaseId").strip()
     else:
         [release] = matches
