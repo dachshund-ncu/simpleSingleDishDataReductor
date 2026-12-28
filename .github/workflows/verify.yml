@@ -121,7 +121,9 @@ jobs:
               project = tomllib.loads(archive.extractfile(members["pyproject.toml"]).read().decode("utf-8"))
               source = project["tool"]["uv"]["sources"]["ncu-salsa-rt4"]
               assert salsa_origin["url"] == source["git"]
-              assert salsa_origin["vcs_info"]["requested_revision"] == source["tag"] == f"v{salsa.version}"
+              requested = salsa_origin["vcs_info"]["requested_revision"]
+              assert "rev" not in source
+              assert requested == source["tag"] == f"v{salsa.version}"
               assert salsa_origin["vcs_info"]["git_lfs"] is source["lfs"] is True
               assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))
               for name in license_files | {
