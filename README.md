@@ -246,7 +246,7 @@ existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
 The lock selects NCU-SALSA development revision
-`f686174007e22e7e444e20c49b6011771cd6fbed` with Git LFS enabled. Check
+`1e419530bc1b72324f8e1373d5fe41bba1e15203` with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 
@@ -263,4 +263,7 @@ records `RT4SMTH=HANN1FULL` for one Hanning pass without decimation. This
 applies to the full-rate ON/OFF and frequency-switched workflows. The
 declaration describes the lag window before the FFT. It does not certify
 baseline fits or absolute calibration. Existing products stay unchanged.
+The pinned reader also applies PI-confirmed Hanning covariance to native
+historical RT4 spectra including AVR conversions in Auto, with separate
+provenance `rt4_native_pi_hanning_v1`. No archive rewrite is required.
 Use the immutable revision above until a SALSA release includes RT4-068.
