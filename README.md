@@ -245,8 +245,7 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-The lock selects NCU-SALSA development revision
-`1e419530bc1b72324f8e1373d5fe41bba1e15203` with Git LFS enabled. Check
+The lock selects NCU-SALSA [v0.7.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.7.0) with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 
@@ -266,4 +265,3 @@ baseline fits or absolute calibration. Existing products stay unchanged.
 The pinned reader also applies PI-confirmed Hanning covariance to native
 historical RT4 spectra including AVR conversions in Auto, with separate
 provenance `rt4_native_pi_hanning_v1`. No archive rewrite is required.
-Use the immutable revision above until a SALSA release includes RT4-068.
