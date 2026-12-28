@@ -1,0 +1,29 @@
+name: Check Windows packaging environment
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/**']
+    paths: ['packaging/windows/compiler.ps1', '.github/workflows/windows-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify compiler and potential runtime sources
+        shell: pwsh
+        run: |
+          . ./packaging/windows/compiler.ps1
+          Get-InnoCompiler | Format-List
+          $roots = @("$env:WINDIR/System32", "${env:ProgramFiles(x86)}/Windows Kits/10/Redist", $env:ProgramFiles, $env:RUNNER_TOOL_CACHE)
+          $names = @('libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'ucrtbase.dll', 'api-ms-win-core-console-l1-1-0.dll')
+          foreach ($dir in $roots) {
+            Get-ChildItem -LiteralPath $dir -File -Recurse -Filter '*.dll' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -in $names } | ForEach-Object {
+                Write-Output "$((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.FullName)"
+              }
+          }

@@ -76,6 +76,7 @@ if (app / "Contents/Resources" / info["CFBundleIconFile"]).read_bytes()[:4] != b
 PY
 "$python" packaging/verify_frozen.py "$exe" --astronomy "${SSDDR_ASTRONOMY:-if-available}" \
     --licenses "$app/Contents/Resources/licenses"
+"$python" packaging/compliance/collect.py "$mount" "macos-$arch" dist/evidence "$work/$filename"
 hdiutil detach "$mount"
 mounted=0
 mkdir -p dist/installers

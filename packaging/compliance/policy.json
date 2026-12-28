@@ -1,0 +1,410 @@
+{
+  "conditions": {
+    "darwin_zlib": "1.2.12",
+    "inno": "6.7.1",
+    "python": "3.12.13",
+    "python_build": "20260414",
+    "python_openssl": "OpenSSL 3.5.6 7 Apr 2026",
+    "python_zlib": "1.3.1",
+    "qt": "6.11.0"
+  },
+  "decisions": {},
+  "git": {
+    "barycorrpy": [
+      "LICENSE.txt",
+      "MANIFEST.in",
+      "README.md",
+      "setup.py",
+      "barycorrpy/*.py",
+      "barycorrpy/data/hip2.dat"
+    ],
+    "ncu-salsa-rt4": [
+      "LICENSE",
+      "README.md",
+      "pyproject.toml",
+      "ncu_salsa_rt4"
+    ]
+  },
+  "licenses": {
+    "astropy": "BSD-3-Clause",
+    "astropy-iers-data": "BSD-3-Clause",
+    "astroquery": "BSD-3-Clause",
+    "barycorrpy": "GPL-3.0-only",
+    "beautifulsoup4": "MIT",
+    "certifi": "MPL-2.0",
+    "cffi": "MIT",
+    "charset-normalizer": "MIT",
+    "colorama": "BSD-3-Clause",
+    "cryptography": "Apache-2.0 OR BSD-3-Clause",
+    "filelock": "MIT",
+    "fitsio": "GPL-2.0-or-later",
+    "html5lib": "MIT",
+    "idna": "BSD-3-Clause",
+    "jaraco-classes": "MIT",
+    "jaraco-context": "MIT",
+    "jaraco-functools": "MIT",
+    "jeepney": "MIT",
+    "jplephem": "MIT",
+    "keyring": "MIT",
+    "markupsafe": "BSD-3-Clause",
+    "more-itertools": "MIT",
+    "mpmath": "BSD-3-Clause",
+    "ncu-salsa-rt4": "MIT",
+    "numpy": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+    "onnxruntime": "MIT",
+    "packaging": "Apache-2.0 OR BSD-2-Clause",
+    "pandas": "BSD-3-Clause",
+    "platformdirs": "MIT",
+    "pycparser": "BSD-3-Clause",
+    "pyerfa": "BSD-3-Clause",
+    "pyinstaller": "GPL-2.0-or-later with PyInstaller bootloader exception",
+    "pyinstaller-hooks-contrib": "Apache-2.0",
+    "pyqt6": "GPL-3.0-only",
+    "pyqt6-qt6": "LGPL-3.0-only",
+    "pyqt6-sip": "BSD-2-Clause",
+    "pyqtgraph": "MIT",
+    "python-dateutil": "BSD-3-Clause",
+    "pyvo": "BSD-3-Clause",
+    "pywin32-ctypes": "BSD-3-Clause",
+    "pyyaml": "MIT",
+    "requests": "Apache-2.0",
+    "scipy": "BSD-3-Clause",
+    "secretstorage": "BSD-3-Clause",
+    "six": "MIT",
+    "soupsieve": "MIT",
+    "typing-extensions": "PSF-2.0",
+    "tzdata": "Apache-2.0",
+    "urllib3": "MIT",
+    "webencodings": "BSD-3-Clause",
+    "werkzeug": "BSD-3-Clause"
+  },
+  "native": [
+    {
+      "license": "LGPL-2.1-or-later",
+      "name": "libquadmath",
+      "pattern": "libquadmath-96973f99-.*",
+      "requirement": "Runtime source, patches and notices",
+      "source": "gcc-4.8.5-44.el7.src.rpm",
+      "status": "PASS",
+      "version": "4.8.5-44.el7"
+    },
+    {
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "name": "libgfortran",
+      "pattern": "libgfortran-040039e1-.*",
+      "requirement": "Runtime source, patches and notices",
+      "source": "gcc-libraries-8.3.1-2.1.1.el7.src.rpm",
+      "status": "PASS",
+      "version": "8.3.1-2.1.1.el7"
+    },
+    {
+      "license": "LGPL-2.1-or-later",
+      "name": "libquadmath",
+      "pattern": "libquadmath-828275a7.*",
+      "requirement": "Runtime source, patches and notices",
+      "source": "gcc-8.5.0-26.el8_10.alma.1.src.rpm",
+      "status": "PASS",
+      "version": "8.5.0-26.el8_10.alma.1"
+    },
+    {
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "name": "libgfortran",
+      "pattern": "libgfortran-8f1e9814.*",
+      "requirement": "Runtime source, patches and notices",
+      "source": "gcc-8.5.0-26.el8_10.alma.1.src.rpm",
+      "status": "PASS",
+      "version": "8.5.0-26.el8_10.alma.1"
+    },
+    {
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "name": "libgcc_s",
+      "pattern": "libgcc_s.*\\.dylib",
+      "requirement": "Supply GCC, Homebrew formula, patch and notices",
+      "source": "gcc-13.4.0.tar.xz",
+      "status": "PASS",
+      "version": "13.4.0"
+    },
+    {
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "name": "libgfortran",
+      "pattern": "libgfortran.*\\.dylib",
+      "requirement": "Supply GCC, Homebrew formula, patch and notices",
+      "source": "gcc-13.4.0.tar.xz",
+      "status": "PASS",
+      "version": "13.4.0"
+    },
+    {
+      "license": "LGPL-2.1-or-later",
+      "name": "libquadmath",
+      "pattern": "libquadmath.*\\.dylib",
+      "requirement": "Supply GCC, Homebrew formula, patch and notices",
+      "source": "gcc-13.4.0.tar.xz",
+      "status": "PASS",
+      "version": "13.4.0"
+    },
+    {
+      "license": "Unicode-DFS-2016",
+      "name": "ICU",
+      "pattern": "libicu.*",
+      "requirement": "Retain attribution",
+      "source": "https://github.com/unicode-org/icu/releases/tag/release-73-2",
+      "status": "PASS",
+      "version": "73.2"
+    },
+    {
+      "license": "bzip2-1.0.6",
+      "name": "bzip2",
+      "pattern": "libbz2-.*",
+      "requirement": "Retain attribution",
+      "source": "https://sourceware.org/pub/bzip2/bzip2-1.0.6.tar.gz",
+      "status": "PASS",
+      "version": "1.0.6"
+    },
+    {
+      "license": "MIT AND NCSA",
+      "name": "Mesa with LLVM 3.6.2",
+      "pattern": "opengl32sw.dll",
+      "requirement": "Check embedded components and preserve credits",
+      "source": "mesa.tar.xz",
+      "status": "REVIEW_REQUIRED",
+      "version": "11.2.2"
+    },
+    {
+      "license": "LicenseRef-Microsoft-Redistributable",
+      "name": "Microsoft runtime",
+      "pattern": "(api-ms-.*|ucrtbase|msvcp.*|vcruntime.*)\\.dll",
+      "requirement": "Verify redistribution terms and origin",
+      "source": null,
+      "status": "REVIEW_REQUIRED",
+      "version": null
+    },
+    {
+      "license": "LicenseRef-Inno",
+      "name": "Inno Setup",
+      "pattern": "unins.*.exe",
+      "requirement": "Preserve copyright and web links",
+      "source": "Inno.txt",
+      "status": "PASS",
+      "version": null
+    },
+    {
+      "license": "Apache-2.0",
+      "name": "OpenSSL",
+      "pattern": "lib(ssl|crypto)-3-x64.dll",
+      "requirement": "Retain attribution",
+      "source": "https://github.com/openssl/openssl/releases/tag/openssl-3.5.9",
+      "status": "REVIEW_REQUIRED",
+      "version": "3.5.9"
+    }
+  ],
+  "reviews": {
+    "artwork": "Confirm SSDDR artwork redistribution permission and applicable CorelDRAW terms",
+    "branding": "Confirm NCU mark permission",
+    "catalogue": "Document hip2.dat redistribution basis",
+    "combined": "Confirm combined GPLv3 distribution and final source access",
+    "models": "Document model redistribution rights and applicable training data terms",
+    "native": "Confirm the final native source and notice reconciliation, including Windows DLL origin and Qt wheel configuration",
+    "windows": "Confirm Microsoft redistribution basis"
+  },
+  "runtime": {
+    "darwin-arm64": {
+      "sha256": "38f71c324ae14ee5ef844c62e06b6faa5ba3040c898b4c1d03b8b6e88794356b",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260414/cpython-3.12.13%2B20260414-aarch64-apple-darwin-install_only_stripped.tar.gz"
+    },
+    "darwin-x86_64": {
+      "sha256": "bf9e2eb4834272cae196e4a8473d48f15878114cedbc278fe53cd85ab28dc0ed",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260414/cpython-3.12.13%2B20260414-x86_64-apple-darwin-install_only_stripped.tar.gz"
+    },
+    "linux-x86_64": {
+      "sha256": "3c3427e5628648478da2aa227472c350475a68bc58109f1b43849636a4aecb89",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260414/cpython-3.12.13%2B20260414-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+    },
+    "win32-amd64": {
+      "sha256": "d785d2e901a8194dcdb8c23c2b37a46ed84fdc04e87398dc5b832644330de71e",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260414/cpython-3.12.13%2B20260414-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+    }
+  },
+  "runtime_evidence": {
+    "052ad6a20d375957e82aa6a3c441ea548d89be0981516ca7eb306e063d5027f4": {
+      "matching_paths": [
+        "C:\\Program Files\\PostgreSQL\\17\\pgAdmin 4\\python\\vcruntime140.dll",
+        "C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\vcruntime140.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "2e5fb14b7bf8540278f3614a12f0226e56a7cc9e64b81cbd976c6fcf2f71cbfb": {
+      "matching_paths": [
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\11.0.33-100000001\\x64\\bin\\ucrtbase.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\17.0.21-100000002\\x64\\bin\\ucrtbase.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\21.0.13-100000002.0\\x64\\bin\\ucrtbase.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "6a99bc0128e0c7d6cbbf615fcc26909565e17d4ca3451b97f8987f9c6acbc6c8": {
+      "matching_paths": [
+        "C:\\Program Files\\PostgreSQL\\17\\pgAdmin 4\\python\\vcruntime140_1.dll",
+        "C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\vcruntime140_1.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "88ace577a9c51061cb7d1a36babbbefa48212fadc838ffde98fdfff60de18386": {
+      "matching_paths": [
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\11.0.33-100000001\\x64\\bin\\api-ms-win-core-console-l1-1-0.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\17.0.21-100000002\\x64\\bin\\api-ms-win-core-console-l1-1-0.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\21.0.13-100000002.0\\x64\\bin\\api-ms-win-core-console-l1-1-0.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "a2cb46897a5365a740c8f898bf1b9119ba23f01807ad0ba1efb69a9997b43ba0": {
+      "matching_paths": [
+        "C:\\Program Files\\MySQL\\MySQL Server 8.4\\bin\\libssl-3-x64.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde": {
+      "matching_paths": [
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\11.0.33-100000001\\x64\\bin\\msvcp140.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\17.0.21-100000002\\x64\\bin\\msvcp140.dll",
+        "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk\\21.0.13-100000002.0\\x64\\bin\\msvcp140.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    },
+    "d51f2b081e5ac0f94c2bf15650a6b55cf48da1de8c313c9f90003d9ed08ccc9e": {
+      "matching_paths": [
+        "C:\\Program Files\\MySQL\\MySQL Server 8.4\\bin\\libcrypto-3-x64.dll"
+      ],
+      "run": "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/actions/runs/52279621639",
+      "runner_image": "20261213.340.1"
+    }
+  },
+  "sdists": [
+    "pyqt6",
+    "fitsio",
+    "certifi"
+  ],
+  "sources": {
+    "Inno.txt": {
+      "group": "notices",
+      "sha256": "2e5346868c2a18434489824e11d65c3031620f792fefc415d05f19cd441abf5c",
+      "url": "https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/license.txt"
+    },
+    "brew-core-license": {
+      "group": "gcc",
+      "sha256": "f80329e58613ad669c0e73cb132d8060b9b2c55e339c73848068e4d1567f4627",
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/af36c21c1e30bdae763ec747504dff4ea25540f3/LICENSE.txt"
+    },
+    "gcc-13.4.0.diff": {
+      "group": "gcc",
+      "sha256": "60b22ae7f5f78b41e12c51d8c6e99ba933a7e124454fe8cdbff7200505167949",
+      "url": "https://raw.githubusercontent.com/Homebrew/formula-patches/8bbfd6c920e63f6ed1bf143771bfbfed0a3aaa1d/gcc/gcc-13.4.0.diff"
+    },
+    "gcc-13.4.0.tar.xz": {
+      "group": "gcc",
+      "sha256": "9c4ce6dbb040568fdc545588ac03c5cbc95a8dbf0c7aa490170843afb59ca8f5",
+      "url": "https://gcc.gnu.org/pub/gcc/releases/gcc-13.4.0/gcc-13.4.0.tar.xz"
+    },
+    "gcc-4.8.5-44.el7.src.rpm": {
+      "group": "gcc",
+      "sha256": "642c4085f6af9565e39583e54a9d7a5d9e6b93dd8c8e9474aec8a892d6c7aa36",
+      "url": "https://vault.centos.org/7.9.2009/os/Source/SPackages/gcc-4.8.5-44.el7.src.rpm"
+    },
+    "gcc-8.5.0-26.el8_10.alma.1.src.rpm": {
+      "group": "gcc",
+      "sha256": "0911864c260a75ae030f3144616e7e5e1359e04ce1c9730ab83906486e3bc79f",
+      "url": "https://repo.almalinux.org/vault/8.10/BaseOS/Source/Packages/gcc-8.5.0-26.el8_10.alma.1.src.rpm"
+    },
+    "gcc-libraries-8.3.1-2.1.1.el7.src.rpm": {
+      "group": "gcc",
+      "sha256": "cf2a1d2c2e5a56eb2e495c2638e64769b73db07555e1f7ce34cbd9feff6891f5",
+      "url": "https://vault.centos.org/7.9.2009/os/Source/SPackages/gcc-libraries-8.3.1-2.1.1.el7.src.rpm"
+    },
+    "gcc.rb": {
+      "group": "gcc",
+      "sha256": "3539ff782ad920169ab594ba7a106bef478b2b842642d95573a62cd58ddee015",
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/af36c21c1e30bdae763ec747504dff4ea25540f3/Formula/g/gcc@13.rb"
+    },
+    "llvm.txt": {
+      "group": "notices",
+      "sha256": "e3bc36440fc927c62d5cc24efeefe225a14d4e34ffeb0c92e430625cce9ee444",
+      "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-3.6.2/llvm/LICENSE.TXT"
+    },
+    "mesa.tar.xz": {
+      "group": "notices",
+      "sha256": "40e148812388ec7c6d7b6657d5a16e2e8dabba8b97ddfceea5197947647bdfb4",
+      "url": "https://archive.mesa3d.org/older-versions/11.x/11.2.2/mesa-11.2.2.tar.xz"
+    },
+    "openssl.txt": {
+      "group": "notices",
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.6/LICENSE.txt"
+    },
+    "patch-license": {
+      "group": "gcc",
+      "sha256": "5322586e284f50e2df2806aa805a33b3bdf7364edbe835a5303745b40f4dbe65",
+      "url": "https://raw.githubusercontent.com/Homebrew/formula-patches/8bbfd6c920e63f6ed1bf143771bfbfed0a3aaa1d/LICENSE"
+    },
+    "qtbase-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "231ad85979864d914dc9568a1b71c91d6cf20d7b2021d059103bf0eb51cb755e",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qtbase-everywhere-src-6.11.0.tar.xz"
+    },
+    "qtimageformats-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "d3adb02ac5e2fe24068dbdaee0d7cc68cc3fa8553291c1bfce77c9fe8e940cc8",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qtimageformats-everywhere-src-6.11.0.tar.xz"
+    },
+    "qtsvg-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "dfa8d653be07087d9407ed4a4ebae847f8953e0b7abd829f089803ab652a30e6",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qtsvg-everywhere-src-6.11.0.tar.xz"
+    },
+    "qttranslations-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "54f48b2fe4316892ff930195f170a5385644acc7393505f3155c066b8e1ffe56",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qttranslations-everywhere-src-6.11.0.tar.xz"
+    },
+    "qtwayland-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "e710e6e760f92922b86e4dd68f6bbe94ef6510919519d1b0068e874b5ad84d37",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qtwayland-everywhere-src-6.11.0.tar.xz"
+    },
+    "qtwebengine-everywhere-src-6.11.0.tar.xz": {
+      "group": "qt",
+      "sha256": "63b921c8b2dd59152ced9a796676010166df044588ee00ef9429dc2fd2146736",
+      "url": "https://download.qt.io/official_releases/qt/6.11/6.11.0/submodules/qtwebengine-everywhere-src-6.11.0.tar.xz"
+    },
+    "standalone.tar.gz": {
+      "group": "notices",
+      "sha256": "8f012da286789efb4916bdc7fdd85af15a8ff616de559f99c0c63067a821506c",
+      "url": "https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/7af98d60e411de479ab16f5537efc7184dffc25a"
+    },
+    "zlib.txt": {
+      "group": "notices",
+      "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+      "url": "https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE"
+    }
+  },
+  "verify_wheels": [
+    "pyqt6-qt6",
+    "pyqt6",
+    "numpy",
+    "scipy",
+    "fitsio",
+    "onnxruntime",
+    "pandas",
+    "pyerfa",
+    "pyqt6-sip",
+    "astropy",
+    "pyyaml",
+    "markupsafe",
+    "charset-normalizer",
+    "cryptography",
+    "cffi"
+  ]
+}

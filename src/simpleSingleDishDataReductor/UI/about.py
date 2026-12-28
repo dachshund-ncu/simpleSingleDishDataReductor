@@ -3,6 +3,7 @@
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 from ..application import APP_NAME, application_release, repository_url
+from .. import artwork
 from .appearance import university_branding
 from .icons import bind_icon
 
@@ -42,11 +43,24 @@ class AboutDialog(QtWidgets.QDialog):
             ("Third-party licenses", f"{repository}/blob/HEAD/THIRD_PARTY_NOTICES.md", "Qt, PyQt and other dependencies"),
         ):
             link = QtWidgets.QLabel()
-            self._links.append((link, url, label))
+            self._links.append((link, url, label, "{}"))
             link.setOpenExternalLinks(True)
             link.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
             details.addRow(title, link)
         layout.addLayout(details)
+        identity = QtWidgets.QGroupBox(artwork.HEADING)
+        credit = QtWidgets.QVBoxLayout(identity)
+        designer = QtWidgets.QLabel()
+        designer.setWordWrap(True)
+        designer.setOpenExternalLinks(True)
+        designer.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
+        self._links.append((designer, artwork.PORTFOLIO, artwork.ARTIST, artwork.CREDIT + "<br>{}."))
+        credit.addWidget(designer)
+        for text in (artwork.COPYRIGHT, artwork.EXCLUSION):
+            line = QtWidgets.QLabel(text)
+            line.setWordWrap(True)
+            credit.addWidget(line)
+        layout.addWidget(identity)
         self._update_links()
         layout.addStretch()
 
@@ -63,5 +77,6 @@ class AboutDialog(QtWidgets.QDialog):
 
     def _update_links(self):
         color = self.palette().color(QtGui.QPalette.ColorRole.Link).name()
-        for link, url, label in self._links:
-            link.setText(f'<a href="{url}" style="color: {color}">{label}</a>')
+        for link, url, label, template in self._links:
+            anchor = f'<a href="{url}" style="color: {color}">{label}</a>'
+            link.setText(template.format(anchor))

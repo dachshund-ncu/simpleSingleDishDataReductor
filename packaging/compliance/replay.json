@@ -1,0 +1,17 @@
+{
+  "macos-arm64": {
+    "id": 18001436379,
+    "name": "ssddr-1.44.1-macos-arm64.dmg",
+    "digest": "sha256:c33c35ffa1152b54a95365c85cf3c5f54e542c76a279e6c58695073b69319fda"
+  },
+  "macos-x86_64": {
+    "id": 18001571641,
+    "name": "ssddr-1.44.1-macos-x86_64.dmg",
+    "digest": "sha256:373e2f35206408049fc55c61c46d135a03df6cada2b5754c82a49e935716aa10"
+  },
+  "windows-x86_64": {
+    "id": 18001112859,
+    "name": "ssddr-1.44.1-windows-x86_64-setup.exe",
+    "digest": "sha256:1d132a4e47bef0aba1e02dbe8db2c6e08a8a7a461cab9e191e82e4bc00880461"
+  }
+}

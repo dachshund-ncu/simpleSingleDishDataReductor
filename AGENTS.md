@@ -162,12 +162,13 @@
   finalize the combined GPLv3 distribution notice, and prepare the exact
   corresponding source with the inputs and scripts needed to rebuild and
   install the covered binaries. Keep the source download accessible alongside
-  the binaries. The release workflow verifies packages and checksums. The
-  maintainer supplies and verifies the associated sources and directions.
-- Create the GitHub Release manually against the same tag. Attach the eight
-  verified installers and `SHA256SUMS.txt`, attach corresponding source or
-  identify its equally accessible download location in the release notes,
-  and publish after the licensing and verification requirements are met.
+  the binaries. The [distribution workflow](packaging/compliance/README.md)
+  prepares a review report, SBOM, notices, source archives and checksums.
+  Preserve the content-addressed source pins and evidence-based decisions.
+- Tag pushes stage an unpublished GitHub draft. Branch dispatches only produce
+  artifacts. Resolve findings, include any withheld resources after clearance
+  and confirm all public source directions before manual publication.
+  Never overwrite a conflicting asset on a rerun.
 
 ## E.4.1 scan and final noise diagnostics
 

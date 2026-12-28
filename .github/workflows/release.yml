@@ -107,6 +107,27 @@ jobs:
         if: matrix.platform == 'macos'
         shell: bash
         run: bash packaging/macos/build.sh "${TARGET#macos-}"
+      - name: Inspect final Linux payload
+        if: matrix.platform == 'linux'
+        env:
+          PACKAGE: dist/installers/${{ matrix.installer }}
+        run: |
+          root=$(mktemp -d)
+          if [[ $PACKAGE == *.deb ]]; then
+            dpkg-deb -x "$PACKAGE" "$root"
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+            rpm2cpio "$PACKAGE" | (cd "$root" && cpio -id --quiet)
+          fi
+          python3 packaging/compliance/collect.py "$root" "$TARGET" dist/evidence "$PACKAGE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: evidence-${{ matrix.target }}
+          path: dist/evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           path: dist/installers/${{ matrix.installer }}
@@ -118,12 +139,13 @@ jobs:
   checksums:
     needs: [version, test, package]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
+          lfs: true
       - uses: actions/download-artifact@v8
         with:
           pattern: ssddr-${{ needs.version.outputs.version }}-*
@@ -137,3 +159,63 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: ${{ vars.SSDDR_ARTIFACT_RETENTION_DAYS || 14 }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          path: dist/evidence
+      - uses: actions/cache@v5
+        with:
+          path: dist/source-cache
+          key: compliance-${{ hashFiles('uv.lock', 'packaging/compliance/policy.json') }}
+          restore-keys: compliance-
+      - name: Reconcile payloads and prepare distribution materials
+        env:
+          REVISION: ${{ needs.version.outputs.commit }}
+        run: |
+          set -o pipefail
+          python3 packaging/compliance/prepare.py "$REVISION" dist/installers SHA256SUMS.txt \
+            dist/evidence dist/supplement dist/source-cache | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir dist/reviewed
+          cd dist/supplement
+          sha256sum --check SOURCE-SHA256SUMS.txt
+          cp SOURCE-SHA256SUMS.txt ../reviewed
+          while read -r hash file; do cp -- "$file" ../reviewed/; done < SOURCE-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: distribution-materials
+          path: dist/reviewed
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, checksums]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ssddr-${{ needs.version.outputs.version }}-*
+          merge-multiple: true
+          path: dist/installers
+      - uses: actions/download-artifact@v8
+        with:
+          name: SHA256SUMS.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: distribution-materials
+          path: dist/reviewed
+      - name: Stage a draft and verify GitHub digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.version.outputs.commit }}
+        run: python3 packaging/compliance/draft.py "$GITHUB_REF_NAME" "$REVISION" dist/installers SHA256SUMS.txt dist/reviewed

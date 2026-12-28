@@ -11,6 +11,12 @@ independent GPL obligations of barycorrpy and fitsio in place.
 [Riverbank licensing](https://www.riverbankcomputing.com/software),
 [GPLv3 and MIT compatibility](https://www.gnu.org/licenses/license-list.html#Expat)
 
+[Automated release preparation](packaging/compliance/README.md) records
+the installed payload, source checksums and outstanding reviews. A generated
+inventory or an unchanged technical baseline does not grant permission.
+The [1.44.1 native checks](packaging/compliance/records/d870ee28f9f00b5c762aeadbc9c74e997f096bae.md)
+cover the tagged builds, including Windows runtime differences.
+
 ## Where to find the notices
 
 | Distribution | Notice location |
@@ -65,7 +71,7 @@ inputs in [uv.lock](uv.lock).
   `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll` and
   `vcruntime140_1.dll` checked in the installed application. Confirm each
   DLL's origin, applicable Microsoft redistributable terms and eligibility
-  of the distributor. Record the exact Inno Setup 6 version and retain its
+  of the distributor. Record the exact Inno Setup 6 compiler engine version and retain its
   required notices in the generated installer and uninstaller.
   [Microsoft redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files),
   [Inno Setup 6 license](https://github.com/jrsoftware/issrc/blob/is-6_6_1/license.txt)
@@ -85,7 +91,23 @@ inputs in [uv.lock](uv.lock).
 | Astronomy resources | The bundle includes Astropy/Astropy IERS data and their notices, barycorrpy's `hip2.dat` from the new Hipparcos reduction, and the astroquery Simbad schema JSON. The Hipparcos catalogue requires separate review against the catalogue holder's conditions, including any downstream grant via CDS. Confirm permission to redistribute that file. IERS B accessed by the reader and the JPL DE430 kernel are fetched into the user's Astropy cache and are outside the installer payload. Apply the providers' data terms to any future offline cache redistribution. [Hipparcos I/311](https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=I/311), [CDS terms](https://cds.unistra.fr/legals/), [IERS in Astropy](https://docs.astropy.org/en/stable/utils/iers.html), [JPL DE430](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/) |
 | Observation fixtures | SSDDR checkouts and source distributions contain the RT32 observation archives under `tests/sample_data*`. Standalone builds use selected fixtures at build verification time and omit them from installers. Obtain the data owner's approval for public source-archive distribution and retain any required scientific credits. |
 | Font Awesome and Lucide icons | Font Awesome Free 6.7.2 SVG icons are CC BY 4.0, copyright 2025 Fonticons, Inc. SSDDR applies its own colors. Lucide and Feather-derived icons retain their ISC and MIT notices. [Font Awesome Free license](https://fontawesome.com/license/free), [Lucide license](https://lucide.dev/license) |
-| SSDDR icon, NCU logo and screenshots | The application icon `deathstardeleter.svg` is reused by each native package. Its CorelDRAW Home & Student creator comment records the tool edition and supplies no independent artwork grant. Confirm the artwork owner, any applicable tool terms and redistribution permission. The unmodified NCU mark matches RT4SV++ revision `d9a81eb`. The retained upstream MIT notice documents the source. Confirm current NCU brand and trademark permission, including in the README screenshots. [NCU branding attribution](src/simpleSingleDishDataReductor/UI/branding/README.md) |
+| NCU logo and screenshots | The unmodified NCU mark matches RT4SV++ revision `d9a81eb`. The retained upstream MIT notice documents the source. Confirm current NCU brand and trademark permission, including in the README screenshots. [NCU branding attribution](src/simpleSingleDishDataReductor/UI/branding/README.md) |
+
+### Logo and visual identity
+
+The SSDDR logo and application icon were designed by
+[Oliwia Binkowska-Durjasz](https://www.behance.net/gallery/246442747/Bookfolio-Oliwia-Binkowska-Durjasz).
+
+Copyright © Oliwia Binkowska-Durjasz. All rights reserved.
+
+The artwork is excluded from the MIT license covering SSDDR's original source code.
+
+The maintainer confirmed the artist's ownership of the logo and
+`deathstardeleter.svg`, which each native package uses. The original
+artwork was created using CorelDRAW. The SVG identifies the Home & Student
+edition. Redistribution permission remains pending explicit confirmation.
+Check any applicable tool terms separately. The NCU mark has its own
+attribution and permissions.
 
 ## Corresponding Source for a public release
 

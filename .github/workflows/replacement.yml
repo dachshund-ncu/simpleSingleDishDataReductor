@@ -1,0 +1,30 @@
+name: Test installed Qt replacement
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/**']
+    paths: ['packaging/compliance/replay.json', 'packaging/compliance/replay.py', '.github/workflows/replacement.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replacement:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: macos-arm64, runner: macos-15}
+          - {target: macos-x86_64, runner: macos-15-intel}
+          - {target: windows-x86_64, runner: windows-2025}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python packaging/compliance/replay.py ${{ matrix.target }}
+        env:
+          GH_TOKEN: ${{ github.token }}

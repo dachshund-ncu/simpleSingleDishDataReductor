@@ -31,11 +31,10 @@ try {
     & $python packaging/native_icon.py "$work/icons"
     & $python -m PyInstaller --noconfirm --clean --workpath "$work/build" --distpath "$work/dist" packaging/pyinstaller/ssddr.spec
 
-    $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
-    if (-not $iscc) {
-        $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-    }
-    $innoVersion = (Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion
+    . "$PSScriptRoot/compiler.ps1"
+    $compiler = Get-InnoCompiler
+    $iscc = $compiler.Path
+    $innoVersion = $compiler.Version
     @(
         "Inno Setup compiler version $innoVersion"
         'Upstream licensing and credits https://jrsoftware.org/isinfo.php'
@@ -93,6 +92,7 @@ try {
         try {
             [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
             & $python packaging/verify_frozen.py $exe --astronomy $Astronomy --licenses "$internal/licenses"
+            & $python packaging/compliance/collect.py $install windows-x86_64 dist/evidence $installer
         } finally {
             [Console]::OutputEncoding = $previousOutputEncoding
         }
