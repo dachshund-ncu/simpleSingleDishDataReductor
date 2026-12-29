@@ -12,6 +12,8 @@ The screenshots use the Cep A frequency-switch observation `cepa_20220208.tar.bz
 
 ## Fit a continuum baseline {#baseline}
 
+The status bar shows the origin, order, effective channel count, first and last fitted centres and extrapolated fraction. Scan defaults protect two switching features in FS. ON/OFF and final defaults protect a central region. Inspect offset lines in each polarization. Select **Samples used in last fit** in the final legend. **Advanced → Refit with default continuum** replaces the current intervals at the current order. A warning leaves manual control with you. Automatic processing rejects unsafe scan fits and skips unsafe final edits.
+
 1. Choose **Fit polynomial mode** or press **F**. In the upper scan spectrum, click two channel bounds per continuum interval. Add intervals on either side of the line where possible. Keep astronomical lines, switching artifacts and interference out of the samples used to constrain the baseline.
 2. Click **Perform Polyfit**. Inspect the baseline and the residual. SSDDR fits finite samples within the selected intervals and evaluates the polynomial over the full axis. By default SSDDR excludes the outer 1% at each end, rounded down to whole channels with at least one channel excluded per side. **Advanced → Baseline edge exclusion…** changes that fraction for subsequent fits in the session.
 3. Press **1–9** for fit orders 1–9 or **T** for order 10. The shortcut refits with the active bounds. In scan view **Advanced → Change fit order** also opens a numeric control. Start with a low order and increase it only when the line-free residual supports a more flexible fit. An overly flexible polynomial can distort a line or create large excursions at the edges.

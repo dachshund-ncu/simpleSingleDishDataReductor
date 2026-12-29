@@ -1590,7 +1590,7 @@ def test_programmatic_workspace_review_and_correction(workspace_gui, tmp_path, m
     window._mainWindowWidget__set_fit_order(10)
     assert entry.status is Lifecycle.COMPLETED
     assert window._scan_preview.baseline == rejected
-    assert "distinct finite" in workspace_gui.messages[-1]
+    assert "distinct finite" in window.statusBar().currentMessage()
     corrected = BaselineSettings(2, rejected.bounds)
     window._mainWindowWidget__set_fit_order(corrected.order)
     scan.removeChannels.click()
@@ -2868,3 +2868,41 @@ def test_offline_daily_caltab_check_retries_and_respects_preference(workspace_gu
     assert cache.freshness() == (now, now - timedelta(minutes=5))
     assert "cache updated" in window.statusBar().currentMessage()
     assert not window._calibration_timer.isActive()
+
+
+@pytest.mark.parametrize("on_off", [False, True])
+def test_default_and_manual_final_solver_support(workspace_gui, on_off, monkeypatch):
+    from ncu_salsa_rt4 import reduction
+
+    window = workspace_gui.open()
+    next(iter(window.workspace.entries.values())).on_off = on_off
+    select_row(window, 0)
+    data = window.data
+    scan = window._scan_preview.fit
+    assert bool(scan.fit.mask[2048]) is not on_off
+    data.addToStack(0)
+    window.scanStacker.finishPol.setEnabled(True)
+    window.scanStacker.finishPol.click()
+    axis = data.velTab[data.actualBBC - 1]
+    calls = []
+    solve = np.polyfit
+
+    def capture(x, *args, **kwargs):
+        calls.append(x)
+        return solve(x, *args, **kwargs)
+
+    monkeypatch.setattr(np, "polyfit", capture)
+    window.polEnd.performFit.click()
+    mask = reduction.channel_mask(axis.size, reduction.default_final_ranges(axis.size), inclusive=False)
+    mask = reduction.effective_fit_mask(data.meanStack, mask)
+    np.testing.assert_array_equal(calls[-1], data._fit_velocity(data.actualBBC)[mask])
+    np.testing.assert_array_equal(window.polEnd.newPolEndFig.fit_samples_plot.getData()[0], axis[mask])
+    original = data.finalFitRes.copy()
+    window.polEnd.fitBoundChannels = [[axis[800], axis[100]]]
+    window._mainWindowWidget__set_fit_order(1)
+    assert "Review extrapolation" in window.statusBar().currentMessage()
+    assert data.finalFitBoundChannels == [(100, 801)]
+    window.reset_baseline.trigger()
+    assert data.final_origin == "Default"
+    window._mainWindowWidget__set_fit_order(10)
+    np.testing.assert_array_equal(data.finalFitRes, original)

@@ -112,7 +112,16 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             completed += 1
             summary = ", ".join(f"{pol} {len(review.accepted)}/{len(review.decisions)}"
                                 for pol, review in entry.session.polarization_reviews.items())
-            progress(100, f"Accepted pairs {summary}. Wrote {path}", "completed",
+            notes = []
+            for pol, review in entry.session.polarization_reviews.items():
+                for index, proposal in review.scan_proposals.items():
+                    if proposal.reason.startswith("Fit support:"):
+                        notes.append(f"{pol} scan {index + 1} · {proposal.reason}")
+                final = review.final_proposal
+                if final and final.reason.startswith("Final edits skipped"):
+                    notes.append(f"{pol} · {final.reason}")
+            message = " ".join([f"Accepted pairs {summary}. Wrote {path}", *notes])
+            progress(100, message, "completed",
                      workspace.product_identity(entry, path))
 
     return BatchResult(completed, failed, False)

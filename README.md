@@ -265,3 +265,7 @@ baseline fits or absolute calibration. Existing products stay unchanged.
 The pinned reader also applies PI-confirmed Hanning covariance to native
 historical RT4 spectra including AVR conversions in Auto, with separate
 provenance `rt4_native_pi_hanning_v1`. No archive rewrite is required.
+
+### Unreleased · RT4-073
+
+Continuum defaults follow the fitted row length and observing mode. The 4096 → 2048 FS defaults are unchanged. The status bar reports effective support and extrapolation. See [manual fitting](docs/content/en/04-manual.md#baseline) and [fixture provenance](docs/salsa-backend-migration.md). This branch pins the coordinated SALSA development commit pending release.

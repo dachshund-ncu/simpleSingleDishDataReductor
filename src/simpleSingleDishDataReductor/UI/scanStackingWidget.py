@@ -44,11 +44,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         # -------------------------
         self.clickedOnce: bool = False
         self.fitDone: bool = True
-        self.fitBoundsChannels = [
-            [10, 824],
-            [1224, 2872],
-            [3272, 4086]
-        ]
+        self.fitBoundsChannels = []
         self.tmpChans = []
         # -------------------------
 

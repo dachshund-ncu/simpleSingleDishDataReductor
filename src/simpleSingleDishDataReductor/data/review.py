@@ -104,6 +104,8 @@ class PolarizationReview:
     calibrated: "CalibratedSpectrum | None" = None
     original_scan_proposals: dict[int, ScanProposal] = field(default_factory=dict)
     original_final_proposal: FinalProposal | None = None
+    scan_origin: str = "Saved"
+    final_origin: str = "Saved"
 
 
 @dataclass(frozen=True)
