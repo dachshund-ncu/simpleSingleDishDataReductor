@@ -245,7 +245,7 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-The lock selects NCU-SALSA [v0.7.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.7.0) with Git LFS enabled. Check
+The lock selects NCU-SALSA [v0.7.1](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.7.1) with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 
@@ -268,4 +268,4 @@ provenance `rt4_native_pi_hanning_v1`. No archive rewrite is required.
 
 ### Unreleased · RT4-073
 
-Continuum defaults follow the fitted row length and observing mode. The 4096 → 2048 FS defaults are unchanged. The status bar reports effective support and extrapolation. See [manual fitting](docs/content/en/04-manual.md#baseline) and [fixture provenance](docs/salsa-backend-migration.md). This branch pins the coordinated SALSA development commit pending release.
+Continuum defaults follow the fitted row length and observing mode. The 4096 → 2048 FS defaults are unchanged. The status bar reports effective support and extrapolation. See [manual fitting](docs/content/en/04-manual.md#baseline) and [fixture provenance](docs/salsa-backend-migration.md). These defaults use SALSA 0.7.1.
