@@ -52,12 +52,13 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
         baseline = next((scan.baseline for scan in proposals if scan.accepted), None)
         if baseline is not None:
             session.setFitOrder(baseline.order)
-            session.set_scan_fit_bounds([list(interval) for interval in baseline.bounds])
+            session.set_scan_fit_bounds([list(interval) for interval in baseline.bounds],
+                                        origin="Model" if provider else "Plan")
         for index, proposal in enumerate(proposals):
             checkpoint()
             progress(start + 10 + 24 * index // count, f"{pol} scan {index + 1}/{count}")
             try:
-                session.apply_scan_proposal(index, proposal)
+                session.apply_scan_proposal(index, proposal, automatic=provider is not None)
             except ScanFitError as exc:
                 if provider is None or not proposal.accepted:
                     raise
@@ -71,12 +72,12 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
         final = plan.final if provider is None else provider.propose_final(session)
         checkpoint()
         try:
-            session.apply_final_proposal(final)
+            session.apply_final_proposal(final, automatic=provider is not None)
         except BaselineSupportError as exc:
             if provider is None:
                 raise
             session.apply_final_proposal(replace(
-                final, baseline=None, rfi=(), reason=f"Final edits skipped: {exc}",
+                final, baseline=None, rfi=(), reason=f"Final edits skipped: {exc.diagnostic}",
             ), original=final)
         checkpoint()
         if pol == "LHC":

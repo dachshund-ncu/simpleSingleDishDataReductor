@@ -917,6 +917,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.advanced_menu.addAction(self.changeOrderAction)
         self.edge_fraction_action = self.advanced_menu.addAction("Baseline edge exclusion…")
         self.edge_fraction_action.triggered.connect(self.__set_edge_exclusion)
+        self.reset_baseline = self.advanced_menu.addAction("Refit with default continuum")
+        self.reset_baseline.triggered.connect(self.__refit_default)
         self.advanced_menu.addAction("Model bundles…", self._show_model_bundles)
         # Submenus for BBC
         self.changeBbcLhc = self.advanced_menu.addMenu("BBC for LHC")
@@ -1224,6 +1226,12 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             stack = self.data.stack_mean()
             preview = ScanPreview(fit, rms, stack, self.data.calculateSNR(stack), baseline)
         self._scan_preview = preview
+        if preview.fit is not None:
+            origin = self.data.scan_origin
+            if preview.baseline is not None:
+                proposal = self.data.scan_proposal(scanNumber)
+                origin = "Model" if proposal and proposal.model and proposal.baseline == preview.baseline else "Saved"
+            self._show_support(preview.fit.fit.coverage, origin)
         labels = self.data.scan_segmentation(scanNumber) if self._revision_view else None
         self._draw_scan_spectra(raw, preview.fit, preview.stack, labels=labels)
         self._draw_scan_diagnostics(scanNumber, self.actualBBC)
@@ -1498,6 +1506,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             message += f" Applied {coefficient:g} Jy/K from MJD {source.epochs[0]:.6f}."
         return message
 
+    def _show_support(self, support, origin):
+        warning = "Review extrapolation · " if support.risky else ""
+        self.statusBar().showMessage(
+            f"{warning}{origin} · order {support.order} · {support.count}/{support.size} channels "
+            f"within {support.first}–{support.last} · {support.outside_fraction:.1%} extrapolated"
+        )
+
     def __show_final_spectrum(self, *, autorange=True):
         from ncu_salsa_rt4.reduction import channel_mask, final_spectrum_noise
 
@@ -1524,6 +1539,11 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         elif proposal is not None and proposal.labels is None:
             notes.append("This final proposal has no segmentation labels.")
         trace = self.data.final_fit_trace
+        coverage = self.data.final_fit_coverage
+        if coverage is not None:
+            self._show_support(coverage, self.data.final_origin)
+        elif "extrapolated" in self.statusBar().currentMessage():
+            self.statusBar().clearMessage()
         if proposal is not None and trace is None and not proposal.reason:
             notes.append("No final baseline fit applied.")
         rfi = [interval for edit in self.data.final_edit_steps if not isinstance(edit, BaselineSettings)
@@ -1667,26 +1687,44 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 self.__plotScanNo(self.actualScanNumber, baseline=baseline)
 
     @QtCore.pyqtSlot()
-    def __fitAndPlot(self, *, order=None):
+    def __refit_default(self):
         if self.data is None:
             return
+        if self.scanStacker.isVisible():
+            self.__fitAndPlot(default=True)
+        elif self.polEnd.isVisible():
+            self.__fitToFinalSpectum(default=True)
+
+    @QtCore.pyqtSlot()
+    def __fitAndPlot(self, *, order=None, default=False):
+        if self.data is None:
+            return
+        from ncu_salsa_rt4.reduction import default_scan_ranges
+
+        if not default and self.scanStacker.clickedOnce and not self.scanStacker.fitDone:
+            self.statusBar().showMessage("Complete the continuum interval before fitting.")
+            return
         selection = self.scanStacker.fitBoundsChannels
+        origin = "Manual" if not self.scanStacker.fitDone or selection != self.data.fitBoundsChannels else self.data.scan_origin
+        if default:
+            size = self.data.scan_samples(self.actualBBC, self.actualScanNumber).size
+            selection = default_scan_ranges(size, on_off=self.data.isOnOff)
+            origin = "Default"
         retained = self._scan_preview.baseline if self._scan_preview is not None else None
         bounds = self.__scan_channel_ranges(selection) if selection else (
             self.data.fitBoundsChannels if retained is None else [list(interval) for interval in retained.bounds]
         )
         if not bounds:
-            self.scanStacker.setBoundChannels(self.data.fitBoundsChannels)
-            self.scanStacker.setFitDone()
+            self.statusBar().showMessage("The selected intervals contain no channel centres.")
             return
         order = self.data.fitOrder if order is None else order
         try:
             fit = self.data.scan_fit(self.actualBBC, order, self.actualScanNumber, bounds)
         except (ValueError, np.linalg.LinAlgError) as exc:
-            self.display_message(str(exc))
+            self.statusBar().showMessage(getattr(exc, "diagnostic", str(exc)))
             return
         self.data.setFitOrder(order)
-        self.data.set_scan_fit_bounds(bounds)
+        self.data.set_scan_fit_bounds(bounds, origin=origin)
         self.scanStacker.setBoundChannels(bounds)
         self.scanStacker.setFitDone()
         baseline = None
@@ -1723,24 +1761,28 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__plotScanNo(self.actualScanNumber, baseline=baseline)
 
     @QtCore.pyqtSlot()
-    def __fitToFinalSpectum(self):
+    def __fitToFinalSpectum(self, *, default=False):
         if self.data is None:
             return
         try:
             ranges = None
-            if self.polEnd.fitBoundChannels:
+            if default:
+                from ncu_salsa_rt4.reduction import default_final_ranges
+                ranges = default_final_ranges(self.data.finalFitRes.size)
+            elif self.polEnd.clickedOnce and not self.polEnd.fitDone:
+                self.statusBar().showMessage("Complete the continuum interval before fitting.")
+                return
+            elif self.polEnd.fitBoundChannels:
                 bounds = self.data.convertVelsToChannels(self.actualBBC - 1, self.polEnd.fitBoundChannels)
                 if not bounds:
-                    self.polEnd.fitBoundChannels = []
-                    self.polEnd.setFitDone()
+                    self.statusBar().showMessage("The selected intervals contain no velocity samples.")
                     return
                 ranges = [(first, last + 1) for first, last in bounds]
-            self.data.fitChebyToFinalSpec(self.actualBBC, ranges)
+            self.data.fitChebyToFinalSpec(self.actualBBC, ranges, origin="Default" if default else "Manual")
         except (ValueError, np.linalg.LinAlgError) as exc:
-            self.display_message(str(exc))
+            self.statusBar().showMessage(getattr(exc, "diagnostic", str(exc)))
             return
-        if ranges is not None:
-            self.data.finalFitBoundChannels = ranges
+        self.polEnd.fitBoundChannels = []
         self.polEnd.setFitDone()
         self.__show_final_spectrum(autorange=False)
 

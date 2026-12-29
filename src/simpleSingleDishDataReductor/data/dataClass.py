@@ -60,11 +60,6 @@ class dataContainter:
         self._final_edits = []
         self.set_edge_fraction(edge_fraction)
         self.fitOrder = 10
-        self.fitBoundsChannels = [ 
-            [10, 824],
-            [1224, 2872],
-            [3272, 4086]
-        ]
         if target_filename is not None:
             from ncu_salsa_rt4.programmatic import observation_diagnostics
             from .salsa_backend import prepare_raw_observation
@@ -85,11 +80,12 @@ class dataContainter:
             self.velTab = np.stack([grid.velocity_kms for grid in grids])
             self.scans_proceed = self.__makeScansProceedTable()
 
-        
-        self.finalFitBoundChannels = [
-            [10,900],
-            [1100, 2038]
-        ]
+        # Compatibility callers can supply rows after constructing an empty session.
+        self.fitBoundsChannels = self.finalFitBoundChannels = None
+        if target_filename is not None:
+            self._default_scan_bounds(self.obs.scans[0].NNch)
+            self._default_final_bounds(self.velTab.shape[1])
+        self.scan_origin = self.final_origin = "Default"
         self.stack = []
         self.scansInStack = []
         
@@ -176,11 +172,21 @@ class dataContainter:
         edited = self._edited_scan_rows.get((bbc, scan_index))
         return self._original_scan_samples(bbc, scan_index) if edited is None else edited
 
+    def _default_scan_bounds(self, size):
+        from ncu_salsa_rt4.reduction import default_scan_ranges
+        self.fitBoundsChannels = list(map(list, default_scan_ranges(size, on_off=self.isOnOff)))
+
+    def _default_final_bounds(self, size):
+        from ncu_salsa_rt4.reduction import default_final_ranges
+        self.finalFitBoundChannels = list(map(list, default_final_ranges(size)))
+
     def scan_fit(self, bbc: int, order: int, scan_index: int, ranges=None, *, edge_fraction=None):
         """Reuse the last fit for an unchanged pair, converter and continuum."""
         from .salsa_backend import fit_scan_row
 
         if ranges is None:
+            if self.fitBoundsChannels is None:
+                self._default_scan_bounds(self.scan_samples(bbc, scan_index).size)
             ranges = self.fitBoundsChannels
         fraction = self.edge_fraction if edge_fraction is None else edge_fraction
         settings = BaselineSettings(order, tuple(map(tuple, ranges)), fraction)
@@ -309,6 +315,15 @@ class dataContainter:
         return self._final_fit_trace
 
     @property
+    def final_fit_coverage(self):
+        from ncu_salsa_rt4.reduction import baseline_coverage
+
+        if self._final_fit_trace is None or self._final_baseline is None:
+            return None
+        return baseline_coverage(self._fit_velocity(self.actualBBC), self._final_fit_trace.mask,
+                                 self._final_baseline.order)
+
+    @property
     def final_edit_steps(self):
         return tuple(self._final_edits)
 
@@ -320,7 +335,7 @@ class dataContainter:
             return self._accepted_baselines.get(scan_index, proposal.baseline)
         return None
 
-    def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal, *, original: ScanProposal | None = None) -> None:
+    def apply_scan_proposal(self, scan_index: int, proposal: ScanProposal, *, original: ScanProposal | None = None, automatic=False) -> None:
         """Validate an input decision before changing the scan or its contribution."""
         from ncu_salsa_rt4 import programmatic, reduction as scan_science
         from .salsa_backend import fit_scan_row, scan_decision
@@ -366,11 +381,12 @@ class dataContainter:
             else:
                 edited = scan_science.interpolate_channels(raw, removal) if rfi else raw
             if proposal.accepted:
-                samples = (scientific.samples if scientific is not None
-                           else fit_scan_row(edited, baseline, on_off=self.isOnOff).contribution)
-                contribution = self._validated_contribution(samples)
+                trace = result.fit if use_prepared else fit_scan_row(edited, baseline, on_off=self.isOnOff)
+                if automatic:
+                    trace.fit.coverage.require_automatic_support()
+                contribution = self._validated_contribution(trace.contribution)
         except (ValueError, np.linalg.LinAlgError) as exc:
-            raise ScanFitError(str(exc)) from exc
+            raise ScanFitError(getattr(exc, 'diagnostic', str(exc))) from exc
         stored = replace(proposal, baseline=baseline, labels=labels, rfi=rfi)
         if rfi:
             self._store_scan_edit(self.actualBBC, scan_index, edited)
@@ -450,7 +466,7 @@ class dataContainter:
         self._final_unscaled = mean.copy()
         return self.finalFitRes
 
-    def apply_final_proposal(self, proposal: FinalProposal, *, original: FinalProposal | None = None) -> None:
+    def apply_final_proposal(self, proposal: FinalProposal, *, original: FinalProposal | None = None, automatic=False) -> None:
         """Prepare the stack and final edits together, committing only on success."""
         from ncu_salsa_rt4.programmatic import calibrate_final, finish_stack
         from ncu_salsa_rt4.reduction import finalize_spectrum
@@ -482,6 +498,8 @@ class dataContainter:
             result = finalize_spectrum(self._fit_velocity(self.actualBBC), mean, rfi_ranges=decision.rfi_ranges, baseline=decision.baseline,
                                        retain_interpolation=True)
             edited, fit, interpolated = result.spectrum, result.fit, result.interpolated
+        if automatic and fit is not None:
+            fit.coverage.require_automatic_support()
         trace = None if fit is None else FinalFitTrace(interpolated, fit.mask, fit.baseline)
         factor = None if proposal.coefficient is None else float(proposal.coefficient)
         if proposal.calibration is not None and factor is None:
@@ -509,6 +527,7 @@ class dataContainter:
         if baseline is not None:
             self._final_edits.append(baseline)
             self.finalFitBoundChannels = [list(interval) for interval in baseline.bounds]
+            self.final_origin = 'Model' if automatic else 'Plan'
         self._final_fit_trace = trace
         self._original_final_input = (self.actualBBC, readonly_samples(mean))
         self._final_proposal = replace(proposal, baseline=baseline, rfi=bounds, coefficient=factor, labels=labels)
@@ -621,12 +640,15 @@ class dataContainter:
             self._final_fit_trace = None
         self._final_unscaled = unscaled
 
-    def fitChebyToFinalSpec(self, BBC, ranges=None):
+    def fitChebyToFinalSpec(self, BBC, ranges=None, *, origin='Manual'):
         from ncu_salsa_rt4.reduction import channel_mask, interpolate_channels
         from .salsa_backend import fit_final_row
 
         spectrum = self._final_unscaled
+        explicit = ranges is not None
         if ranges is None:
+            if self.finalFitBoundChannels is None:
+                self._default_final_bounds(spectrum.size)
             ranges = self.finalFitBoundChannels
         baseline = self._baseline_settings(ranges)
         previous = None
@@ -648,6 +670,9 @@ class dataContainter:
             self._final_unscaled = fit.residual
         self._final_baseline = baseline
         self._final_fit_trace = FinalFitTrace(spectrum, fit.mask, fit.baseline)
+        if explicit:
+            self.finalFitBoundChannels = list(baseline.bounds)
+            self.final_origin = origin
 
     def convertVelsToChannels(self, BBC, velTab):
         """Map physical intervals to inclusive, zero-based indices in array order."""
@@ -688,7 +713,7 @@ class dataContainter:
         self._final_edits.clear()
 
     def _baseline_settings(self, bounds):
-        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds), self.edge_fraction)
+        return BaselineSettings(self.fitOrder, tuple(tuple(interval) for interval in bounds or ()), self.edge_fraction)
 
     def _polarization_review(self):
         edited = {scan: samples for (bbc, scan), samples in self._edited_scan_rows.items() if bbc == self.actualBBC}
@@ -697,16 +722,19 @@ class dataContainter:
         cached = self._working_calibration
         calibrated = (cached[3] if cached is not None and cached[0] is self._final_unscaled
                       and cached[1] == factor and cached[2] is source else None)
+        if self.finalFitBoundChannels is None and self._final_unscaled.size:
+            self._default_final_bounds(self._final_unscaled.size)
         return PolarizationReview(
             self.actualBBC, tuple(self.scans_proceed), tuple(self.scansInStack), tuple(self.stack),
             self._accepted_baselines.copy(), self._baseline_settings(self.fitBoundsChannels),
             self._final_baseline, edited, self.meanStack, self._final_unscaled,
-            tuple(tuple(interval) for interval in self.finalFitBoundChannels),
+            tuple(tuple(interval) for interval in self.finalFitBoundChannels or ()),
             {scan: tuple(edits) for scan, edits in self._scan_rfi.items()}, self._rejection_reasons.copy(),
             self._proposal_bbc, self._scan_proposals.copy(), frozenset(self._scan_overrides),
             self._final_proposal, tuple(self._final_edits), self._original_final_input, self._final_fit_trace, calibrated,
             original_scan_proposals=self._original_scan_proposals.copy(),
             original_final_proposal=self._original_final_proposal,
+            scan_origin=self.scan_origin, final_origin=self.final_origin,
         )
 
     def _mark_revision(self):
@@ -752,6 +780,7 @@ class dataContainter:
         self._proposed_contributions.clear()
         self._accepted_baselines = record.accepted_baselines.copy()
         self.fitOrder = record.scan_baseline.order
+        self.scan_origin, self.final_origin = record.scan_origin, record.final_origin
         self.fitBoundsChannels = [list(bounds) for bounds in record.scan_baseline.bounds]
         self.finalFitBoundChannels = [list(bounds) for bounds in record.final_bounds]
         self.meanStack = record.mean
@@ -1170,7 +1199,8 @@ class dataContainter:
             self._mark_revision()
         self.fitOrder = fitOrder
 
-    def set_scan_fit_bounds(self, bounds):
+    def set_scan_fit_bounds(self, bounds, *, origin='Manual'):
+        self.scan_origin = origin
         if self.fitBoundsChannels != bounds:
             self._mark_revision()
         self.fitBoundsChannels = bounds

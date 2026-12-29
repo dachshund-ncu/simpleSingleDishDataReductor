@@ -84,7 +84,8 @@ def test_empty_cohort_exposes_all_rejection_reasons():
         def select_polarization(self, pol, *, fresh_scans):
             assert fresh_scans and pol == "LHC"
 
-        def apply_scan_proposal(self, scan, proposal):
+        def apply_scan_proposal(self, scan, proposal, *, automatic):
+            assert automatic
             assert scan == 0 and not proposal.accepted
             self.proposal = proposal
 

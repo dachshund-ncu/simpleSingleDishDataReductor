@@ -1,5 +1,7 @@
 # SALSA backend integration in SSDDR
 
+**RT4-073 clarification.** The PI confirms FS acquisition for `g111p25_20170318`. All 4096-channel ON/OFF runs of this fixture below are computational stress tests. The original measurements and reference plans remain unchanged.
+
 ## RT4-063–065 · SALSA v0.5.0
 
 The application uses the [released backend](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.5.0)
@@ -762,7 +764,7 @@ Runtime 1.32.0 and CPU factory bundle 0.1.0. Two warmups preceded five
 timed reductions per mode on one pinned Intel Core i5-11400F logical CPU
 with one BLAS thread, cached IERS B/DE430 and a reused model snapshot.
 The inputs were `g30p398_20160517` in frequency switch and
-`g111p25_20170318` in on-off, using BBCs 3/2. Automatic used the factory
+`g111p25_20170318` in forced on-off, using BBCs 3/2. Automatic used the factory
 policy with batch size four and no calibration. Explicit used the first
 and last pair, degree one and manual factors of 1 and 1.25. The timings
 cover the headless batch or explicit reduction from RAW through atomic

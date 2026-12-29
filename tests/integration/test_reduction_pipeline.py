@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOFTWARE = ROOT / "src/simpleSingleDishDataReductor"
 CASES = [
     ("sample_data/g30p398_20160517.tar.bz2", False, 15, 2048),
+    # PI-confirmed FS acquisition. This second geometry forces ON/OFF for stress testing only.
     ("sample_data_k/g111p25_20170318.tar.bz2", True, 20, 4096),
 ]
 
@@ -46,8 +47,10 @@ def local_observation_environment(tmp_path, monkeypatch):
         yield tmp_path
 
 
-@pytest.mark.parametrize("archive,onoff,pairs,channels", CASES)
-def test_observational_reduction(archive, onoff, pairs, channels, local_observation_environment):
+@pytest.mark.parametrize("archive,onoff,pairs,channels", [
+    CASES[0], ("sample_data_k/g111p25_20170318.tar.bz2", False, 20, 2048), CASES[1],
+], ids=["G30-FS", "G111-FS", "G111-forced-ON-OFF-stress"])
+def test_reference_and_stress_reduction(archive, onoff, pairs, channels, local_observation_environment):
     from unittest.mock import patch
 
     from ncu_salsa_rt4 import reduced_fits
@@ -70,7 +73,12 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         spectrum = reducer.calculateSpectrumFromStack(pol)
         assert spectrum.shape == (channels,)
         assert np.isfinite(spectrum).all()
-        reducer.fitChebyToFinalSpec(bbc)
+        with patch.object(np, "polyfit", wraps=np.polyfit) as solver:
+            reducer.fitChebyToFinalSpec(bbc)
+        axis = reducer._fit_velocity(bbc)
+        expected = np.r_[40:1800, 2200:4056] if onoff else np.r_[20:900, 1100:2028]
+        np.testing.assert_array_equal(solver.call_args.args[0], axis[expected])
+        np.testing.assert_array_equal(np.flatnonzero(reducer.final_fit_trace.mask), expected)
         assert np.isfinite(reducer.finalFitRes).all()
         reducer.clearStack(pol)
         assert not reducer.scansInStack
@@ -114,7 +122,7 @@ def test_observational_reduction(archive, onoff, pairs, channels, local_observat
         )
 
 
-def test_salsa_adapter_replays_frozen_onoff_plan(local_observation_environment):
+def test_salsa_adapter_replays_frozen_forced_onoff_stress_plan(local_observation_environment):
     from ncu_salsa_rt4 import programmatic as science
     from ncu_salsa_rt4.scan_set import ScanSet
 
@@ -604,7 +612,7 @@ def test_numerical_comparison_with_2185bc6(
     edge = max(1, raw_channels // 100)
     old.fitBoundsChannels = [
         [max(first, edge + 1), min(last, raw_channels - edge)]
-        for first, last in old.fitBoundsChannels
+        for first, last in new.fitBoundsChannels
         if max(first, edge + 1) <= min(last, raw_channels - edge)
     ]
     original_final_bounds = old.finalFitBoundChannels
@@ -626,7 +634,8 @@ def test_numerical_comparison_with_2185bc6(
         np.testing.assert_allclose(new._fit_velocity(bbc), axis, rtol=0, atol=1e-9)
         expected = (axis[0] + axis[-1])/2 + (np.arange(channels)-channels//2)*(axis[-1]-axis[0])/channels
         np.testing.assert_allclose(new.velTab[bbc - 1], expected, rtol=0, atol=2e-10)
-        assert new.finalFitBoundChannels == original_final_bounds
+        assert original_final_bounds == [[10, 900], [1100, 2038]]
+        assert new.finalFitBoundChannels == ([[10, 1800], [2200, 4086]] if onoff else original_final_bounds)
         edge = max(1, channels // 100)
         old.finalFitBoundChannels = [
             [max(first, edge), min(last, channels - edge)]
