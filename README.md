@@ -154,6 +154,12 @@ selection fails without writing a product. In the GUI, **Tsys limit**
 applies to the current polarization and BBC slot. Set it to zero to
 restore automatic selection.
 
+In new RAW exports, `TSYS1` and `TSYS2` are the mean original system
+temperatures in kelvin for LHC and RHC independently. SALSA counts both
+raw scans of each accepted pair once, using that hand’s selected BBC slot.
+Discarded pairs contribute nothing. A valid reading accepted under an
+explicit limit contributes normally, including in calibrated Jy products.
+
 ```sh
 uv run --locked --no-sync ssddr --headless observation.tar.bz2 output.fits --accept 1 2 --baseline 100 300
 uv run --locked --no-sync python -m simpleSingleDishDataReductor.headless --help
@@ -253,7 +259,7 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-This RT4-101 branch pins [NCU-SALSA 113945c](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/113945c0df99a9e68cf00286f725b2f53868b63d) with Git LFS enabled. Check
+This RT4-101 branch pins [NCU-SALSA 8514bdc](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/8514bdc0d8dfca767e933ed71c342d16bf39f9a4) with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 

@@ -292,8 +292,11 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label, 
             assert type(table.header[f"CALCOEF{column}"]) is type(factor)
             assert table.header[f"CALMETH{column}"] == ("NONE" if factor is None else "MANUAL")
             assert table.header[f"TUNIT{column}"] == ("K" if factor is None else "Jy")
-            assert table.header[f"TSYS{column}"] == pytest.approx(temperature)
-            assert "first raw scan" in table.header.comments[f"TSYS{column}"]
+            assert first.original_tsys_k[bbc - 1] == temperature
+            expected_tsys = np.mean([reducer.obs.scans[2 * i + phase].original_tsys_k[bbc - 1]
+                                     for i in accepted for phase in (0, 1)], dtype=np.float64)
+            assert table.header[f"TSYS{column}"] == expected_tsys
+            assert "accepted RAW scans" in table.header.comments[f"TSYS{column}"]
             np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1].astype(np.float32))
             np.testing.assert_array_equal(automatic_hdus[1].data[f"Pol {column}"], table.data[f"Pol {column}"])
     # Inspect the on-disk card for an unquoted floating-point value.
@@ -1178,6 +1181,10 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
         from ncu_salsa_rt4 import NativeSpectrum, Taper
         assert NativeSpectrum.from_fits(output).metadata.taper_provenance == Taper.HANNING
         assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 4
+        for hand, slot in enumerate((3, 4), 1):
+            expected = np.mean([prepared_inputs[0].scans[i].original_tsys_k[slot - 1]
+                                for i in (0, 1, 2 * pairs - 2, 2 * pairs - 1)])
+            assert hdus[1].header[f"TSYS{hand}"] == expected
         assert hdus[1].header["TUNIT1"] == "K"
     product = output.read_bytes()
     assert main(args) == 1
@@ -1435,6 +1442,9 @@ def test_tsys_real_batch_manual_and_session_isolation(local_observation_environm
     assert result.completed == 1 and not result.failed
     output, = root.glob("*.fits")
     assert np.isfinite(FitsSpectrum(str(output)).i_tab).all()
+    header = fits.getheader(output, 1)
+    for hand, slot in enumerate((1, 4), 1):
+        assert header[f"TSYS{hand}"] == np.mean([s.original_tsys_k[slot - 1] for s in session.obs.scans])
 
 
 def test_hard_tsys_rejection_survives_high_override(local_observation_environment, monkeypatch):
@@ -1491,3 +1501,33 @@ def test_hard_tsys_rejection_survives_high_override(local_observation_environmen
     assert session.auto_select(1e99) and session.scansInStack == list(range(15))
     provider.propose_scans(session)
     np.testing.assert_array_equal(batches[1], [session.scan_samples(2, i) for i in range(15)])
+
+    session.setActualBBC(1)
+    session.set_tsys_limit(2000)
+    session.addToStack(10)
+    session.addToStack(12)
+    session.discardFromStack(10)
+    session.addToStack(10)
+    assert session.scansInStack == [12, 10]
+    session.calculateSpectrumFromStack("LHC")
+    session.clearStack("LHC")
+    session.select_polarization("RHC")
+    session.addToStack(0)
+    session.addToStack(1)
+    session.discardFromStack(1)
+    session.calculateSpectrumFromStack("RHC")
+    output = local_observation_environment / "restored.fits"
+    session.clearStack("RHC", export=True, destination=output)
+    scans = session.obs.scans
+    expected = np.mean([scans[i].original_tsys_k[0] for i in (24, 25)] + [1000., 1000.])
+    right = np.mean([scans[i].original_tsys_k[3] for i in (0, 1)])
+    with fits.open(output) as hdus:
+        assert hdus["RT4TUNE"].data["SCAN"].tolist() == [25, 26, 21, 22, 1, 2]
+        assert (hdus[1].header["TSYS1"], hdus[1].header["TSYS2"]) == (expected, right)
+
+    # Replacing a confirmed row with an unbound external array loses membership.
+    session.finalLHC = session.finalLHC.copy()
+    supplied = session.saveReducedDataToFits(destination=local_observation_environment / "supplied.fits")
+    header = fits.getheader(supplied, 1)
+    assert "TSYS1" not in header and "TSYS2" not in header
+    assert "lacks accepted RAW membership" in str(header["HISTORY"])
