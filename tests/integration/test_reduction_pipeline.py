@@ -440,6 +440,14 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert window.data.fitBoundsChannels == [[1, 200]]
         assert window.scanStacker.fitDone
 
+        limit = window.scanStacker.tsysLimit
+        assert limit.value() == 0 and "automatic" in window.scanStacker.tsysStatus.text()
+        limit.setValue(1)
+        assert window.data.max_tsys_k == 1
+        assert "exceeds limit" in window.scanStacker.tsysStatus.text()
+        limit.setValue(0)
+        assert window.data.max_tsys_k is None
+
         # A rejected automatic pass leaves the scan view active.
         window.scanStacker.autoThreshold = 0.
         assert not window.doAutoReduction()
@@ -1371,3 +1379,59 @@ def test_batch_pins_bundle_and_completed_review_survives_remote_install(
     manager.rollback()
     assert manager.load().identity.version == "0.11.0"
     assert first.session.polarization_reviews["LHC"].final_proposal.model == factory.final.identity
+
+
+def test_tsys_real_batch_manual_and_session_isolation(local_observation_environment):
+    from threading import Event
+
+    from ncu_salsa_rt4 import FitsSpectrum
+    from simpleSingleDishDataReductor.data.batch import AutomationOptions, run_batch
+    from simpleSingleDishDataReductor.data.programmatic import load_session
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+
+    root = local_observation_environment
+    archive = ROOT / "tests/sample_data/g23p207_20180120.tar.bz2"
+    workspace = Workspace(root, calibrate=False)
+    (entry,), _ = workspace.add([archive], on_off=False, bbcs=(3, 4))
+    updates = []
+    result = run_batch(workspace, AutomationOptions(bbcs=(3, 4), allow_grid_mismatch=True),
+                       cancelled=Event(), report=updates.append)
+    assert result.failed == 1 and not result.completed
+    assert "No scans accepted" in updates[-1].message and "limit 70 K" in updates[-1].message
+    assert entry.session is None and not list(root.glob("*.fits"))
+
+    session = load_session(archive, False, False, (3, 4))
+    assert not session.auto_select(1e99)
+    with pytest.raises(ValueError, match="BBC slot 3"):
+        session.addToStack(0)
+    assert session.tsysTab[2, 0] == 1e9
+    session.setActualBBC(1)
+    session.addToStack(0)
+    assert session.stack_mean().size
+    session.set_tsys_limit(1)
+    assert not session.scansInStack and not session.stack_mean().size
+    assert "manual" in session.scan_rejection_reason(0)
+    with pytest.raises(ValueError, match="limit 1 K"):
+        session.addToStack(0)
+    session.setActualBBC(2)
+    assert session.max_tsys_k is None
+    session.setActualBBC(1)
+    assert session.max_tsys_k == 1
+    independent = load_session(archive, False, False, (1, 4))
+    independent.addToStack(0)
+    assert independent.max_tsys_k is None and independent.scansInStack == [0]
+    session.select_polarization("RHC")
+    assert session.max_tsys_k is None
+    session.select_polarization("LHC")
+    assert session.max_tsys_k == 1
+    session.set_tsys_limit(None)
+    assert not session.scansInStack
+    session.addToStack(0)
+
+    valid = Workspace(root, calibrate=False)
+    valid.add([archive], on_off=False, bbcs=(1, 4))
+    result = run_batch(valid, AutomationOptions(bbcs=(1, 4), allow_grid_mismatch=True),
+                       cancelled=Event(), report=updates.append)
+    assert result.completed == 1 and not result.failed
+    output, = root.glob("*.fits")
+    assert np.isfinite(FitsSpectrum(str(output)).i_tab).all()

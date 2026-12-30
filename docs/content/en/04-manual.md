@@ -10,6 +10,8 @@ The screenshots use the Cep A frequency-switch observation `cepa_20220208.tar.bz
 
 ![Cep A on LHC BBC 3. The lower plots show the continuum fit and the folded residual](../../screenshots/manual-scan-reduction.png)
 
+**Tsys limit** applies to each raw scan in the selected BBC slot. SALSA accepts up to 70 K for CH₃OH 6668 and 300 K for every other or unidentified transition. The two rows show each scan number, measured value, maximum in K, origin and failure reason. Hover for details. Enter a positive maximum for this polarization or set **0** for **Automatic**. A tighter limit removes ineligible pairs from the stack. Review them before adding them again. Nonpositive, nonfinite and substituted readings always fail. Inspect other BBCs if the stack is empty.
+
 ## Fit a continuum baseline {#baseline}
 
 The status bar shows the origin, order, effective channel count, first and last fitted centres and extrapolated fraction. Scan defaults protect two switching features in FS. ON/OFF and final defaults protect a central region. Inspect offset lines in each polarization. Select **Samples used in last fit** in the final legend. **Advanced → Refit with default continuum** replaces the current intervals at the current order. A warning leaves manual control with you. Automatic processing rejects unsafe scan fits and skips unsafe final edits.

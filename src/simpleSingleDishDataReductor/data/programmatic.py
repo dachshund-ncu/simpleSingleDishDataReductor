@@ -12,6 +12,7 @@ class PolarizationPlan:
 
     scans: tuple[ScanProposal, ...]
     final: FinalProposal = FinalProposal()
+    max_tsys_k: float | None = None
 
 
 def load_session(archive, on_off, calibrate, bbcs):
@@ -46,6 +47,9 @@ def prepare_reduction(session, plans=None, *, provider=None, allow_grid_mismatch
         checkpoint()
         progress(start, f"{pol} scan segmentation" if provider else f"{pol} scan decisions")
         session.select_polarization(pol, fresh_scans=True)
+        if isinstance(session, dataContainter):
+            config = plan if provider is None else getattr(provider, "config", None)
+            session.set_tsys_limit(getattr(config, "max_tsys_k", None))
         proposals = plan.scans if provider is None else provider.propose_scans(session)
         if len(proposals) != count:
             raise ValueError("Supply exactly one decision per merged scan for each polarization.")

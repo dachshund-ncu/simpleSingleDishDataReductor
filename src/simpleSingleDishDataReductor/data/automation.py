@@ -5,6 +5,8 @@ from operator import index
 
 import numpy as np
 
+from ncu_salsa_rt4.tsys import legacy_pair_reason, maximum_override, rejection_reason
+
 from ..ml.bundles import BundleManager
 from .session import DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .review import BaselineSettings, FinalProposal, ScanProposal
@@ -29,8 +31,7 @@ class DecisionConfig:
 
     def __post_init__(self):
         validate_edge_fraction(self.edge_fraction)
-        if self.max_tsys_k is not None and (not np.isfinite(self.max_tsys_k) or self.max_tsys_k <= 0):
-            raise ValueError("Maximum Tsys must be finite and positive.")
+        maximum_override(self.max_tsys_k)
         if not np.isfinite(self.min_span_k) or self.min_span_k < 0:
             raise ValueError("Minimum spectral span must be finite and nonnegative.")
         for threshold in (self.min_continuum_fraction, self.min_continuum_span):
@@ -107,13 +108,9 @@ class DecisionProvider:
     def use_calibration_tables(self):
         return self.config.use_calibration_tables
 
-    def _quality_reason(self, spectrum, temperatures):
-        # The locked reader substitutes 1000 K for negative raw Tsys.
-        if not np.isfinite(temperatures).all() or np.any(temperatures <= 0) or np.any(temperatures == 1000):
-            return "Invalid Tsys in raw pair"
-        limit = self.config.max_tsys_k
-        if limit is not None and np.max(temperatures) > limit:
-            return f"Raw-pair Tsys exceeds {limit:g} K"
+    def _quality_reason(self, spectrum, temperatures=None):
+        if temperatures is not None and (reason := legacy_pair_reason(temperatures, self.config.max_tsys_k)):
+            return reason
         with np.errstate(over="ignore", invalid="ignore"):
             values = np.asarray(spectrum, dtype=np.float32)
         if not np.isfinite(values).all():
@@ -140,7 +137,13 @@ class DecisionProvider:
         for pair in range(len(session.obs.mergedScans)):
             self.checkpoint()
             spectrum = session.scan_samples(bbc + 1, pair)
-            reason = self._quality_reason(spectrum, session.tsysTab[bbc, 2 * pair:2 * pair + 2])
+            prepared = getattr(session, "prepared_observation", None)
+            if prepared is None:
+                reason = self._quality_reason(spectrum, session.tsysTab[bbc, 2 * pair:2 * pair + 2])
+            else:
+                checks = prepared.check_tsys(pair, bbc + 1, max_tsys_k=self.config.max_tsys_k)
+                failure = rejection_reason(checks)
+                reason = f"Raw-pair Tsys. {failure}" if failure else self._quality_reason(spectrum)
             if reason:
                 decisions[pair] = ScanProposal(False, reason=reason)
             else:

@@ -10,6 +10,8 @@ Zrzuty pokazują obserwację Cep A `cepa_20220208.tar.bz2` w trybie Frequency-sw
 
 ![Widok Cep A dla LHC BBC 3. Dolne wykresy pokazują dopasowanie kontinuum i złożoną resztę](../../screenshots/manual-scan-reduction.png)
 
+**Tsys limit** dotyczy każdego skanu pary w wybranym slocie BBC. SALSA dopuszcza do 70 K dla CH₃OH 6668 oraz do 300 K dla pozostałych i nierozpoznanych przejść. Dwa wiersze pokazują numer skanu, pomiar, próg w K, źródło progu i powód odrzucenia. Najedź kursorem, aby zobaczyć szczegóły. Wpisz dodatni próg dla tej polaryzacji lub ustaw **0**, aby wrócić do trybu **Automatic**. Obniżenie progu usuwa ze stosu pary, które go przekraczają. Sprawdź je przed ponownym dodaniem. Odczyty niedodatnie, nieskończone, NaN i zastąpione zawsze wykluczają parę. Jeśli stos jest pusty, sprawdź inne sloty BBC.
+
 ## Dopasowanie linii bazowej {#baseline}
 
 Pasek stanu pokazuje pochodzenie zakresów, stopień, liczbę próbek, skrajne użyte kanały i udział ekstrapolacji. Domyślne przedziały skanu FS omijają dwie składowe przełączania. Dla ON/OFF oraz dla stosu omijają okolicę środka pasma. Sprawdź przesunięte linie w każdej polaryzacji. W legendzie widma końcowego włącz **Samples used in last fit**. **Advanced → Refit with default continuum** zastępuje zakresy domyślnymi przy bieżącym stopniu. Po ostrzeżeniu możesz zachować własny wybór. Automat odrzuca ryzykowne dopasowanie skanu i pomija ryzykowne korekty stosu.

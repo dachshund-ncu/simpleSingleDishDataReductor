@@ -146,6 +146,14 @@ The optional `--factors` supplies manual Jy/K factors. Automatic batches
 default to uncalibrated output and offer `--calibration table` and
 `--calibration endpoint`. Headless outputs protect existing files by default.
 
+Both commands accept `--max-tsys-k`. Omit it or use zero for SALSA's
+transition defaults (70 K for CH₃OH 6668, 300 K otherwise). A positive
+value overrides the maximum for both hands. Each raw scan must be finite,
+positive, unsubstituted and at or below its limit. An ineligible explicit
+selection fails without writing a product. In the GUI, **Tsys limit**
+applies to the current polarization and BBC slot. Set it to zero to
+restore automatic selection.
+
 ```sh
 uv run --locked --no-sync ssddr --headless observation.tar.bz2 output.fits --accept 1 2 --baseline 100 300
 uv run --locked --no-sync python -m simpleSingleDishDataReductor.headless --help
@@ -245,7 +253,7 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-The lock selects NCU-SALSA [v0.7.1](https://github.com/dachshund-ncu/ncu-salsa-rt4/releases/tag/v0.7.1) with Git LFS enabled. Check
+This RT4-101 branch pins [NCU-SALSA 0aeacb0](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/0aeacb03755fd01fa3a2cac2e2c1ea6b91cb30eb) with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 

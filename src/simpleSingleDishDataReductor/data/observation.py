@@ -6,7 +6,7 @@ import numpy as np
 def load_observation(filename: str, on_off: bool):
     from ncu_salsa_rt4 import ScanSet
 
-    return ScanSet(filename, on_off, debug=False, compact_memory=True)
+    return ScanSet(filename, on_off, debug=False, compact_memory=True, allow_nonfinite_tsys=True)
 
 
 def readonly_samples(samples: np.ndarray) -> np.ndarray:

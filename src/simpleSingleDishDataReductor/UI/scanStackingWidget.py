@@ -140,6 +140,20 @@ class scanStackingWidget(QtWidgets.QWidget):
                 columns.addWidget(label, 1)
             self.bbc_rows.append(row)
             self.grid_labels.addWidget(row, i // 2 + 5, 0, 1, 2)
+        self.tsysLimit = QtWidgets.QDoubleSpinBox()
+        self.tsysLimit.setDecimals(3)
+        self.tsysLimit.setRange(0, 1e6)
+        self.tsysLimit.setSuffix(" K")
+        self.tsysLimit.setSpecialValueText("Automatic")
+        self.tsysLimit.setKeyboardTracking(False)
+        self.tsysLimit.setToolTip("Maximum per raw scan for this polarization. Set 0 for automatic by transition.")
+        label = QtWidgets.QLabel("Tsys limit")
+        label.setBuddy(self.tsysLimit)
+        self.grid_labels.addWidget(label, 9, 0)
+        self.grid_labels.addWidget(self.tsysLimit, 9, 1)
+        self.tsysStatus = QtWidgets.QLabel()
+        self.tsysStatus.setWordWrap(True)
+        self.grid_labels.addWidget(self.tsysStatus, 10, 0, 1, 2)
         self.labelsWidget = QtWidgets.QWidget()
         self.labelsWidget.setLayout(self.grid_labels)
 
@@ -377,9 +391,6 @@ class scanStackingWidget(QtWidgets.QWidget):
         if fitRms > 999999.0:
             fitRms = 'inf'
 
-        for i in range(len(TSys)):
-            if TSys[i] > 1000.0:
-                TSys[i] = 1000.0
         # --- properties ---
         self.props_labels[1].setText(mode)
         self.props_labels[3].setText(str(int(scanNo)) + ' / ' + str(int(scanMax)))
@@ -389,7 +400,7 @@ class scanStackingWidget(QtWidgets.QWidget):
 
         for bbc, row in enumerate(self.bbc_rows):
             name, value = self.bbc_labels[bbc * 2:bbc * 2 + 2]
-            value.setText(f"{TSys[bbc]:.2f} K")
+            value.setText(f"{TSys[bbc]:.2f} K" if abs(TSys[bbc]) < 1e5 else f"{TSys[bbc]:g} K")
             active = bbc + 1 == BBC_number
             hot = TSys[bbc] > 990
             set_style_property(row, "activeBbc", active)

@@ -1109,6 +1109,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.nextScan.triggered.connect(self.__nextScanSlot)
         self.scanStacker.prevScan.triggered.connect(self.__prevScanSlot)
         self.scanStacker.addToStack.clicked.connect(self.__addToStackSlot)
+        self.scanStacker.tsysLimit.valueChanged.connect(self._change_tsys_limit)
         self.scanStacker.removeFromStack.clicked.connect(self.__deleteFromStackSlot)
         self.scanStacker.finishPol.clicked.connect(self.__finishPol)
         self.scanStacker.backToLhc.clicked.connect(self.__return_to_lhc)
@@ -2198,6 +2199,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if self._revision_view:
                 self._update_context()
 
+    @QtCore.pyqtSlot(float)
+    def _change_tsys_limit(self, value):
+        if self.data is not None:
+            self.data.set_tsys_limit(value)
+            self.__show_scan_decisions()
+            self.__plotScanNo(self.actualScanNumber)
+
     @QtCore.pyqtSlot()
     def doAutoReduction(self):
         if self.data is None or self.scanStacker.autoThreshold is None:
@@ -2210,7 +2218,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.__show_scan_decisions()
         self.__plotScanNo(self.actualScanNumber)
         if not accepted:
-            self.display_message("No scan passed the automatic selection threshold.")
+            failure = next((check.summary for check in self.data.tsys_checks(self.actualScanNumber)
+                            if check.reason), "")
+            self.display_message(failure or "No scan passed the automatic selection threshold.")
         return accepted
 
     def __show_scan_decisions(self, decisions=None):
@@ -2389,12 +2399,16 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.data is not None and self._scan_preview is not None:
             rms = self.fit_rms
             snr = self._scan_preview.snr
-            tsys1 = self.data.obs.scans[2*self.actualScanNumber].tsys
-            tsys2 = self.data.obs.scans[2*self.actualScanNumber + 1].tsys
-            tsys = ((tsys1 + tsys2) / 2.0) / 1000.0
-            # tmp
-            #rms = 0.15
-            #snr = 3.5
+            checks = self.data.tsys_checks(self.actualScanNumber)
+            with QtCore.QSignalBlocker(self.scanStacker.tsysLimit):
+                self.scanStacker.tsysLimit.setValue(self.data.max_tsys_k or 0)
+            status = self.scanStacker.tsysStatus
+            status.setToolTip("\n".join(check.summary for check in checks))
+            status.setText("\n".join(
+                f"#{c.reading.scan_index + 1} {c.reading.measured_k:g} / {c.limit_k:g} K "
+                f"({c.origin}) {c.reason}" for c in checks
+            ))
+            tsys = self.data.tsysTab[:, 2*self.actualScanNumber:2*self.actualScanNumber + 2].mean(axis=1)
             self.scanStacker.context_label.setText(
                 f"{self.data.selection.polarization} · BBC {self.actualBBC}"
             )
