@@ -253,7 +253,7 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-This RT4-101 branch pins [NCU-SALSA 0aeacb0](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/0aeacb03755fd01fa3a2cac2e2c1ea6b91cb30eb) with Git LFS enabled. Check
+This RT4-101 branch pins [NCU-SALSA 113945c](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/113945c0df99a9e68cf00286f725b2f53868b63d) with Git LFS enabled. Check
 `git lfs version`, remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 

@@ -1435,3 +1435,59 @@ def test_tsys_real_batch_manual_and_session_isolation(local_observation_environm
     assert result.completed == 1 and not result.failed
     output, = root.glob("*.fits")
     assert np.isfinite(FitsSpectrum(str(output)).i_tab).all()
+
+
+def test_hard_tsys_rejection_survives_high_override(local_observation_environment, monkeypatch):
+    from ncu_salsa_rt4.scan import Scan
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan, load_session, prepare_reduction
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, ScanProposal
+
+    # Inject one bad member per pair in memory, before the real mK conversion.
+    invalid = (-7., np.nan, 0., np.inf, -np.inf)
+    faults = {4 * i + member * 3: value for i, value in enumerate(invalid) for member in (0, 1)}
+    scale = Scan.scale_tsys_to_mK
+
+    def inject(scan):
+        if scan.scan_index in faults:
+            scan.tsys[0] = faults[scan.scan_index]
+        if scan.scan_index in (20, 21):
+            scan.tsys[0] = 1000.  # Genuine positive control, identical processed value to a fallback.
+        scale(scan)
+
+    monkeypatch.setattr(Scan, "scale_tsys_to_mK", inject)
+    session = load_session(ROOT / "tests/sample_data/g23p207_20180120.tar.bz2", False, False, (1, 4))
+    fit = BaselineSettings(1, ((1, 4096),), .01)
+    plan = PolarizationPlan(tuple(ScanProposal(True, fit) for _ in range(15)), max_tsys_k=2000)
+    with pytest.raises(ValueError, match="hard rejection.*nonpositive, substituted"):
+        prepare_reduction(session, (plan, plan), allow_grid_mismatch=True)
+    assert session.max_tsys_k == 2000 and not session.scansInStack
+
+    provider = DecisionProvider(DecisionConfig(max_tsys_k=2000))
+    predict = provider._predict
+    batches = []
+
+    def observe(stage, spectra):
+        batches.append(spectra.copy())
+        return predict(stage, spectra)
+
+    monkeypatch.setattr(provider, "_predict", observe)
+    proposals = provider.propose_scans(session)
+    np.testing.assert_array_equal(batches[0], [session.scan_samples(1, i) for i in range(10, 15)])
+    for index, (member, value) in enumerate(faults.items()):
+        check = session.tsys_checks(index)[member % 2]
+        assert check.hard_reason and check.reading.scan_index == member
+        assert check.reading.substituted == (value < 0)
+        np.testing.assert_equal(check.reading.measured_k, value)
+        assert check.summary in proposals[index].reason and proposals[index].labels is None
+        with pytest.raises(ValueError, match="hard rejection"):
+            session.addToStack(index)
+        with pytest.raises(ValueError, match="hard rejection"):
+            session.apply_scan_proposal(index, plan.scans[index])
+    assert session.auto_select(1e99) and session.scansInStack == list(range(10, 15))
+    session.set_tsys_limit(None)
+    assert session.scansInStack == list(range(11, 15))
+    session.setActualBBC(2)
+    assert session.auto_select(1e99) and session.scansInStack == list(range(15))
+    provider.propose_scans(session)
+    np.testing.assert_array_equal(batches[1], [session.scan_samples(2, i) for i in range(15)])

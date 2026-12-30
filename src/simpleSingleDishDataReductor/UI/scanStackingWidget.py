@@ -146,7 +146,10 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.tsysLimit.setSuffix(" K")
         self.tsysLimit.setSpecialValueText("Automatic")
         self.tsysLimit.setKeyboardTracking(False)
-        self.tsysLimit.setToolTip("Maximum per raw scan for this polarization. Set 0 for automatic by transition.")
+        self.tsysLimit.setToolTip(
+            "Maximum per raw scan for this polarization. Set 0 for automatic by transition. "
+            "Hard rejections cannot be overridden."
+        )
         label = QtWidgets.QLabel("Tsys limit")
         label.setBuddy(self.tsysLimit)
         self.grid_labels.addWidget(label, 9, 0)
