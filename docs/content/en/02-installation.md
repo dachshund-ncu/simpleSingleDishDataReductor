@@ -17,20 +17,17 @@ On Linux, open **Simple Single Dish Data Reductor** from the application menu or
 
 ## Run from a Python checkout {#source-install}
 
-Start in a checkout of the version you want to run. Install Git LFS and uv 0.11.7. SSDDR requires Python 3.11 or later and the checkout selects Python 3.12 by default. Run these commands from the checkout. [SSDDR source repository](https://github.com/dachshund-ncu/simpleSingleDishDataReductor)
+Start in a checkout of the version you want to run. Install Git and uv 0.11.7. SSDDR requires Python 3.11 or later and the checkout selects Python 3.12 by default. Run these commands from the checkout. [SSDDR source repository](https://github.com/dachshund-ncu/simpleSingleDishDataReductor)
 
 ```sh
-git lfs install
-git lfs pull
-export UV_GIT_LFS=true
 uv sync --locked
 uv run --locked --no-sync ssddr --version
 uv run --locked --no-sync ssddr
 ```
 
-In PowerShell use `$env:UV_GIT_LFS = "true"` for the environment setting. From a terminal, `ssddr observation.tar.bz2` opens one archive directly. Pass multiple archive paths to populate the workspace. Add `--onoff` when the inputs use on-off observing and `--nocal` to start the workspace with automatic flux calibration disabled. With a checkout, put `uv run --locked --no-sync` before `ssddr`.
+From a terminal, `ssddr observation.tar.bz2` opens one archive directly. Pass multiple archive paths to populate the workspace. Add `--onoff` when the inputs use on-off observing and `--nocal` to start the workspace with automatic flux calibration disabled. With a checkout, put `uv run --locked --no-sync` before `ssddr`.
 
-On Linux, the checkout also offers `./scripts/ssddr-desktop install` to install SSDDR and its application menu launcher after setting up Git LFS. Run `./scripts/ssddr-desktop update` from a newer checkout to upgrade or use `./scripts/ssddr-desktop uninstall` to remove that installation.
+On Linux, the checkout also offers `./scripts/ssddr-desktop install` to install SSDDR and its application menu launcher. Run `./scripts/ssddr-desktop update` from a newer checkout to upgrade or use `./scripts/ssddr-desktop uninstall` to remove that installation.
 
 ## First launch and offline use {#offline}
 

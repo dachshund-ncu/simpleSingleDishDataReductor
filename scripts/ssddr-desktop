@@ -67,7 +67,7 @@ if [[ $executable == *%* ]]; then
 fi
 
 # Rebuild from this checkout even if the package version has not changed.
-UV_GIT_LFS=true uv tool install --reinstall "$source_dir"
+uv tool install --reinstall "$source_dir"
 if [[ ! -x $executable ]]; then
     printf 'Installed executable not found: %s\n' "$executable" >&2
     exit 1

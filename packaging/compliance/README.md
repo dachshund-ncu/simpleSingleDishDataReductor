@@ -4,7 +4,7 @@ The release workflow stages a draft. Only a maintainer publishes. A manual
 dispatch builds artifacts and reports without writing to Releases.
 
 1. Update the version in pyproject.toml and refresh uv.lock with uv 0.11.7.
-   Commit, push and check Verify. Use Git LFS and UV_GIT_LFS=true.
+   Commit, push and check Verify.
 2. Push a matching new annotated tag as described in AGENTS.md.
 3. Review the Release installers summary, COMPLIANCE.md, inventory, source
    manifest and CycloneDX 1.6 file. Check the draft against the tag SHA.
@@ -76,7 +76,7 @@ python3 packaging/compliance/prepare.py "$revision" installers SHA256SUMS.txt \
 (cd supplement && sha256sum -c SOURCE-SHA256SUMS.txt)
 ```
 
-Use a clean checkout with matching LFS content. Git sources are selected by
+Use a clean checkout. Git sources are selected by
 full revision. The application archive omits observation fixtures, guide
 screenshots and development tests. The models archive is staged independently when the exact weight
 fingerprint passes and each installed pair matches. See the [authorization](records/rt32-run-001.md).

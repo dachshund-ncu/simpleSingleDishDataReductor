@@ -60,7 +60,7 @@
 - Replace `UI/icons/deathstardeleter.svg` to change the application icon. The welcome screen, Qt and Linux packaging share that asset. Preserve the existing desktop entry IDs and Science category.
 - Style both `UI/styles/light.qss` and `dark.qss` through `appearance.py`. Keep workspace colors orange, blue, green and red for not started, in progress, completed and completed with warning. Use `reductionSidebar` for reduction panels, preserving control states and configured 20 px button and 26 px toolbar icons. Bind icons through `UI/icons.bind_icon()` and load themes, icons and the original NCU branding through package resources.
 - Use `UI/plot_style.py` and `templateFigurePG` to restyle existing plot items on transparent canvases. Preserve zoom, pending selections and all reduction state when switching themes. Keep `UI/help_dialog.py` and `UI/help/reduction.html` consistent with actual actions and shortcuts.
-- Use Python 3.11 or newer, uv 0.11.7 and Git LFS. Run `git lfs install` and export `UV_GIT_LFS=true` before using uv. Keep explicit `lfs = true` for the reader source, declare dependencies in `pyproject.toml`, and preserve the locked reader pin unless the task calls for changing it.
+- Use Python 3.11 or newer, Git and uv 0.11.7. Keep `lfs = false` for SALSA and use ordinary Git for both SALSA and barycorrpy. Declare dependencies in `pyproject.toml` and preserve the locked revisions unless the task calls for changing them.
 - Run `uv sync --locked` and `uv run --locked --no-sync pytest -q tests/unit`. For integration and GUI checks run `QT_QPA_PLATFORM=offscreen uv run --locked --no-sync pytest -q -rs tests/integration`. Exercise both themes for GUI changes. Inspect at normal and fractional scaling when feasible, distinguishing offscreen checks from desktop checks.
 - Keep tests offline with mocked HTTP and temporary config, cache, working and output directories. Observational tests require cached IERS B and DE430. Set `SSDDR_ASTROPY_CACHE` to a directory containing `astropy/download/url` if needed. The legacy numerical comparison also needs Git revision `2185bc6`. Report missing prerequisites. Use exact membership and metadata assertions and documented numerical tolerances. Legacy equivalence and readable FITS characterize behavior. Scientific validation requires independent evidence.
 - Run `uv lock --check`, `uvx ruff@0.15.10 check src tests` and `uv build` as applicable. CI verifies Python 3.11 and 3.12. Check CLI help and themes, branding, icons, calibration configuration and factory models from an installed wheel outside the checkout. For performance changes, record the affected stage, input, observing mode, dependency versions and timing method.
@@ -84,8 +84,8 @@
 
 - `packaging/pyinstaller/ssddr.spec` and its Astropy hook define the shared
   onedir bundle. The native package scripts use managed Python 3.12.13 and the
-  locked `packaging` group. Install Git LFS and uv 0.11.7, then run
-  `git lfs install && git lfs pull`. Intel macOS uses the last available native
+  locked `packaging` group. Install Git and uv 0.11.7.
+  Intel macOS uses the last available native
   ONNX Runtime wheel, 1.23.2. Both factory models are exercised in the frozen
   runtime smoke test on every target. The wheel and frozen smoke tests
   verify the installed SALSA version and Git revision against `uv.lock`.

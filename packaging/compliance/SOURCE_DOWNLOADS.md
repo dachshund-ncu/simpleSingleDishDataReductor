@@ -29,16 +29,14 @@ the same directory using `tar -xzf FILE`. Preserve executable bits.
 
 ## Rebuild
 
-Install Git, Git LFS, uv 0.11.7 and the target tools in AGENTS.md.
+Install Git, uv 0.11.7 and the target tools in AGENTS.md.
 Use a POSIX shell for initialization, including Git Bash on Windows.
 
 ```sh
 cd ssddr-@VERSION@
 git init
-git lfs install --local
 git add -f .
 GIT_COMMITTER_DATE=@@EPOCH@ git -c user.name=Builder -c user.email=builder@example.invalid commit -m 'Local source snapshot'
-export UV_GIT_LFS=true
 uv sync --locked --no-dev --group packaging --managed-python --python 3.12.13
 uv run --locked --no-sync ssddr --version
 uv build --wheel

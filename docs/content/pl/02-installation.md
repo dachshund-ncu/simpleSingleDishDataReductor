@@ -17,20 +17,17 @@ W Linuksie uruchom **Simple Single Dish Data Reductor** z menu aplikacji lub wpi
 
 ## Uruchomienie z kodu źródłowego {#source-install}
 
-Otwórz lokalną kopię repozytorium w wersji, której chcesz użyć. Zainstaluj Git LFS i uv 0.11.7. SSDDR wymaga Pythona 3.11 lub nowszego, a repozytorium domyślnie wybiera Pythona 3.12. W katalogu repozytorium wykonaj poniższe polecenia. [Repozytorium SSDDR](https://github.com/dachshund-ncu/simpleSingleDishDataReductor)
+Otwórz lokalną kopię repozytorium w wersji, której chcesz użyć. Zainstaluj Git i uv 0.11.7. SSDDR wymaga Pythona 3.11 lub nowszego, a repozytorium domyślnie wybiera Pythona 3.12. W katalogu repozytorium wykonaj poniższe polecenia. [Repozytorium SSDDR](https://github.com/dachshund-ncu/simpleSingleDishDataReductor)
 
 ```sh
-git lfs install
-git lfs pull
-export UV_GIT_LFS=true
 uv sync --locked
 uv run --locked --no-sync ssddr --version
 uv run --locked --no-sync ssddr
 ```
 
-W PowerShell ustaw zmienną za pomocą `$env:UV_GIT_LFS = "true"`. Polecenie `ssddr observation.tar.bz2` od razu otwiera pojedyncze archiwum. Podanie kilku ścieżek dodaje archiwa do obszaru roboczego. Dodaj `--onoff` dla obserwacji w trybie on-off i `--nocal`, aby początkowo wyłączyć automatyczną kalibrację strumienia. Przy pracy z kodem źródłowym poprzedź `ssddr` poleceniem `uv run --locked --no-sync`.
+Polecenie `ssddr observation.tar.bz2` od razu otwiera pojedyncze archiwum. Podanie kilku ścieżek dodaje archiwa do obszaru roboczego. Dodaj `--onoff` dla obserwacji w trybie on-off i `--nocal`, aby początkowo wyłączyć automatyczną kalibrację strumienia. Przy pracy z kodem źródłowym poprzedź `ssddr` poleceniem `uv run --locked --no-sync`.
 
-W Linuksie po przygotowaniu Git LFS możesz też zainstalować aplikację i wpis w menu za pomocą `./scripts/ssddr-desktop install`. Uruchom `./scripts/ssddr-desktop update` z nowszej kopii repozytorium, aby zaktualizować program, albo `./scripts/ssddr-desktop uninstall`, aby usunąć tę instalację.
+W Linuksie możesz też zainstalować aplikację i wpis w menu za pomocą `./scripts/ssddr-desktop install`. Uruchom `./scripts/ssddr-desktop update` z nowszej kopii repozytorium, aby zaktualizować program, albo `./scripts/ssddr-desktop uninstall`, aby usunąć tę instalację.
 
 ## Pierwsze uruchomienie i praca offline {#offline}
 

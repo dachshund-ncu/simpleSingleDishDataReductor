@@ -53,13 +53,12 @@ offline-only users can set `allow_internet = False` under `[utils.data]` and
 
 ### Python checkout
 
-From a checkout of the release, use uv 0.11.7 and Git LFS. SSDDR requires
-Python 3.11 or newer. The checkout selects Python 3.12 by default.
+Use Git, uv 0.11.7 and Python 3.11 or newer. The checkout selects Python 3.12
+by default. The locked SALSA and barycorrpy revisions use ordinary Git.
+If you previously exported `UV_GIT_LFS`, remove that setting from your shell
+profile and run `unset UV_GIT_LFS` in your current shell.
 
 ```sh
-git lfs install
-git lfs pull
-export UV_GIT_LFS=true
 uv sync --locked
 uv run --locked --no-sync ssddr
 ```
@@ -68,7 +67,6 @@ On Linux, you can instead install SSDDR and its application-menu launcher from
 the checkout.
 
 ```sh
-git lfs install
 ./scripts/ssddr-desktop install
 ```
 
@@ -259,8 +257,8 @@ SALSA in the currently applied amplitude unit. Both stages retain their
 existing sample selection and masks. These diagnostics leave scan acceptance,
 model inputs, checkpoints and archived FITS samples intact.
 
-SSDDR pins [NCU-SALSA 1.0.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/a5fe46c17f13f18e5b0d0da926eb61cda0c31169) with Git LFS enabled. Check
-`git lfs version`, remove development source overrides and run `uv sync --locked`.
+SSDDR pins [NCU-SALSA 1.0.0](https://github.com/dachshund-ncu/ncu-salsa-rt4/commit/a5fe46c17f13f18e5b0d0da926eb61cda0c31169).
+Remove development source overrides and run `uv sync --locked`.
 Start a fresh session after upgrading.
 
 When reopening a product for reduced FITS analysis, SALSA masks 24 samples at

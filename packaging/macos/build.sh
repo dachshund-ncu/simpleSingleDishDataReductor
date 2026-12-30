@@ -17,7 +17,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export UV_GIT_LFS=true
 export UV_PROJECT_ENVIRONMENT="$work/venv"
 export PYINSTALLER_CONFIG_DIR="$work/pyinstaller"
 export SSDDR_ICON_DIR="$work/icons"

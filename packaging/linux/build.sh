@@ -17,7 +17,6 @@ if [[ ${1:-} == clean ]]; then
     exit
 fi
 
-export UV_GIT_LFS=true
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct)}"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

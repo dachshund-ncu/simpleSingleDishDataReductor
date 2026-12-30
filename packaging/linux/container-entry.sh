@@ -11,10 +11,10 @@ if [[ $1 == build ]]; then
         source /out/tools/linux/ubuntu-runtime.sh
         apt-get update
         apt-get install -y --no-install-recommends "${ubuntu_runtime[@]}" \
-            curl git git-lfs gcc binutils libc6-dev \
+            curl git gcc binutils libc6-dev \
             desktop-file-utils passwd
     else
-        dnf install -y curl-minimal git git-lfs python3 gcc binutils glibc-devel \
+        dnf install -y curl-minimal git python3 gcc binutils glibc-devel \
             rpm-build desktop-file-utils shadow-utils tar \
             libglvnd-glx libglvnd-egl libxkbcommon-x11 xcb-util-cursor \
             xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
@@ -30,7 +30,6 @@ if [[ $1 == build ]]; then
     tar --no-same-owner -xf /out/source.tar -C /home/builder/source
     chown -R builder /home/builder/source
     cd /home/builder/source
-    runuser -u builder -- git lfs install --skip-repo
     runuser -u builder -- uv python install 3.12.13
     runuser -u builder -- bash -ec '
         export PATH="$(dirname "$(uv python find --managed-python 3.12.13)"):$PATH"

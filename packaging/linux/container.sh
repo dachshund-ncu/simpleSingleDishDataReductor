@@ -20,8 +20,8 @@ pending=$root/dist/$target/pending
 work=$(mktemp -d "$root/dist/.linux.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-# Snapshot tracked and new source files, including hydrated LFS objects. The
-# build cannot see a developer's venv, previous installers or Git credentials.
+# Snapshot tracked and new source files. The build cannot see a developer's
+# venv, previous installers or Git credentials.
 git ls-files -z --cached --others --exclude-standard |
     tar --null -T - -cf "$work/source.tar"
 mkdir -p "$work/tools/linux"

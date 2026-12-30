@@ -18,7 +18,6 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) "ssddr-$([guid]::NewGuid().T
 Push-Location $root
 try {
     New-Item -ItemType Directory -Path $work | Out-Null
-    $env:UV_GIT_LFS = 'true'
     $env:UV_PROJECT_ENVIRONMENT = "$work/venv"
     $env:PYINSTALLER_CONFIG_DIR = "$work/pyinstaller"
     $env:SSDDR_ICON_DIR = "$work/icons"

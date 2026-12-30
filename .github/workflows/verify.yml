@@ -7,8 +7,6 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    env:
-      UV_GIT_LFS: 'true'
     strategy:
       matrix:
         python: ['3.11', '3.12']
@@ -21,14 +19,6 @@ jobs:
           source packaging/linux/ubuntu-runtime.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${ubuntu_runtime[@]}"
-      - name: Set up Git LFS
-        run: |
-          if ! git lfs version; then
-            sudo apt-get update
-            sudo apt-get install -y git-lfs
-            git lfs version
-          fi
-          git lfs install
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.11.7'
@@ -131,7 +121,14 @@ jobs:
               else:
                   assert requested == source["tag"] == f"v{salsa.version}"
               assert f"ncu-salsa-rt4 @ git+{source['git']}@{requested}" in project["project"]["dependencies"]
-              assert salsa_origin["vcs_info"]["git_lfs"] is source["lfs"] is True
+              assert source["lfs"] is False
+              assert salsa_origin["vcs_info"].get("git_lfs", False) is False
+              [bary_pin] = [item for item in lock["package"] if item["name"] == "barycorrpy"]
+              bary_origin = json.loads(distribution("barycorrpy").read_text("direct_url.json"))
+              assert bary_origin["vcs_info"]["commit_id"] == bary_pin["source"]["git"].rsplit("#", 1)[1]
+              assert bary_origin["vcs_info"].get("git_lfs", False) is False
+              for pin in (salsa_pin, bary_pin):
+                  assert "lfs=true" not in pin["source"]["git"]
               assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))
               for name in license_files | {
                   "packaging/licenses/CFITSIO-4.6.4",

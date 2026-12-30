@@ -59,11 +59,10 @@ stability investigation remain outside this integration.
 
 ### Development installations
 
-Use the checkout's Python 3.11 or newer, uv 0.11.7 and Git LFS. From SSDDR:
+For the current checkout use Python 3.11 or newer, Git and uv 0.11.7.
+The Git LFS settings in past verification records apply to those builds only.
 
 ```sh
-git lfs install
-export UV_GIT_LFS=true
 uv lock --check
 uv sync --locked
 uv run --locked --no-sync python -c 'from importlib.metadata import distribution; from ncu_salsa_rt4 import programmatic; print(programmatic.__file__); print(distribution("ncu-salsa-rt4").read_text("direct_url.json"))'
@@ -886,9 +885,8 @@ Tests used temporary profiles throughout.
 
 ### Source and wheel installation
 
-Use Python 3.11 or newer, uv 0.11.7 and Git LFS. Run
-`git lfs install`, export `UV_GIT_LFS=true`, and use
-`uv lock --check` and `uv sync --locked`. The verified editable
+For current builds, follow the [checkout instructions](../README.md#python-checkout).
+The verified editable
 development override used a temporary archive of the exact SALSA source
 and lived in its own virtual environment. The portable locked install
 uses the Git origin. SSDDR's runtime imports of the SALSA programmatic
