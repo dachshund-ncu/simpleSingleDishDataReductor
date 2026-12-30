@@ -179,8 +179,9 @@ calibration factor, or export uncalibrated spectra.
 The GUI checks for stable SSDDR releases at startup when due and at most
 once per day automatically. Use **Help → Check for application updates…** at
 any time. The **Updates** button shows installed and available versions for
-SSDDR and for segmentation models. The application notice opens the official
-GitHub release page in your browser. Install application updates using your
+SSDDR and for segmentation models. Click the main button to open the application
+release, or the arrow to choose a notice. A model-only notice opens Model bundles.
+If the browser cannot start, use **Copy link** to copy the release URL. Install application updates using your
 usual installation method.
 
 The segmentation model notice opens **Advanced → Model bundles…**, where

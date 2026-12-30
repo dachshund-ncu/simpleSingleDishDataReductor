@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 import json
+import sys
 from time import time
 from urllib.parse import quote, urlsplit
 
 from packaging.version import InvalidVersion, Version
-from PyQt6 import QtCore, QtNetwork
+from PyQt6 import QtCore, QtGui, QtNetwork
 
 from ..application import application_release, repository_url
 from ..directories import app_directories
@@ -45,9 +46,48 @@ def _delay(now, last_attempt):
     return CHECK_INTERVAL - elapsed if 0 <= elapsed < CHECK_INTERVAL else 0
 
 
+def _desktop_environment():
+    """Give the external launcher the system libraries, without changing SSDDR."""
+    env = QtCore.QProcessEnvironment.systemEnvironment()
+    if env.contains("LD_LIBRARY_PATH_ORIG"):
+        env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH_ORIG"))
+    else:
+        env.remove("LD_LIBRARY_PATH")
+    for name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+        if getattr(sys, "_MEIPASS", None) and sys._MEIPASS in env.value(name):
+            env.remove(name)
+    return env
+
+
+def open_release_url(parent, url, failed):
+    """Report refusal to launch, including a nonzero exit from xdg-open."""
+    if not (sys.platform.startswith("linux") and getattr(sys, "frozen", False)):
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
+            failed(url)
+        return
+    launcher = QtCore.QProcess(parent)
+    launcher.setProcessEnvironment(_desktop_environment())
+    launcher.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.ForwardedChannels)
+
+    def done(code, status):
+        launcher.deleteLater()
+        if code != 0 or status != QtCore.QProcess.ExitStatus.NormalExit:
+            failed(url)
+
+    def error(kind):
+        if kind == QtCore.QProcess.ProcessError.FailedToStart:
+            launcher.deleteLater()
+            failed(url)
+
+    launcher.errorOccurred.connect(error)
+    launcher.finished.connect(done)
+    launcher.start("xdg-open", [url])
+
+
 class ApplicationUpdateChecker(QtCore.QObject):
     release_changed = QtCore.pyqtSignal(object)
     manual_feedback = QtCore.pyqtSignal(str)
+    manual_release = QtCore.pyqtSignal()
 
     def __init__(self, parent, *, network=None, clock=time):
         super().__init__(parent)
@@ -188,6 +228,7 @@ class ApplicationUpdateChecker(QtCore.QObject):
     def _finish(self, error):
         self._deadline.stop()
         message = error
+        available = None
         if not error:
             self._settings.setValue("lastSuccessfulCheckUtc", int(self._clock()))
             self._settings.setValue("latestStableTag", self._best.tag if self._best else "")
@@ -199,7 +240,10 @@ class ApplicationUpdateChecker(QtCore.QObject):
         self._lock.unlock()
         self._schedule(self._automatic_delay(int(self._clock())) or CHECK_INTERVAL)
         if self._manual:
-            self.manual_feedback.emit(message)
+            if not error and available is not None:
+                self.manual_release.emit()
+            else:
+                self.manual_feedback.emit(message)
 
     def stop(self):
         self._timer.stop()

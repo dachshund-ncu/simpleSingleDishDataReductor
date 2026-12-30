@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QMenuBar
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
 from .about import AboutDialog
-from .application_updates import ApplicationUpdateChecker
+from .application_updates import ApplicationUpdateChecker, open_release_url
 from .automation_dialog import AutomationDialog, AutomationProgress, AutomationWorker
 from .appearance import apply_theme, university_branding
 from .moreEfficentFigureTemplate import templateFigurePG
@@ -117,6 +117,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._application_update = ApplicationUpdateChecker(self)
         self._application_update.release_changed.connect(self._notify_application_update)
         self._application_update.manual_feedback.connect(self._show_application_update_feedback)
+        self._application_update.manual_release.connect(self._show_release_notice)
         self._application_release = None
 
         # -- initialize ui elements
@@ -991,10 +992,31 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                                        release.version if release is not None else None,
                                        "Open the official release page.")
 
+    def _show_release_notice(self):
+        QtWidgets.QToolTip.hideText()
+        if self.isVisible() and self._application_release is not None:
+            button = self._updates_menu
+            button.menu().popup(button.mapToGlobal(button.rect().bottomLeft()))
+
     def _open_application_release(self):
         if self._application_release is not None:
             url = self._application_update.release_url(self._application_release)
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+            open_release_url(self, url, self._release_open_failed)
+
+    def _release_open_failed(self, url):
+        box = QtWidgets.QMessageBox(self)
+        box.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.setWindowTitle("SSDDR update")
+        box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+        box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        box.setText("Could not open the release page. Copy the address into your browser.")
+        box.setInformativeText(url)
+        box.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+                                    | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Close)
+        copy = box.addButton("Copy link", QtWidgets.QMessageBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(url))
+        box.open()
 
     def _show_application_update_feedback(self, message):
         if self.isVisible():

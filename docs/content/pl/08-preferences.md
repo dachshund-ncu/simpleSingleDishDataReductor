@@ -10,7 +10,7 @@ W aktywnym widoku skanów wybór numeru w **Advanced → BBC for LHC** lub **BBC
 
 ## Aktualizacje aplikacji {#app-updates}
 
-SSDDR sprawdza stabilne wydania aplikacji przy uruchomieniu, jeśli upłynął odpowiedni czas. Automatyczne sprawdzenia dzieli co najmniej 24 godziny. Program zapisuje czas ostatniego udanego sprawdzenia. Aby sprawdzić ręcznie, użyj **Help → Check for application updates…**. Gdy pojawi się nowsze wydanie, po prawej u góry dostępne jest menu **Updates**. Pozycja aplikacji pokazuje wersję zainstalowaną i dostępną oraz otwiera oficjalną stronę wydania. Zainstaluj aktualizację tak samo jak wcześniejszy pakiet lub uruchom nowszą kopię źródeł. Pozycja dotycząca modeli otwiera **Model bundles**.
+SSDDR sprawdza stabilne wydania aplikacji przy uruchomieniu, jeśli upłynął odpowiedni czas. Automatyczne sprawdzenia dzieli co najmniej 24 godziny. Program zapisuje czas ostatniego udanego sprawdzenia. Aby sprawdzić ręcznie, użyj **Help → Check for application updates…**. Gdy pojawi się nowsze wydanie, po prawej u góry dostępne jest menu **Updates**. Kliknij główną część przycisku, aby otworzyć stronę wydania, albo strzałkę, aby wybrać aktualizację z menu. Jeśli uruchomienie przeglądarki się nie powiedzie, użyj **Copy link**. Zainstaluj aktualizację tak samo jak wcześniejszy pakiet lub uruchom nowszą kopię źródeł. Pozycja dotycząca modeli otwiera **Model bundles**.
 
 ![Komunikat z ręcznego sprawdzania aktualizacji przy błędzie połączenia](../../screenshots/application-update-feedback.png)
 

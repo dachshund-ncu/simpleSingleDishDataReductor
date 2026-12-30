@@ -155,3 +155,44 @@ def test_throttled_parallel_startup_and_closing_releases_lock(checkers):
     assert not feedback
     second.check(manual=True)
     assert len(other_network.calls) == 1
+
+
+def test_manual_success_offers_actionable_notice(checkers):
+    create, _ = checkers
+    checker, network, available, feedback = create()
+    notices = []
+    checker.manual_release.connect(lambda: notices.append(available[-1].tag))
+    checker.check(manual=True)
+    network.reply.complete([release("v1.44.1")])
+    assert notices == ["v1.44.1"] and not feedback
+
+
+@pytest.mark.skipif(not updates.sys.platform.startswith("linux"), reason="Linux bundle integration")
+@pytest.mark.parametrize("exit_code", [0, 3, None])
+def test_frozen_release_launcher(checkers, tmp_path, monkeypatch, exit_code):
+    import os
+
+    parent = checkers[0]()[0]
+    monkeypatch.setattr(updates.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updates.sys, "_MEIPASS", "/bundle", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle:/system")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/system")
+    monkeypatch.setenv("QT_PLUGIN_PATH", "/bundle/qt")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = tmp_path / "opened"
+    monkeypatch.setenv("OPENED", str(result))
+    if exit_code is not None:
+        tool = tmp_path / "xdg-open"
+        tool.write_text('#!/bin/sh\necho "$1 $LD_LIBRARY_PATH ${QT_PLUGIN_PATH:-clean}" > "$OPENED"\n'
+                        + f"exit {exit_code}\n")
+        tool.chmod(0o755)
+    url = parent.release_url(updates.stable_tag("v1.44.1"))
+    errors = []
+    updates.open_release_url(parent, url, errors.append)
+    process = parent.findChild(QtCore.QProcess)
+    process.waitForFinished(3000)
+    QtCore.QCoreApplication.processEvents()
+    if exit_code is not None:
+        assert result.read_text().strip() == f"{url} /system clean"
+    assert errors == ([] if exit_code == 0 else [url])
+    assert os.environ["LD_LIBRARY_PATH"] == "/bundle:/system"

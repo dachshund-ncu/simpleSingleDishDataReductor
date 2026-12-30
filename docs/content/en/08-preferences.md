@@ -10,7 +10,7 @@ In an active scan view, choosing a slot in **Advanced → BBC for LHC** or **BBC
 
 ## Application updates {#app-updates}
 
-SSDDR checks for stable application releases at startup when due. SSDDR spaces automatic checks at least 24 hours apart and records the last successful check. To check now, use **Help → Check for application updates…**. When a newer application release is available, **Updates** appears near the top right. Its application item shows the installed and available versions and opens the official release page. Install the update through your usual package or checkout workflow. Model notices use the same menu and open **Model bundles**.
+SSDDR checks for stable application releases at startup when due. SSDDR spaces automatic checks at least 24 hours apart and records the last successful check. To check now, use **Help → Check for application updates…**. When a newer application release is available, **Updates** appears near the top right. Click the main button for the official release page, or the arrow to choose an update from the menu. If the browser does not open, use **Copy link**. Install the update through your usual package or checkout workflow. Model notices use the same menu and open **Model bundles**.
 
 ![Feedback from a live application update check that could not connect](../../screenshots/application-update-feedback.png)
 

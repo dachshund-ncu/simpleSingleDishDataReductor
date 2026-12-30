@@ -11,13 +11,14 @@ class UpdateMenu(QtWidgets.QToolButton):
         self.setText("Updates")
         self.setAutoRaise(True)
         self.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         bind_icon(self, "bolt-solid")
         menu = QtWidgets.QMenu(self)
         menu.setToolTipsVisible(True)
         self.setMenu(menu)
         self.application = menu.addAction("", open_release)
         self.models = menu.addAction("", open_models)
+        self.clicked.connect(self._open_notice)
         bind_icon(self.application, "satellite-dish-solid")
         bind_icon(self.models, "robot-solid")
         for action in (self.application, self.models):
@@ -29,6 +30,13 @@ class UpdateMenu(QtWidgets.QToolButton):
         policy.setRetainSizeWhenHidden(True)
         self.setSizePolicy(policy)
         self.hide()
+
+    def _open_notice(self):
+        # The arrow always opens the menu. The main button follows the visible notice.
+        if self.application.isVisible():
+            self.application.trigger()
+        elif self.models.isVisible():
+            self.models.trigger()
 
     def set_release(self, action, label, installed, available, instructions):
         if available is not None:

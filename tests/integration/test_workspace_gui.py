@@ -2513,7 +2513,7 @@ def test_model_update_notification_and_confirmed_install(workspace_gui, monkeypa
     assert [url for url, _ in model_http.calls] == [catalog_url]
 
     opened = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
     menu = updates.menu()
     menu.popup(updates.mapToGlobal(updates.rect().bottomLeft()))
     workspace_gui.app.processEvents()
@@ -2906,3 +2906,35 @@ def test_default_and_manual_final_solver_support(workspace_gui, on_off, monkeypa
     assert data.final_origin == "Default"
     window._mainWindowWidget__set_fit_order(10)
     np.testing.assert_array_equal(data.finalFitRes, original)
+
+
+def test_application_notice_menu_and_browser_refusal(workspace_gui, monkeypatch):
+    from PyQt6 import QtCore, QtGui, QtTest, QtWidgets
+    from simpleSingleDishDataReductor.UI.application_updates import stable_tag
+
+    window = workspace_gui.open([])
+    window.show()
+    checker = window._application_update
+    checker.installed = "1.44"
+    checker.release_changed.emit(checker._available(stable_tag("v1.44.1")))
+    workspace_gui.app.processEvents()
+    button = window._updates_menu
+    expected = "https://github.com/dachshund-ncu/simpleSingleDishDataReductor/releases/tag/v1.44.1"
+    opened = []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    click = QtCore.Qt.MouseButton.LeftButton
+    QtTest.QTest.mouseClick(button, click, pos=button.rect().center())
+    assert opened == [expected]
+    checker.manual_release.emit()
+    workspace_gui.app.processEvents()
+    menu = button.menu()
+    assert menu.isVisible()
+    QtTest.QTest.mouseClick(menu, click, pos=menu.actionGeometry(button.application).center())
+    assert opened == [expected, expected]
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: False)
+    button.application.trigger()
+    box = window.findChild(QtWidgets.QMessageBox)
+    assert box.isVisible() and box.informativeText() == expected
+    next(b for b in box.buttons() if b.text() == "Copy link").click()
+    assert workspace_gui.app.clipboard().text() == expected
+    assert window._model_dialog is None
