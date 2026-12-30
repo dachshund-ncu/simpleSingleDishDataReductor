@@ -76,6 +76,13 @@ the current scan in view. With a nonempty stack the summary can open
 automatically after all scans are decided. Use <b>Finish LHC</b> or
 <b>Finish RHC</b> to review the stack explicitly.</p>
 
+<p><b>Tsys limit</b> applies independently to both raw scans of the selected
+BBC. Enter a positive maximum in K or set 0 to restore the transition default.
+SALSA accepts up to 70 K for CH3OH 6668 and 300 K otherwise. The scan
+readout shows both readings, the limit and any rejection. Hover for details.
+Nonpositive, nonfinite and substituted readings always fail. After raising a
+limit, review the rejected pairs again before adding them.</p>
+
 <h2><a name="automatic"></a>Threshold-based automatic scan selection</h2>
 <p>Choose <b>Automatic mode</b> and click the total flux diagnostic to set a
 threshold. Inspect the preview, then select <b>Process scans</b> or press A.

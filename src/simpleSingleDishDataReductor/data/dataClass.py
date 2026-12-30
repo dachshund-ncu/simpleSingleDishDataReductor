@@ -48,6 +48,7 @@ class dataContainter:
         self._revision_drafts: dict[Polarization, PolarizationDraft] = {}
         self._accepted_baselines: dict[int, BaselineSettings] = {}
         self.prepared_observation = None
+        self._tsys_limits = {}
         self._edited_scan_rows: dict[tuple[int, int], np.ndarray] = {}
         self._scan_fit_cache = None
         self._stack_cache = None
@@ -70,7 +71,7 @@ class dataContainter:
             self.prepared_observation = prepare_raw_observation(self.obs)
             diagnostic = observation_diagnostics(self.prepared_observation)
             self.zTab = diagnostic.zenith_deg
-            self.tsysTab = diagnostic.system_temperature_k
+            self.tsysTab = self.prepared_observation.raw_tsys_k
             self.totalFluxTab = diagnostic.total_amplitude
             self.startEpoch = diagnostic.start_mjd
             self.timeTab = diagnostic.scan_hours
@@ -213,7 +214,36 @@ class dataContainter:
 
         return scan_edge_rms(data)
 
+    @property
+    def max_tsys_k(self):
+        return self._tsys_limits.get((self.selection.polarization, self.actualBBC))
+
+    def tsys_checks(self, index):
+        if self.prepared_observation is None:
+            return ()
+        return self.prepared_observation.check_tsys(index, self.actualBBC, max_tsys_k=self.max_tsys_k)
+
+    def set_tsys_limit(self, value):
+        """Revalidate this hand only. Loosening a limit never adds scans implicitly."""
+        from ncu_salsa_rt4.tsys import maximum_override, rejection_reason
+
+        limit = maximum_override(value)
+        if limit == self.max_tsys_k:
+            return
+        self._tsys_limits[self.selection.polarization, self.actualBBC] = limit
+        self._mark_revision()
+        for index in tuple(self.scansInStack):
+            if reason := rejection_reason(self.tsys_checks(index)):
+                self._remove_contribution(index, "DISCARDED")
+                self._rejection_reasons[index] = reason
+                self._record_scan_override(index)
+
+    def _require_tsys(self, index):
+        if self.prepared_observation is not None:
+            self.prepared_observation.require_tsys(index, self.actualBBC, max_tsys_k=self.max_tsys_k)
+
     def _scan_contribution(self, scan_index, baseline=None):
+        self._require_tsys(scan_index)
         if not 0 <= scan_index < len(self.scans_proceed):
             raise ValueError("Scan index is outside the observation.")
         if baseline is None:
@@ -347,6 +377,8 @@ class dataContainter:
             raise ValueError("This scan already has an original proposal.")
         if self._proposal_bbc not in (None, self.actualBBC):
             raise ValueError("The original proposals belong to another BBC.")
+        if proposal.accepted:
+            self._require_tsys(scan_index)
         raw = self.scan_samples(self.actualBBC, scan_index)
         labels = proposal.labels
         if labels is not None:
@@ -427,6 +459,8 @@ class dataContainter:
 
         if not self.stack:
             return stack_mean((), channel_count=0)
+        for index in self.scansInStack:
+            self._require_tsys(index)
         count = self.velTab[self.actualBBC - 1].size
         if self._stack_cache is not None:
             bbc, cached_count, contributions, mean, _ = self._stack_cache
@@ -442,7 +476,8 @@ class dataContainter:
                 saved is not None and row is saved[0] and saved[1].bbc_slot == self.actualBBC
                 for row, saved in zip(self.stack, accepted, strict=True)
             ):
-                scientific = stack_scans(prepared, self.actualBBC, (saved[1] for saved in accepted))
+                scientific = stack_scans(prepared, self.actualBBC, (saved[1] for saved in accepted),
+                                         max_tsys_k=self.max_tsys_k)
         mean = scientific.mean if scientific is not None else stack_mean(self.stack, channel_count=count)
         self._stack_cache = None
         if all(not row.flags.writeable for row in self.stack):
@@ -549,7 +584,13 @@ class dataContainter:
         """Replace decisions using the original merged-scan amplitude diagnostic."""
         if not np.isfinite(threshold):
             raise ValueError("Automatic selection needs a finite threshold.")
+        from ncu_salsa_rt4.tsys import rejection_reason
+
         selected = self.totalFluxTab[self.actualBBC - 1] < threshold
+        reasons = [rejection_reason(self.tsys_checks(i)) for i in range(len(selected))]
+        for i, reason in enumerate(reasons):
+            if reason:
+                selected[i] = False
         indices = np.flatnonzero(selected).tolist()
         contributions = [self._scan_contribution(scan) for scan in indices]
         baseline = self._baseline_settings(self.fitBoundsChannels)
@@ -566,7 +607,7 @@ class dataContainter:
         self.scansInStack = indices
         self._accepted_baselines = dict.fromkeys(indices, baseline)
         self.scans_proceed = decisions
-        self._rejection_reasons = {i: "Amplitude threshold" for i, keep in enumerate(selected) if not keep}
+        self._rejection_reasons = {i: reasons[i] or "Amplitude threshold" for i, keep in enumerate(selected) if not keep}
         self._scan_overrides.update(self._scan_proposals)
         self._reset_working_spectrum()
         return bool(indices)
@@ -1226,7 +1267,14 @@ class dataContainter:
 
         spectra, bbcs = (lhc, rhc), (lhc_bbc, rhc_bbc)
         self._validate_polarizations(*spectra, *bbcs, coefficients=coefficients)
-        product = self._science_product(self._confirmed_rows if rows is None else rows, spectra, bbcs)
+        rows = self._confirmed_rows if rows is None else rows
+        for pol, row in rows.items():
+            if row is not None and row.selection is not None:
+                for index in row.selection.accepted:
+                    self.prepared_observation.require_tsys(
+                        index, row.bbc_slot, max_tsys_k=self._tsys_limits.get((pol, row.bbc_slot)),
+                    )
+        product = self._science_product(rows, spectra, bbcs)
         if product is not None and any(
             row.spectrum.calibration.factor != coefficients[pol]
             or not self._matches_calibration(row.spectrum.calibration, provenance.get(pol), pol, row.bbc_slot)

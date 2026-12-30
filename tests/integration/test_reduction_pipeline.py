@@ -292,8 +292,11 @@ def test_archive_reference_products(case, digest, rest, endpoints, tsys, label, 
             assert type(table.header[f"CALCOEF{column}"]) is type(factor)
             assert table.header[f"CALMETH{column}"] == ("NONE" if factor is None else "MANUAL")
             assert table.header[f"TUNIT{column}"] == ("K" if factor is None else "Jy")
-            assert table.header[f"TSYS{column}"] == pytest.approx(temperature)
-            assert "first raw scan" in table.header.comments[f"TSYS{column}"]
+            assert first.original_tsys_k[bbc - 1] == temperature
+            expected_tsys = np.mean([reducer.obs.scans[2 * i + phase].original_tsys_k[bbc - 1]
+                                     for i in accepted for phase in (0, 1)], dtype=np.float64)
+            assert table.header[f"TSYS{column}"] == expected_tsys
+            assert "accepted RAW scans" in table.header.comments[f"TSYS{column}"]
             np.testing.assert_array_equal(table.data[f"Pol {column}"], spectrum[::-1].astype(np.float32))
             np.testing.assert_array_equal(automatic_hdus[1].data[f"Pol {column}"], table.data[f"Pol {column}"])
     # Inspect the on-disk card for an unquoted floating-point value.
@@ -439,6 +442,14 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
         assert window.data.fitOrder == 1
         assert window.data.fitBoundsChannels == [[1, 200]]
         assert window.scanStacker.fitDone
+
+        limit = window.scanStacker.tsysLimit
+        assert limit.value() == 0 and "automatic" in window.scanStacker.tsysStatus.text()
+        limit.setValue(1)
+        assert window.data.max_tsys_k == 1
+        assert "exceeds limit" in window.scanStacker.tsysStatus.text()
+        limit.setValue(0)
+        assert window.data.max_tsys_k is None
 
         # A rejected automatic pass leaves the scan view active.
         window.scanStacker.autoThreshold = 0.
@@ -1170,6 +1181,10 @@ def test_headless_actual_archive(archive, onoff, pairs, channels, local_observat
         from ncu_salsa_rt4 import NativeSpectrum, Taper
         assert NativeSpectrum.from_fits(output).metadata.taper_provenance == Taper.HANNING
         assert hdus[1].header["BBC1"] == 3 and hdus[1].header["BBC2"] == 4
+        for hand, slot in enumerate((3, 4), 1):
+            expected = np.mean([prepared_inputs[0].scans[i].original_tsys_k[slot - 1]
+                                for i in (0, 1, 2 * pairs - 2, 2 * pairs - 1)])
+            assert hdus[1].header[f"TSYS{hand}"] == expected
         assert hdus[1].header["TUNIT1"] == "K"
     product = output.read_bytes()
     assert main(args) == 1
@@ -1371,3 +1386,148 @@ def test_batch_pins_bundle_and_completed_review_survives_remote_install(
     manager.rollback()
     assert manager.load().identity.version == "0.11.0"
     assert first.session.polarization_reviews["LHC"].final_proposal.model == factory.final.identity
+
+
+def test_tsys_real_batch_manual_and_session_isolation(local_observation_environment):
+    from threading import Event
+
+    from ncu_salsa_rt4 import FitsSpectrum
+    from simpleSingleDishDataReductor.data.batch import AutomationOptions, run_batch
+    from simpleSingleDishDataReductor.data.programmatic import load_session
+    from simpleSingleDishDataReductor.data.workspace import Workspace
+
+    root = local_observation_environment
+    archive = ROOT / "tests/sample_data/g23p207_20180120.tar.bz2"
+    workspace = Workspace(root, calibrate=False)
+    (entry,), _ = workspace.add([archive], on_off=False, bbcs=(3, 4))
+    updates = []
+    result = run_batch(workspace, AutomationOptions(bbcs=(3, 4), allow_grid_mismatch=True),
+                       cancelled=Event(), report=updates.append)
+    assert result.failed == 1 and not result.completed
+    assert "No scans accepted" in updates[-1].message and "limit 70 K" in updates[-1].message
+    assert entry.session is None and not list(root.glob("*.fits"))
+
+    session = load_session(archive, False, False, (3, 4))
+    assert not session.auto_select(1e99)
+    with pytest.raises(ValueError, match="BBC slot 3"):
+        session.addToStack(0)
+    assert session.tsysTab[2, 0] == 1e9
+    session.setActualBBC(1)
+    session.addToStack(0)
+    assert session.stack_mean().size
+    session.set_tsys_limit(1)
+    assert not session.scansInStack and not session.stack_mean().size
+    assert "manual" in session.scan_rejection_reason(0)
+    with pytest.raises(ValueError, match="limit 1 K"):
+        session.addToStack(0)
+    session.setActualBBC(2)
+    assert session.max_tsys_k is None
+    session.setActualBBC(1)
+    assert session.max_tsys_k == 1
+    independent = load_session(archive, False, False, (1, 4))
+    independent.addToStack(0)
+    assert independent.max_tsys_k is None and independent.scansInStack == [0]
+    session.select_polarization("RHC")
+    assert session.max_tsys_k is None
+    session.select_polarization("LHC")
+    assert session.max_tsys_k == 1
+    session.set_tsys_limit(None)
+    assert not session.scansInStack
+    session.addToStack(0)
+
+    valid = Workspace(root, calibrate=False)
+    valid.add([archive], on_off=False, bbcs=(1, 4))
+    result = run_batch(valid, AutomationOptions(bbcs=(1, 4), allow_grid_mismatch=True),
+                       cancelled=Event(), report=updates.append)
+    assert result.completed == 1 and not result.failed
+    output, = root.glob("*.fits")
+    assert np.isfinite(FitsSpectrum(str(output)).i_tab).all()
+    header = fits.getheader(output, 1)
+    for hand, slot in enumerate((1, 4), 1):
+        assert header[f"TSYS{hand}"] == np.mean([s.original_tsys_k[slot - 1] for s in session.obs.scans])
+
+
+def test_hard_tsys_rejection_survives_high_override(local_observation_environment, monkeypatch):
+    from ncu_salsa_rt4.scan import Scan
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.programmatic import PolarizationPlan, load_session, prepare_reduction
+    from simpleSingleDishDataReductor.data.review import BaselineSettings, ScanProposal
+
+    # Inject one bad member per pair in memory, before the real mK conversion.
+    invalid = (-7., np.nan, 0., np.inf, -np.inf)
+    faults = {4 * i + member * 3: value for i, value in enumerate(invalid) for member in (0, 1)}
+    scale = Scan.scale_tsys_to_mK
+
+    def inject(scan):
+        if scan.scan_index in faults:
+            scan.tsys[0] = faults[scan.scan_index]
+        if scan.scan_index in (20, 21):
+            scan.tsys[0] = 1000.  # Genuine positive control, identical processed value to a fallback.
+        scale(scan)
+
+    monkeypatch.setattr(Scan, "scale_tsys_to_mK", inject)
+    session = load_session(ROOT / "tests/sample_data/g23p207_20180120.tar.bz2", False, False, (1, 4))
+    fit = BaselineSettings(1, ((1, 4096),), .01)
+    plan = PolarizationPlan(tuple(ScanProposal(True, fit) for _ in range(15)), max_tsys_k=2000)
+    with pytest.raises(ValueError, match="hard rejection.*nonpositive, substituted"):
+        prepare_reduction(session, (plan, plan), allow_grid_mismatch=True)
+    assert session.max_tsys_k == 2000 and not session.scansInStack
+
+    provider = DecisionProvider(DecisionConfig(max_tsys_k=2000))
+    predict = provider._predict
+    batches = []
+
+    def observe(stage, spectra):
+        batches.append(spectra.copy())
+        return predict(stage, spectra)
+
+    monkeypatch.setattr(provider, "_predict", observe)
+    proposals = provider.propose_scans(session)
+    np.testing.assert_array_equal(batches[0], [session.scan_samples(1, i) for i in range(10, 15)])
+    for index, (member, value) in enumerate(faults.items()):
+        check = session.tsys_checks(index)[member % 2]
+        assert check.hard_reason and check.reading.scan_index == member
+        assert check.reading.substituted == (value < 0)
+        np.testing.assert_equal(check.reading.measured_k, value)
+        assert check.summary in proposals[index].reason and proposals[index].labels is None
+        with pytest.raises(ValueError, match="hard rejection"):
+            session.addToStack(index)
+        with pytest.raises(ValueError, match="hard rejection"):
+            session.apply_scan_proposal(index, plan.scans[index])
+    assert session.auto_select(1e99) and session.scansInStack == list(range(10, 15))
+    session.set_tsys_limit(None)
+    assert session.scansInStack == list(range(11, 15))
+    session.setActualBBC(2)
+    assert session.auto_select(1e99) and session.scansInStack == list(range(15))
+    provider.propose_scans(session)
+    np.testing.assert_array_equal(batches[1], [session.scan_samples(2, i) for i in range(15)])
+
+    session.setActualBBC(1)
+    session.set_tsys_limit(2000)
+    session.addToStack(10)
+    session.addToStack(12)
+    session.discardFromStack(10)
+    session.addToStack(10)
+    assert session.scansInStack == [12, 10]
+    session.calculateSpectrumFromStack("LHC")
+    session.clearStack("LHC")
+    session.select_polarization("RHC")
+    session.addToStack(0)
+    session.addToStack(1)
+    session.discardFromStack(1)
+    session.calculateSpectrumFromStack("RHC")
+    output = local_observation_environment / "restored.fits"
+    session.clearStack("RHC", export=True, destination=output)
+    scans = session.obs.scans
+    expected = np.mean([scans[i].original_tsys_k[0] for i in (24, 25)] + [1000., 1000.])
+    right = np.mean([scans[i].original_tsys_k[3] for i in (0, 1)])
+    with fits.open(output) as hdus:
+        assert hdus["RT4TUNE"].data["SCAN"].tolist() == [25, 26, 21, 22, 1, 2]
+        assert (hdus[1].header["TSYS1"], hdus[1].header["TSYS2"]) == (expected, right)
+
+    # Replacing a confirmed row with an unbound external array loses membership.
+    session.finalLHC = session.finalLHC.copy()
+    supplied = session.saveReducedDataToFits(destination=local_observation_environment / "supplied.fits")
+    header = fits.getheader(supplied, 1)
+    assert "TSYS1" not in header and "TSYS2" not in header
+    assert "lacks accepted RAW membership" in str(header["HISTORY"])

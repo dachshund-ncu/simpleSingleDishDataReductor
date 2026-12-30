@@ -56,6 +56,7 @@ jobs:
           from importlib.util import find_spec
           import json
           from pathlib import Path
+          import os
           import sys
           from tarfile import open as open_tar
           import tomllib
@@ -122,8 +123,13 @@ jobs:
               source = project["tool"]["uv"]["sources"]["ncu-salsa-rt4"]
               assert salsa_origin["url"] == source["git"]
               requested = salsa_origin["vcs_info"]["requested_revision"]
-              assert "rev" not in source
-              assert requested == source["tag"] == f"v{salsa.version}"
+              if "rev" in source:
+                  # Coordinated development builds must request the entire locked commit.
+                  assert os.environ["GITHUB_REF_TYPE"] != "tag"
+                  assert "tag" not in source
+                  assert requested == source["rev"] == salsa_origin["vcs_info"]["commit_id"]
+              else:
+                  assert requested == source["tag"] == f"v{salsa.version}"
               assert f"ncu-salsa-rt4 @ git+{source['git']}@{requested}" in project["project"]["dependencies"]
               assert salsa_origin["vcs_info"]["git_lfs"] is source["lfs"] is True
               assert all(Path(module.__file__).is_relative_to(Path(sys.prefix)) for module in (science, reduced_fits))

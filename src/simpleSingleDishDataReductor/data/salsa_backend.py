@@ -118,6 +118,9 @@ def supplied_product(obs, spectra, bbcs, frequency_grids, velocity_grids, coeffi
         first.AZ, first.EL, getattr(first, "lsrvel", None), getattr(first, "baryvel", None),
         integration_seconds=getattr(obs, "integration_seconds", getattr(prepared_metadata, "integration_seconds", None)),
         observation_id=getattr(obs, "observation_id", getattr(prepared_metadata, "observation_id", None)),
+        # A supplied row cannot establish which RAW pairs contributed. Retain
+        # this binding so SALSA records the missing selection in FITS HISTORY.
+        raw_provenance=getattr(prepared_metadata, "raw_provenance", getattr(obs, "reduction_provenance", None)),
     )
     rows = []
     for pol, samples, bbc in zip(("LHC", "RHC"), spectra, bbcs, strict=True):

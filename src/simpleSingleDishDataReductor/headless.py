@@ -71,6 +71,7 @@ def manual_main(argv):
     parser.add_argument("output", type=Path)
     parser.add_argument("--onoff", action="store_true", help="use on-off mode")
     parser.add_argument("--bbcs", nargs=2, type=int, default=DEFAULT_BBCS, metavar=("LHC", "RHC"))
+    parser.add_argument("--max-tsys-k", type=float, help="override each raw scan limit in K (0 restores automatic)")
     parser.add_argument("--accept", nargs="+", type=int, required=True, metavar="PAIR",
                         help="one-based pair numbers to accept in both polarizations")
     parser.add_argument("--baseline", nargs=2, type=int, action="append", required=True,
@@ -98,7 +99,7 @@ def manual_main(argv):
             ScanProposal(True, baseline) if pair in accepted else ScanProposal(False, reason="Excluded by input")
             for pair in range(1, count + 1)
         )
-        plans = tuple(PolarizationPlan(scans, FinalProposal(coefficient=factor))
+        plans = tuple(PolarizationPlan(scans, FinalProposal(coefficient=factor), args.max_tsys_k)
                       for factor in (args.factors or (None, None)))
 
         # Reuse the observation already opened to validate the input pair numbers.
@@ -129,7 +130,7 @@ def automatic_main(argv):
     parser.add_argument("--bbcs", nargs=2, type=int, choices=range(1, 5), default=DEFAULT_BBCS,
                         metavar=("LHC", "RHC"))
     parser.add_argument("--batch-size", type=int, default=32, help="spectra per inference batch")
-    parser.add_argument("--max-tsys-k", type=float)
+    parser.add_argument("--max-tsys-k", type=float, help="override each raw scan limit in K (0 restores automatic)")
     parser.add_argument("--min-span-k", type=float, default=defaults.min_span_k)
     parser.add_argument("--min-continuum-fraction", type=float, default=defaults.min_continuum_fraction)
     parser.add_argument("--min-continuum-span", type=float, default=defaults.min_continuum_span)
