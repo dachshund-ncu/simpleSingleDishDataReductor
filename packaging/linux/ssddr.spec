@@ -17,6 +17,7 @@ Source2:        deathstardeleter.svg
 ExclusiveArch:  x86_64
 # Used by TLS, Qt's X11 keyboard support and graphics plugins loaded at runtime.
 Requires:       ca-certificates
+Requires:       xdg-utils
 Requires:       xkeyboard-config
 Requires:       libglvnd-glx%{?_isa}
 Requires:       libglvnd-egl%{?_isa}

@@ -29,9 +29,10 @@ def candidate(monkeypatch, tmp_path):
                                for bbc in range(4)])
             values[:, 5] += 20
             pairs.append(SimpleNamespace(pols=values, backupPols=values.copy(), mjd=60000.))
+        x_band = Path(_filename).name.startswith("x-band")
         first = SimpleNamespace(
-            sourcename="synthetic", isotime="2023-02-25T00:00:00", mjd=60000.,
-            NNch=16, rest=[6668.518] * 4, bw=[4.] * 4, vlsr=[0.] * 4,
+            sourcename="syntheticX" if x_band else "synthetic", isotime="2023-02-25T00:00:00", mjd=60000.,
+            NNch=16, rest=[12178.595 if x_band else 6668.518] * 4, bw=[4.] * 4, vlsr=[0.] * 4,
             bbcnr=[71, 23, 42, 84], tsys=[22000.] * 4, AZ=1., EL=2.,
             rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
         )
@@ -543,3 +544,70 @@ def test_manual_workspace_and_cli_default_fits_names(candidate, tmp_path, monkey
     assert [path.name for path in cli.glob("*.fits")] == [manual_path]
     with fits.open(cli / manual_path) as product:
         assert (product[1].header["BBC1"], product[1].header["BBC2"]) == expected
+
+
+def test_x_fits_kelvin_manual_once_and_stale_provenance(candidate, tmp_path):
+    from dataclasses import replace
+    from simpleSingleDishDataReductor.data.caltabClass import CalibrationProvenance
+
+    def reduce(name, factors, source=None):
+        workspace = Workspace(tmp_path)
+        (entry,), _ = workspace.add([tmp_path / "x-band.tar.bz2"], on_off=True, bbcs=(3, 2))
+        decisions = tuple(replace(plan, final=replace(plan.final, coefficient=factor, calibration=source))
+                          for plan, factor in zip(plans(), factors, strict=True))
+        return workspace.reduce(entry, decisions, destination=tmp_path / name)
+
+    k = reduce("kelvin.fits", (None, None))
+    jy = reduce("manual.fits", (2., 3.))
+    with fits.open(k) as raw, fits.open(jy) as scaled:
+        for i, factor in enumerate((2., 3.), start=1):
+            assert raw[1].header[f"TUNIT{i}"] == "K"
+            assert raw[1].header[f"CALMETH{i}"] == "NONE"
+            assert scaled[1].header[f"TUNIT{i}"] == "Jy"
+            assert scaled[1].header[f"CALMETH{i}"] == "MANUAL"
+            values = raw[1].data[f"Pol {i}"]
+            assert np.any(values)
+            np.testing.assert_allclose(scaled[1].data[f"Pol {i}"], values * factor, rtol=2e-7)
+    stale = CalibrationProvenance("INTERPOLATED", table="CALTAB_X/CALTAB_L1")
+    with pytest.raises(ValueError, match="CALTAB_X.*Jy/K"):
+        reduce("stale.fits", (2., 3.), stale)
+    assert not (tmp_path / "stale.fits").exists()
+
+
+def test_mixed_m_x_batch_keeps_m_and_drops_inherited_x(candidate, tmp_path, monkeypatch):
+    from threading import Event
+    from simpleSingleDishDataReductor.data import batch
+    from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
+    from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+
+    table = tmp_path / "CALTAB_M"
+    table.mkdir()
+    for hand in ("L", "R"):
+        (table / f"CALTAB_{hand}1").write_text("9999 2\n10001 4\n")
+    cache = CalibrationCache(tmp_path / "cache")
+    cache.publish_import(cache.prepare_import(table))
+    model = SimpleNamespace(identity=None, predict=lambda rows: np.eye(4)[np.zeros(rows.shape, dtype=int)])
+    monkeypatch.setattr(batch, "DecisionProvider", lambda *args, **kwargs: DecisionProvider(
+        *args, **kwargs, scan_model=model, final_model=model,
+    ))
+
+    def load(archive, on_off, calibrate, bbcs):
+        return dataContainter(None, str(archive), on_off, load_calibration=calibrate,
+                              bbcs=bbcs, calibration_cache=cache)
+
+    workspace = Workspace(tmp_path)
+    (m, x), _ = workspace.add([candidate, tmp_path / "x-band.tar.bz2"], on_off=True, bbcs=(3, 2))
+    policy = DecisionConfig(scan_order=1, final_order=1, use_calibration_tables=True)
+    records = []
+    result = batch.run_batch(workspace, batch.AutomationOptions(policy=policy, inherit_calibration=True),
+                             cancelled=Event(), report=records.append, loader=load)
+    assert result == batch.BatchResult(2, 0, False), [r.message for r in records if r.outcome]
+    for entry, unit in ((m, "Jy"), (x, "K")):
+        with fits.open(entry.fits_path) as product:
+            assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == unit
+    assert all(factor == 3 and source.table.startswith("CALTAB_M/") for factor, source in m.session.saved_calibration.values())
+    assert all(factor is None for factor, _ in x.session.saved_calibration.values())
+    assert "CALTAB_M" in next(r.message for r in records if r.entry is m and r.outcome)
+    assert "LHC · K" in next(r.message for r in records if r.entry is x and r.outcome)
+    with pytest.raises(ValueError, match="CALTAB_X.*Jy/K"):
+        x.session.table_calibration_proposal(True, use_nearest=True)

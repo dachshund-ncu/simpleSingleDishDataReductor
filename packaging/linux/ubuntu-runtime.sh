@@ -1,6 +1,6 @@
 # System libraries for the onedir bundle. Qt and wheel libraries ship with SSDDR.
 ubuntu_runtime=(
-    ca-certificates fonts-dejavu-core hicolor-icon-theme
+    ca-certificates fonts-dejavu-core hicolor-icon-theme xdg-utils
     libc6 libgcc-s1 libstdc++6 zlib1g
     libdbus-1-3 libegl1 libfontconfig1 libgl1 libx11-xcb1
     libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0

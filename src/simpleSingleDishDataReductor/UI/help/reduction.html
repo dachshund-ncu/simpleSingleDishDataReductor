@@ -136,7 +136,9 @@ Use <b>Use calibrations</b> to apply an available table factor,
 <b>Cancel calibrations</b> to restore antenna temperature in K.
 </p>
 <p>For an offline import, choose <b>Advanced → Load caltabs manually…</b>.
-Select a directory containing <tt>CALTAB_M</tt> or <tt>CALTAB_X</tt>,
+X-band reductions default to K. Use a manual Jy/K factor for each polarization
+if needed. SSDDR ignores retired <tt>CALTAB_X</tt> entries in older caches and configuration files.
+Select a directory containing <tt>CALTAB_M</tt>,
 or select a band directory directly. Each imported band must contain
 both <tt>CALTAB_L1</tt> and <tt>CALTAB_R1</tt>. Each data row starts
 with MJD minus 50000 and the Jy/K coefficient. Review each table’s

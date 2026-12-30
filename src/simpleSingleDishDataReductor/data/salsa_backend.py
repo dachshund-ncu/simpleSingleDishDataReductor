@@ -16,6 +16,8 @@ from ncu_salsa_rt4.programmatic import (
 )
 from ncu_salsa_rt4.reduction import FinalBaseline
 
+from .calibration_cache import active_snapshot
+from .caltabClass import X_RETIRED, check_provenance, retired_table
 from .review import BaselineSettings, ChannelRanges, FinalProposal
 
 if TYPE_CHECKING:
@@ -66,6 +68,7 @@ def applied_calibration(factor, source):
     """Use a snapshot-backed decision when its saved factor is still current."""
     if factor is None:
         return no_calibration()
+    check_provenance(source)
     decision = source.scientific if source is not None else None
     return decision if decision is not None and decision.factor == factor else manual_calibration(factor)
 
@@ -89,6 +92,7 @@ def hardware_bbc_id(first_scan, bbc):
 
 
 def _imported_calibration(factor, source):
+    check_provenance(source)
     if factor is None:
         return ImportedCalibration(None, "NONE")
     if source is None:
@@ -140,7 +144,10 @@ def table_calibration_decision(snapshot: Mapping, *, use_nearest: bool) -> Table
     """Use a complete app-owned cache snapshot with an explicit endpoint choice."""
     if type(use_nearest) is not bool:
         raise ValueError("Endpoint fallback must be explicitly True or False.")
-    return TableCalibration(parse_calibration_snapshot(snapshot), use_nearest=use_nearest)
+    active = active_snapshot(snapshot)
+    if snapshot["bands"] and not active["bands"]:
+        raise ValueError(X_RETIRED)
+    return TableCalibration(parse_calibration_snapshot(active), use_nearest=use_nearest)
 
 
 def calibration_decision(
@@ -150,9 +157,12 @@ def calibration_decision(
     """Translate a new table request, an explicit manual factor or no calibration."""
     factor = proposal.coefficient
     provenance = proposal.calibration
+    check_provenance(provenance)
     if provenance is not None and factor is None:
         raise ValueError("Calibration provenance requires a coefficient.")
     if table is not None:
+        if any(retired_table(b.label, b.bounds_ghz) for b in table.bands):
+            raise ValueError(X_RETIRED)
         if factor is not None:
             raise ValueError("Choose a table request or an applied coefficient.")
         return table

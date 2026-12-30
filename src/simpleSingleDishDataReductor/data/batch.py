@@ -65,7 +65,8 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         session.set_edge_fraction(options.policy.edge_fraction)
         return session
 
-    provider = DecisionProvider(options.policy, batch_size=options.batch_size, checkpoint=checkpoint)
+    provider = DecisionProvider(options.policy, batch_size=options.batch_size, checkpoint=checkpoint,
+                                inherit_calibration=options.inherit_calibration)
     bundle = model_error = None
     if queue:
         try:
@@ -113,6 +114,10 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             summary = ", ".join(f"{pol} {len(review.accepted)}/{len(review.decisions)}"
                                 for pol, review in entry.session.polarization_reviews.items())
             notes = []
+            for pol, (factor, source) in entry.session.saved_calibration.items():
+                origin = (source.table or source.method) if source else "MANUAL"
+                unit = "K" if factor is None else f"Jy ({origin})"
+                notes.append(f"{pol} · {unit}")
             for pol, review in entry.session.polarization_reviews.items():
                 for index, proposal in review.scan_proposals.items():
                     if proposal.reason.startswith("Fit support:"):

@@ -647,13 +647,16 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __check_calibration_coverage(self):
         if not self.calibrate or self.data is None:
             return
+        eligible = [(pol, bbc) for pol, bbc in zip(("LHC", "RHC"), self.BBCs) if not self.data.x_band(bbc)]
+        if not eligible:
+            return
         if not self.data.caltabs:
-            self.display_caltab_prompt("Automatic calibration is unavailable for both polarizations. Would you like to download calibration tables?")
+            self.display_caltab_prompt("Automatic calibration is unavailable. Would you like to download calibration tables?")
             return
 
         warnings = []
         date = self.data.obs.mjd
-        for pol, bbc in zip(('LHC', 'RHC'), self.BBCs):
+        for pol, bbc in eligible:
             lhc = pol == 'LHC'
             try:
                 table, coefficient = self.data.findCalCoefficients(lhc, use_nearest=True, bbc=bbc)

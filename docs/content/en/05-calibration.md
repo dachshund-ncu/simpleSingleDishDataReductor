@@ -2,6 +2,8 @@
 
 ## Automatic table calibration in manual reduction {#table-calibration}
 
+X-band observations (including 12.2 GHz methanol) start in K even with automatic table calibration enabled. To export in Jy, enter your own Jy/K factor for each polarization. Remove explicit table requests from saved jobs. SSDDR ignores `CALTAB_X` in older configuration files, local imports and caches. You can keep these files. Refreshing the cache still updates `CALTAB_M`. Existing FITS products retain their original units and calibration metadata.
+
 By default, unstarted archives inherit automatic calibration from the workspace. **Disable automatic calibration** sets the workspace default for unstarted entries. The **Auto calibration** column allows a per-archive override, with a checked box enabling calibration, and **Use workspace calibration default** restores inheritance. The effective setting is fixed when an archive starts. `--nocal` changes the initial default for the current run.
 
 When an archive opens or reloads, SSDDR checks table availability and date coverage for both selected BBCs. If **Calibration coverage** opens, choose **Download caltabs** to try refreshing the cache or **Skip calibration download** to continue with the available data. **Esc** selects Skip. On opening a polarization summary SSDDR uses the following rules to apply a table factor automatically.
@@ -17,7 +19,7 @@ Read the summary’s calibration plot, status text and warnings. Review the appl
 ## Download or import tables {#calibration-tables}
 
 - **Advanced → Download caltabs** refreshes tables from the configured sources. An in-progress observation can receive refreshed factors. In its summary use **Use calibrations** to apply the available table factor. A refresh leaves a factor already applied to the spectrum and its provenance in place until you explicitly apply another factor.
-- For an offline import, choose **Advanced → Load caltabs manually…**. Select a parent folder containing `CALTAB_M` or `CALTAB_X`, or select the band folder directly. Each imported band needs both `CALTAB_L1` and `CALTAB_R1`. Each data row starts with MJD minus 50000, followed by the coefficient in Jy/K. Read the coverage preview for both polarizations and confirm the import. Other valid cached bands are retained.
+- For an offline import, choose **Advanced → Load caltabs manually…**. Select a parent folder containing `CALTAB_M`, or select the band folder directly. Each imported band needs both `CALTAB_L1` and `CALTAB_R1`. Each data row starts with MJD minus 50000, followed by the coefficient in Jy/K. Read the coverage preview for both polarizations and confirm the import. Other valid cached bands are retained.
 
 ## Enter a factor or work in kelvins {#manual-calibration}
 

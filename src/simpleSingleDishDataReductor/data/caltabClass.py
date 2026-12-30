@@ -36,9 +36,38 @@ def frequency_bounds(bounds):
     return tuple(float(value) for value in limits)
 
 
+X_RETIRED = "CALTAB_X is retired. Reduce in K or enter a manual Jy/K coefficient for each polarization."
+
+
+def is_x_band(rest_mhz):
+    return 8000 < rest_mhz < 14000
+
+
+def retired_table(label, bounds=None):
+    if isinstance(label, str) and label.split("/", 1)[0].strip().upper() == "CALTAB_X":
+        return True
+    if bounds is None:
+        return False
+    low, high = frequency_bounds(bounds)
+    return 8 <= low < high <= 14
+
+
+def check_provenance(source):
+    if source is None:
+        return
+    decision = getattr(source, "scientific", None)
+    table = getattr(decision, "table", None)
+    if retired_table(getattr(source, "table", None)) or (
+        table is not None and retired_table(table.band.label, table.band.bounds_ghz)
+    ):
+        raise ValueError(X_RETIRED)
+
+
 class caltab:
     def __init__(self, label=None, filename=None, freqRange=None):
         if filename is not None:
+            if retired_table(label, freqRange):
+                raise ValueError(X_RETIRED)
             self.filenames = filename
             self._initialize(label, freqRange, [(self._read_source(path), str(path)) for path in filename])
 
@@ -65,6 +94,8 @@ class caltab:
     def _initialize(self, label, bounds, sources, *, generation=None):
         from ncu_salsa_rt4.calibration import CalibrationBand, InvalidCalibrationError
 
+        if retired_table(label, bounds):
+            raise ValueError(X_RETIRED)
         if len(sources) != 2:
             raise ValueError("A complete LHC and RHC calibration pair is required")
         self.label = label
@@ -99,6 +130,8 @@ class caltab:
         if rest_mhz is None:
             low, high = self.freqRange
             rest_mhz = (low / 2 + high / 2) * 1000
+        if is_x_band(rest_mhz) or retired_table(self.label):
+            raise ValueError(X_RETIRED)
         return table_calibration((self.band,), rest_mhz=rest_mhz, observation_mjd=date,
                                  polarization="LHC" if lhc else "RHC", use_nearest=use_nearest)
 

@@ -235,7 +235,7 @@ def write_local_pair(directory, label, left=LHC, right=RHC):
 
 def test_import_updates_one_band_and_preserves_other_sources(service, tmp_path):
     with service.sources.open("a") as stream:
-        stream.write(f"\n[high]\nminFreq=8\nmaxFreq=12\nlhcCaltab={URLS[0]}\nrhcCaltab={URLS[1]}\n")
+        stream.write(f"\n[high]\nminFreq=20\nmaxFreq=25\nlhcCaltab={URLS[0]}\nrhcCaltab={URLS[1]}\n")
     previous, _ = service.refresh()
     old_cache = service.path.read_bytes()
     service.get = lambda *a, **k: pytest.fail("Local import must stay offline")
@@ -386,3 +386,41 @@ def test_missing_snapshot_downloads_even_after_recent_check(service):
     service.path.write_text(json.dumps(dataset))
     service.refresh_if_due()
     assert service.load()[0].coefficient(50002.25, True) == 4
+
+
+def test_old_config_and_offline_snapshot_keep_only_m(service, tmp_path):
+    service.sources.write_text(service.sources.read_text().replace("[low]", "[CALTAB_M]") +
+                               "[CALTAB_X]\nminFreq=8\nmaxFreq=14\nlhcCaltab=https://old/xl\nrhcCaltab=https://old/xr\n")
+    # mock_get accepts only the two M URLs.
+    table, = service.refresh()
+    dataset = json.loads(service.path.read_text())
+    old = dict(dataset["bands"][0], label="CALTAB_X", bounds_ghz=[8, 14])
+    dataset["bands"].append(old)
+    service.path.write_text(json.dumps(dataset))
+    before = service.path.read_bytes()
+    restored = CalibrationCache(service.directory, service.sources, get=mock_get)
+    active, = restored.load()
+    assert active.label == "CALTAB_M" and active.generation == table.generation
+    assert active.coefficient(50002.25, True) == 4
+    assert service.path.read_bytes() == before
+    x = write_local_pair(tmp_path, "CALTAB_X")
+    write_local_pair(tmp_path, "CALTAB_M")
+    with pytest.raises(ValueError, match="CALTAB_X.*Jy/K"):
+        restored.prepare_import(x)
+    with pytest.raises(ValueError, match="CALTAB_X.*Jy/K"):
+        restored.publish_import(dataset)
+    assert [b["label"] for b in restored.prepare_import(tmp_path)["bands"]] == ["CALTAB_M"]
+    old["tables"] = []
+    service.path.write_text(json.dumps(dataset))
+    assert [band.label for band in restored.load()] == ["CALTAB_M"]
+    def updated_m(url, **kwargs):
+        assert url in URLS
+        return Response(b"1 10\n2 20\n")
+
+    restored.get = updated_m
+    refreshed, = restored.refresh()
+    assert refreshed.label == "CALTAB_M" and refreshed.generation != table.generation
+    assert refreshed.coefficient(50002, True) == 20
+    assert "CALTAB_X" not in service.path.read_text()
+    service.path.write_text(json.dumps(dict(dataset, bands=[old])))
+    assert restored.load() == ()

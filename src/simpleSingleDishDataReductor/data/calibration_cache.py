@@ -15,7 +15,7 @@ from uuid import uuid4
 import requests
 
 from ..directories import app_directories
-from .caltabClass import caltab, frequency_bounds
+from .caltabClass import X_RETIRED, caltab, frequency_bounds, retired_table
 
 logger = logging.getLogger(__name__)
 TIMEOUT = (5, 10)
@@ -96,6 +96,17 @@ def _validate_bands(bands):
         raise ValueError("Calibration frequency bands overlap")
 
 
+def active_snapshot(dataset):
+    """Project old snapshots in memory. Never rewrite a cache just because it contains X."""
+    bands = []
+    for entry in dataset["bands"]:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid calibration band entry")
+        if not retired_table(entry["label"], entry.get("bounds_ghz")):
+            bands.append(entry)
+    return dict(dataset, bands=bands)
+
+
 def _parse_dataset(dataset, *, populate_coverage=False):
     if (type(dataset["version"]) is not int or dataset["version"] != CACHE_VERSION
             or not isinstance(dataset["generation"], str)):
@@ -163,8 +174,8 @@ class CalibrationCache:
                     logger.warning("Could not remove calibration staging file %s", temporary, exc_info=True)
 
     def _read(self):
-        dataset = json.loads(self.path.read_text(encoding="utf-8"))
-        return _parse_dataset(dataset), dataset
+        dataset = active_snapshot(json.loads(self.path.read_text(encoding="utf-8")))
+        return (_parse_dataset(dataset), dataset) if dataset["bands"] else ((), None)
 
     def load(self):
         """Read a complete snapshot and repair derived coverage if needed."""
@@ -174,7 +185,9 @@ class CalibrationCache:
     def _load_snapshot(self, *, recover):
         try:
             original = self.path.read_bytes()
-            dataset = json.loads(original.decode("utf-8"))
+            dataset = active_snapshot(json.loads(original.decode("utf-8")))
+            if not dataset["bands"]:
+                return (), None
             try:
                 return _parse_dataset(dataset), dataset
             except _CACHE_ERRORS:
@@ -202,11 +215,17 @@ class CalibrationCache:
         try:
             with self.sources.open(encoding="utf-8") as stream:
                 config.read_file(stream)
-            bands = [
-                (label, (section.getfloat("minFreq"), section.getfloat("maxFreq")),
-                 (section["lhcCaltab"], section["rhcCaltab"]))
-                for label in config.sections() for section in (config[label],)
-            ]
+            bands = []
+            for label in config.sections():
+                # Even incomplete X sections from old installations must not affect M.
+                if retired_table(label):
+                    continue
+                section = config[label]
+                bounds = (section.getfloat("minFreq"), section.getfloat("maxFreq"))
+                if not retired_table(label, bounds):
+                    bands.append((label, bounds, (section["lhcCaltab"], section["rhcCaltab"])))
+            if not bands and config.sections():
+                raise ValueError(X_RETIRED)
             _validate_bands(bounds for _, bounds, _ in bands)
             if any(not url.startswith(("https://", "http://")) for _, _, urls in bands for url in urls):
                 raise ValueError("Calibration sources must use HTTP or HTTPS")
@@ -219,6 +238,8 @@ class CalibrationCache:
         directory = Path(directory).resolve(strict=True)
         if not directory.is_dir():
             raise ValueError(f"Expected a calibration directory: {directory}")
+        if retired_table(directory.name):
+            raise ValueError(X_RETIRED)
         entries = []
         for label, bounds, _ in self._configured_bands():
             band_dir = directory if directory.name == label else directory / label
@@ -239,6 +260,8 @@ class CalibrationCache:
                 member["local_path"] = str(path)
             entries.append(entry)
         if not entries:
+            if (directory / "CALTAB_X").is_dir():
+                raise ValueError(X_RETIRED)
             raise ValueError(f"No configured calibration band directories found in {directory}")
         dataset = self._dataset(entries)
         _parse_dataset(dataset, populate_coverage=True)
@@ -246,6 +269,8 @@ class CalibrationCache:
 
     def publish_import(self, prepared):
         """Merge the confirmed pairs with the latest usable snapshot and publish atomically."""
+        if len(active_snapshot(prepared)["bands"]) != len(prepared["bands"]):
+            raise ValueError(X_RETIRED)
         _parse_dataset(prepared)
         imported_at = self.clock().isoformat()
         with _PUBLICATION_LOCK:

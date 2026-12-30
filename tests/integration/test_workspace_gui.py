@@ -2703,9 +2703,10 @@ def test_download_caltabs_from_workspace(workspace_gui, monkeypatch, model_http,
     assert window.data is None and not gui.calls
     assert bool(window.workspace.entries) != empty
     cache = CalibrationCache()
-    for _, _, urls in cache._configured_bands():
-        for url in urls:
-            model_http.responses[url] = b"9999 4\n10001 6\n"
+    (label, _, urls), = cache._configured_bands()
+    assert label == "CALTAB_M"
+    for url in urls:
+        model_http.responses[url] = b"9999 4\n10001 6\n"
     monkeypatch.setattr("requests.get", model_http.get)
     assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
     window.download_caltabs_a.trigger()
@@ -2714,12 +2715,12 @@ def test_download_caltabs_from_workspace(workspace_gui, monkeypatch, model_http,
 
     assert window.download_caltabs_a.isEnabled() and window.load_caltabs_a.isEnabled()
     assert window.data is None and "future observations" in window.statusBar().currentMessage()
-    assert len(model_http.calls) == 4
+    assert tuple(url for url, _ in model_http.calls) == urls
     if empty:
         window.add_archives(gui.archives)
     select_row(window, 0)
     assert window.data.caltabs[0].coefficient(60000, True) == 5.
-    assert len(model_http.calls) == 4
+    assert tuple(url for url, _ in model_http.calls) == urls
 
 
 def test_import_caltabs_from_empty_workspace(workspace_gui, tmp_path, monkeypatch):

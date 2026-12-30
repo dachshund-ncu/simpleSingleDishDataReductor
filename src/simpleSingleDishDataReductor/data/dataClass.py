@@ -9,7 +9,7 @@ import numpy as np
 
 from ..directories import app_directories
 from .calibration_cache import CalibrationCache
-from .caltabClass import CalibrationProvenance
+from .caltabClass import CalibrationProvenance, X_RETIRED, check_provenance, is_x_band, retired_table
 from .exports import observation_stem, publish_reduced_fits, write_json
 from .observation import load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
@@ -112,7 +112,7 @@ class dataContainter:
 
     def replace_calibration_tables(self, tables):
         """Adopt a stable collection of table objects treated as read-only."""
-        self.caltabs = tuple(tables)
+        self.caltabs = tuple(t for t in tables if not retired_table(t.label, t.freqRange))
         for pol in self.available_calibration:
             setattr(self, f"calCoeff{pol}", None)
         self.available_calibration.clear()
@@ -540,6 +540,9 @@ class dataContainter:
         if proposal.calibration is not None and factor is None:
             raise ValueError("Calibration provenance requires a coefficient.")
         source = None if factor is None else proposal.calibration or CalibrationProvenance("MANUAL")
+        check_provenance(source)
+        if source is not None and source.method != "MANUAL" and self.x_band():
+            raise ValueError(X_RETIRED)
         row = None
         if (final is not None and edited.size > 1 and self._matches_grid(final.bbc.grid, self.actualBBC)
                 and final.bbc.systemic_kms == self.obs.scans[0].vlsr[self.actualBBC - 1]):
@@ -1122,10 +1125,20 @@ class dataContainter:
         stokes = product.stokes if product is not None else stokes_from_circular(lhc, rhc)
         return stokes.i, stokes.v, lhc, rhc
 
+    def x_band(self, bbc=None):
+        scans = getattr(getattr(self, "obs", None), "scans", ())
+        if not len(scans) or not hasattr(scans[0], "rest"):
+            return False
+        slot = self.actualBBC if bbc is None else bbc
+        return is_x_band(scans[0].rest[slot - 1])
+
     def findProperCaltabIndex(self, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
         frequency = self.obs.scans[0].rest[bbc - 1] / 1000.0
-        matches = [i for i, table in enumerate(self.caltabs) if table.inRange(frequency)]
+        if self.x_band(bbc):
+            return None
+        matches = [i for i, table in enumerate(self.caltabs)
+                   if not retired_table(table.label, table.freqRange) and table.inRange(frequency)]
         if len(matches) > 1:
             raise ValueError(f"Multiple calibration tables cover BBC {bbc} at {frequency:g} GHz.")
         return matches[0] if matches else None
@@ -1137,6 +1150,8 @@ class dataContainter:
 
     def _table_decision(self, lhc, *, use_nearest, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc
+        if self.x_band(bbc):
+            raise ValueError(X_RETIRED)
         table_index = self.findProperCaltabIndex(bbc)
         if table_index is None:
             raise ValueError(f"No calibration table covers BBC {bbc}.")
@@ -1175,10 +1190,13 @@ class dataContainter:
         pol = 'LHC' if lhc else 'RHC'
         source = CalibrationProvenance("MANUAL")
         if coefficient is None:
+            if self.x_band():
+                raise ValueError(X_RETIRED)
             coefficient = self.calCoeffLHC if lhc else self.calCoeffRHC
             available = self.available_calibration.get(pol)
             if available is not None and available[0] == coefficient:
                 source = available[1]
+        check_provenance(source)
         coefficient = manual_calibration(coefficient).factor
         if not self._final_unscaled.size or self._working_pol not in (None, pol):
             raise ValueError(f"No editable {pol} spectrum is available for calibration.")
@@ -1250,6 +1268,7 @@ class dataContainter:
         coefficients = self.applied_coefficients.copy()
         provenance = self.applied_provenance.copy()
         for pol, (factor, source) in self.saved_calibration.items():
+            check_provenance(source)
             if pol != pending:
                 coefficients[pol], provenance[pol] = factor, source
         return coefficients, provenance

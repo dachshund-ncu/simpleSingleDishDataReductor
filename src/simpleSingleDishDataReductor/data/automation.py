@@ -77,7 +77,7 @@ class DecisionProvider:
     """One deterministic policy using independently identified scan and final models."""
 
     def __init__(self, config=DecisionConfig(), *, batch_size=32, scan_model=None, final_model=None,
-                 checkpoint=lambda: None, bundle_manager=None):
+                 checkpoint=lambda: None, bundle_manager=None, inherit_calibration=False):
         self.config = config
         self.batch_size = index(batch_size)
         if self.batch_size < 1:
@@ -86,6 +86,7 @@ class DecisionProvider:
         self.final_model = final_model
         self.checkpoint = checkpoint
         self.bundle_manager = bundle_manager
+        self.inherit_calibration = inherit_calibration
         self.bundle = None
 
     def prepare_models(self):
@@ -182,7 +183,7 @@ class DecisionProvider:
             if excluded and not reason:
                 note = f"Excluded {excluded} short continuum-gap channels bracketed by predicted emission."
             proposal = FinalProposal(baseline, rfi, labels=tuple(labels), model=identity, reason=note)
-        if self.use_calibration_tables:
+        if self.use_calibration_tables and not (self.inherit_calibration and session.x_band()):
             lhc = session.selection.polarization == "LHC"
             factor, source = session.table_calibration_proposal(lhc, use_nearest=self.config.use_nearest_calibration)
             proposal = replace(proposal, coefficient=factor, calibration=source)
