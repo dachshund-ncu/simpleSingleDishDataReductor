@@ -6,6 +6,10 @@
 2. Sprawdź **Advanced → BBC for LHC** i **Advanced → BBC for RHC**. Ustawienia fabryczne to **BBC 3** dla LHC i **BBC 4** dla prawej polaryzacji kołowej (**RHC**). Numery oznaczają pozycje w archiwum, liczone od 1. Pasmo i przejście sprawdź w konfiguracji obserwacji oraz w **Advanced → Observation properties**. Wybierz parę odpowiednią dla danej obserwacji. Zmiana aktywnego BBC zeruje listę zaakceptowanych skanów dla polaryzacji. Można jej dokonać w widoku skanów przed otwarciem podsumowania.
 3. Przechodź przez połączone skany strzałkami na pasku narzędzi lub klawiszami **←** i **→**. Po ostatnim skanie wrócisz do pierwszego. Porównuj widmo wejściowe, wielomian linii bazowej, resztę, podgląd średniej oraz wykresy Tsys i całkowitego strumienia w czasie. Szukaj zniekształceń linii bazowej, nadmiernego szumu, zakłóceń i zmian profilu między sąsiednimi skanami.
 
+W niskim lub wąskim oknie widmo pozostaje na górze. Przewiń obszar wykresów w dół, żeby zobaczyć diagnostykę, stos i ustawienia Tsys. Narzędzia przewijają się osobno pod przyciskami decyzji dla bieżącej pary.
+
+Do dopasowania wielomianu lub usunięcia kanałów wybierz **Interval bounds…**. Klikaj pary punktów na wykresie albo użyj **Add numerical interval**. Przechodź klawiszem **Tab** między polami **First** i **Last** i sprawdzaj znaczniki. Kanały skanu liczymy od 1. Przedział obejmuje również środki kanałów leżące na obu granicach. Dla widma końcowego wpisuj prędkości w km/s. Używaj kropki dziesiętnej. Przycisk **×** usuwa wiersz. **Enter** w polu wykonuje aktywną operację. **Escape** w edytorze lub **Cancel interval edits** przywraca granice z chwili otwarcia edytora.
+
 Zrzuty pokazują obserwację Cep A `cepa_20220208.tar.bz2` w trybie Frequency-switch i z częstotliwością spoczynkową 6668,518 MHz. Wybrano BBC 3 dla LHC i BBC 4 dla RHC. W obu polaryzacjach na zgodnych siatkach widać emisję w pobliżu −2,4 km/s. Przykład pozostaje w K.
 
 ![Widok Cep A dla LHC BBC 3. Dolne wykresy pokazują dopasowanie kontinuum i złożoną resztę](../../screenshots/manual-scan-reduction.png)

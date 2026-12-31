@@ -329,6 +329,7 @@ def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme
     workspace_gui.app.processEvents()
     def check_panels(stage, *contents):
         assert stage.property("appSurface") is None
+        surface = scan.plots.widget() if stage is scan else stage
         panels = {content.parentWidget() for content in contents}
         assert len(panels) == len(contents)
         for width in (1600, 800):
@@ -336,10 +337,10 @@ def test_reduction_panels_and_single_row_summary_navigation(workspace_gui, theme
             workspace_gui.app.processEvents()
             assert window.width() == width
             for panel in panels:
-                assert stage.rect().contains(panel.geometry())
+                assert surface.rect().contains(panel.geometry())
                 assert all(not panel.geometry().intersects(other.geometry()) for other in panels - {panel})
         for panel in panels:
-            assert panel.isVisible() and panel.parentWidget() is stage
+            assert panel.isVisible() and panel.parentWidget() is surface
             assert panel.property("appSurface") == "panel"
             pixmap = panel.grab()
             scale = pixmap.devicePixelRatio()
@@ -3114,3 +3115,120 @@ def test_detector_failure_does_not_open_fallback(workspace_gui, monkeypatch):
     window = workspace_gui.open()
     select_row(window, 0)
     assert window.data is None and "detector error" in workspace_gui.messages[-1]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_compact_interval_editor(workspace_gui, theme):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+
+    app = workspace_gui.app
+    window = workspace_gui.open()
+    next(action for action in window.theme_actions.actions() if action.text().lower() == theme).trigger()
+    window.show()
+    select_row(window, 0)
+    scan = window.scanStacker
+    editor = scan.intervals
+    figure = scan.newScanFigure
+
+    def settle():
+        for _ in range(5):
+            app.processEvents()
+
+    def visible(widget, point):
+        child = window.childAt(widget.mapTo(window, point))
+        return child is widget or widget.isAncestorOf(child)
+
+    window.resize(911, 512)
+    settle()
+    centre = figure.mapFromScene(figure.pZoom.vb.sceneBoundingRect().center())
+    QTest.mousePress(figure.viewport(), Qt.MouseButton.LeftButton, pos=centre)
+    end = centre + QPoint(50, 0)
+    QTest.mouseMove(figure.viewport(), end, delay=20)
+    QTest.mouseRelease(figure.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    assert not scan.clickedOnce
+    for portion in (0.25, 0.4, 0.6, 0.8):
+        rect = figure.pZoom.vb.sceneBoundingRect()
+        point = figure.mapFromScene(rect.left() + portion * rect.width(), rect.center().y())
+        QTest.mouseClick(figure.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert len(scan.fitBoundsChannels) == 2
+    original = figure.selection_lines()
+    editor.toggle.click()
+    settle()
+    assert len(editor.rows) == 2
+    assert [field.number() for row in editor.rows for field in row[:2]] == [x for x, _ in original]
+    editor.rows[0][2].click()
+    editor.add.click()
+    settle()
+    first, last, _ = editor.rows[-1]
+    QTest.keyClicks(first, "1")
+    QTest.keyClick(first, Qt.Key.Key_Tab)
+    settle()
+    assert last.hasFocus() and visible(last, last.rect().center())
+    QTest.keyClicks(last, "4096")
+    assert scan.fitBoundsChannels[-1] == [1, 4096]
+    assert figure.selection_lines()[-2:] == ((1, "accepted"), (4096, "accepted"))
+    last.selectAll()
+    for width, height in ((1920, 1080), (1366, 768), (1093, 614), (911, 512), (960, 500)):
+        window.resize(width, height)
+        settle()
+        assert (window.width(), window.height()) == (width, height)
+        point = figure.mapFromScene(figure.pZoom.vb.sceneBoundingRect().center())
+        assert visible(figure, point)
+        assert all(visible(button, button.rect().center()) for button in
+                   (scan.addToStack, scan.discardFromStack, scan.removeFromStack))
+        assert visible(last, last.rect().center())
+        assert last.hasFocus() and last.selectedText() == "4096"
+        assert window.actualScanNumber == 0
+    window.resize(640, 333)
+    settle()
+    assert visible(last, last.rect().center()) and last.hasFocus()
+    assert last.selectedText() == "4096"
+    window.resize(911, 512)
+    settle()
+    QTest.keyClick(last, Qt.Key.Key_Escape)
+    assert editor.isHidden()
+    assert figure.selection_lines() == original
+    scan.removeChannels.click()
+    editor.toggle.click()
+    editor.add.click()
+    first, last, _ = editor.rows[0]
+    first.setText("321")
+    scan.performRemoval.click()
+    assert not editor.isHidden()
+    last.setText("330")
+    QTest.keyClick(last, Qt.Key.Key_Return)
+    assert editor.isHidden() and scan.removeDone
+    scan.cancelRemoval.click()
+    scan.fitPolynomial.click()
+    scan.setFitDone()
+    editor.toggle.click()
+    for bounds in ((120, 670), (2850, 3720)):
+        editor.add.click()
+        for field, value in zip(editor.rows[-1], bounds):
+            field.setText(str(value))
+    scan.performPolyFit.click()
+    assert "1422/4096" in window.statusBar().currentMessage()
+    assert "Review extrapolation" in window.statusBar().currentMessage()
+    accept_and_summarize(window)
+    summary = window.polEnd
+    summary.fitPolynomial.click()
+    axis = window.data.velTab[window.actualBBC - 1]
+    summary.intervals.toggle.click()
+    summary.intervals.add.click()
+    first, last, _ = summary.intervals.rows[0]
+    first.setText(str(float(axis[100])))
+    last.setText(str(float(axis[1100])))
+    settle()
+    assert summary.fitBoundChannels == [[axis[100], axis[1100]]]
+    assert window.data.convertVelsToChannels(window.actualBBC - 1, summary.fitBoundChannels) == [[100, 1100]]
+    summary.performFit.click()
+    assert summary.fitDone and summary.intervals.isHidden()
+    summary.removeChannels.click()
+    summary.intervals.toggle.click()
+    summary.intervals.add.click()
+    first, last, _ = summary.intervals.rows[0]
+    first.setText(str(float(axis[800])))
+    last.setText(str(float(axis[790])))
+    summary.performRemoval.click()
+    assert summary.removeDone and summary.intervals.isHidden()

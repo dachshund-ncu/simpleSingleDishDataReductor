@@ -6,6 +6,10 @@
 2. Check **Advanced → BBC for LHC** and **Advanced → BBC for RHC**. The factory defaults are **BBC 3** for LHC and **BBC 4** for right-hand circular polarization (**RHC**). The numbers are one-based slots in the observation. Consult the observation setup and **Advanced → Observation properties** to verify the band and transition. Select the pair appropriate to the observation. Changing an active BBC clears its current stack. You can change the active BBC in the scan stage before opening its summary.
 3. Use the toolbar arrows or **Left** and **Right** to step through merged scans. Navigation wraps. Inspect the input spectrum, polynomial baseline, residual, stack preview and the time diagnostics for system temperature (Tsys) and total flux. Compare neighbouring scans for stable line behavior, distorted baselines and anomalous noise or interference.
 
+In a short or narrow window, the spectrum stays at the top. Scroll down in the plot area to reach the diagnostics, stack and Tsys controls. The tools scroll separately below the pair decisions.
+
+For a polynomial fit or channel removal, choose **Interval bounds…**. Click pairs of points on the plot or use **Add numerical interval**. Edit **First** and **Last** with **Tab** and check the markers. Scan coordinates count from 1. Both endpoints include channel centres on the boundary. On the final spectrum enter velocities in km/s. Use a decimal point. **×** removes a row. **Enter** in a field runs the active operation. **Escape** in the editor or **Cancel interval edits** restores the bounds from when you opened it.
+
 The screenshots use the Cep A frequency-switch observation `cepa_20220208.tar.bz2` at a rest frequency of 6668.518 MHz. The workflow uses BBC 3 for LHC and BBC 4 for RHC. Both show emission near −2.4 km/s on matching grids. The example stays in K.
 
 ![Cep A on LHC BBC 3. The lower plots show the continuum fit and the folded residual](../../screenshots/manual-scan-reduction.png)

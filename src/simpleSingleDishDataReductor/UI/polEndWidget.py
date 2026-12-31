@@ -11,6 +11,8 @@ from .moreEfficentFigureTemplate import templateFigurePG
 from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .ui_elements.custom_widget import Panel
+from .interval_editor import IntervalEditor
+from .reduction_layout import tool_column
 from .icons import bind_icon
 
 class polEndWidget(QtWidgets.QWidget):
@@ -88,24 +90,30 @@ class polEndWidget(QtWidgets.QWidget):
         self.noise_label = QtWidgets.QLabel()
         self.noise_label.setWordWrap(True)
         self.noise_label.setToolTip("Pooled standard deviation in the two final-spectrum edge windows")
-        self.vboxLeftWidget.addWidget(self.noise_label)
+        tools = tool_column(self.vboxLeftWidget)
+        tools.addWidget(self.noise_label)
         # buttons placing
-        self.vboxLeftWidget.addWidget(self.goToNextPol)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.fitPolynomial)
-        self.vboxLeftWidget.addWidget(self.removeChannels)
-        self.vboxLeftWidget.addWidget(self.zoomButton)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.useCalibrations)
-        self.vboxLeftWidget.addWidget(self.cancelCalibrations)
-        self.vboxLeftWidget.addWidget(self.setManualCal)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.setDefaultRangeButton)
-        self.vboxLeftWidget.addWidget(self.reverseChanges)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.performFit)
-        self.vboxLeftWidget.addWidget(self.performRemoval)
-        self.vboxLeftWidget.addStretch()
+        tools.addWidget(self.goToNextPol)
+        tools.addWidget(CustomHorizontalSeparator())
+        tools.addWidget(self.fitPolynomial)
+        tools.addWidget(self.removeChannels)
+        tools.addWidget(self.zoomButton)
+        tools.addWidget(CustomHorizontalSeparator())
+        tools.addWidget(self.useCalibrations)
+        tools.addWidget(self.cancelCalibrations)
+        tools.addWidget(self.setManualCal)
+        tools.addWidget(CustomHorizontalSeparator())
+        tools.addWidget(self.setDefaultRangeButton)
+        tools.addWidget(self.reverseChanges)
+        tools.addWidget(CustomHorizontalSeparator())
+        self.intervals = IntervalEditor(
+            self, self.newPolEndFig, "fitBoundChannels", "Velocity (km/s)", self.performFit
+        )
+        tools.addWidget(self.intervals.toggle)
+        tools.addWidget(self.intervals)
+        tools.addWidget(self.performFit)
+        tools.addWidget(self.performRemoval)
+        tools.addStretch()
         # self.vboxLeftWidget.addWidget(self.save_to_json_btn)
 
     def __addIconsToButtons(self):
@@ -189,7 +197,7 @@ class polEndWidget(QtWidgets.QWidget):
         self.newPolEndFig.autoRangeSpectrumPlot()
 
     def __onClick(self, event):
-        if event.isAccepted():
+        if event.isAccepted() or event.button() != QtCore.Qt.MouseButton.LeftButton:
             return
         plot = self.newPolEndFig.pSpec
         position = event.scenePos()
@@ -200,37 +208,14 @@ class polEndWidget(QtWidgets.QWidget):
                     sample.mouseClickEvent(event)
                     break
             return
+        if not plot.vb.sceneBoundingRect().contains(position):
+            return
         x = plot.vb.mapSceneToView(position).x()
-        if self.polyFitMode:
-            if self.fitDone:
-                self.fitBoundChannels = []
-                self.fitDone = False
-            
-            if not self.clickedOnce:
-                self.tmpChans.append(x)
-                self.clickedOnce = True
-            else:
-                self.tmpChans.append(x)
-                self.fitBoundChannels.append(self.tmpChans)
-                self.tmpChans = []
-                self.clickedOnce = False
-            self.newPolEndFig.drawVline(x, "accepted")
-
-        elif self.removeChannelsMode:
-            if self.removeDone:
-                self.removeChannelsTab = []
-                self.removeDone = False
-            if not self.clickedOnce:
-                self.tmpChans.append(x)
-                self.clickedOnce = True
-            else:
-                self.tmpChans.append(x)
-                self.removeChannelsTab.append(self.tmpChans)
-                self.tmpChans = []
-                self.clickedOnce = False
-            self.newPolEndFig.drawVline(x, "removal")
+        if isfinite(x):
+            self.intervals.click(x)
 
     def __resetClickable(self):
+        self.intervals.reset()
         self.removeLines()
         self.tmpChans = []
         self.clickedOnce = False
@@ -282,7 +267,7 @@ class polEndFigurePG(templateFigurePG):
         self.set_zoom_enabled(False)
         self.pSpec.setLabel(axis='bottom', text="Velocity (km/s)")
         # -
-        self.pSpec.scene().setMoveDistance(100)
+        self.pSpec.scene().setMoveDistance(QtWidgets.QApplication.startDragDistance())
         # -
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.pSpec.setCursor(cursor)
