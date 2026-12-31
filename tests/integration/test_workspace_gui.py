@@ -1493,7 +1493,7 @@ def test_discarded_session_detaches_pending_calibration_refresh(workspace_gui, m
 
 
 @pytest.mark.parametrize("flags, on_off, calibrate", [
-    ([], False, True),
+    ([], None, True),
     (["--nocal", "--onoff"], True, False),
 ])
 @pytest.mark.parametrize("use_legacy", [False, True], ids=["current-preferences", "damaged-legacy-preferences"])
@@ -2140,6 +2140,7 @@ def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monk
 
     def record_dialog(dialog):
         dialogs.append(dialog)
+        dialog.mode.setCurrentText("ON/OFF")
         return accept(dialog)
 
     monkeypatch.setattr(AutomationDialog, "exec", record_dialog)
@@ -2158,6 +2159,7 @@ def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monk
     window.add_archives(more)
     more[1].unlink()
     second, missing = tuple(window.workspace.entries.values())[-2:]
+    second.on_off, second.mode_override = None, True
     load = window._load_session
 
     def load_distinct_epoch(archive, *args):
@@ -2178,6 +2180,8 @@ def test_automatic_reduction_of_all_uses_one_batch(workspace_gui, tmp_path, monk
     assert len(dialogs) == 1
     assert first.status is second.status is Lifecycle.COMPLETED
     assert first.fits_path.is_file() and second.fits_path.is_file()
+    assert first.mode_info["requested"] == "on_off"
+    assert second.mode_info["requested"] == "auto"
     assert partial.session is session and partial.status is Lifecycle.IN_PROGRESS
     assert complete.fits_path == published and published.read_bytes() == b"existing product"
     assert missing.status is Lifecycle.NOT_STARTED
@@ -3043,3 +3047,70 @@ def test_old_x_cache_and_other_bands_do_not_prompt(workspace_gui, monkeypatch, t
         assert [table.label for table in window.data.caltabs] == ["CALTAB_M"]
         assert not prompts
     assert cache.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("suggestion", ["frequency_switch", "on_off", "indeterminate"])
+def test_mode_switch_reuses_evidence_and_resets_only_geometry(workspace_gui, monkeypatch, suggestion, tmp_path):
+    from ncu_salsa_rt4.observing_mode import ModeDetection, ModeSuggestion
+    from simpleSingleDishDataReductor.data import mode, salsa_backend
+    from simpleSingleDishDataReductor.data.workspace_history import WorkspaceRecord, workspace_settings
+
+    detections = []
+    def detect(prepared):
+        detections.append(prepared)
+        return ModeDetection(ModeSuggestion(suggestion), "test evidence", 3, (), False)
+
+    monkeypatch.setattr(mode, "detect_observing_mode", detect)
+    window = workspace_gui.open()
+    select_row(window, 0)
+    entry = window.active_entry
+    initial = entry.session
+    effective = suggestion == "on_off"
+    assert initial.isOnOff == effective
+    assert ("fallback" in window.context_label.text()) == (suggestion == "indeterminate")
+    window.scanStacker.clickedOnce = True
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_confirm", lambda *_: False)
+        window.mode_actions[not effective].trigger()
+        assert window.data is initial and window.scanStacker.clickedOnce
+    window.scanStacker.clickedOnce = False
+    initial.addToStack(0)
+    window.mode_actions[effective].trigger()
+    assert window.data is initial and initial.scansInStack == [0]
+    assert initial.mode_choice.origin == "manual" and not initial.mode_choice.conflict
+    record = WorkspaceRecord.new()
+    record.settings.update(workspace_settings(window.workspace, None, None))
+    restored, _, _ = record.restore(tmp_path)
+    saved = next(iter(restored.entries.values()))
+    assert saved.on_off is effective and saved.mode_info == entry.mode_info
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_confirm", lambda *_: False)
+        window.mode_actions[not effective].trigger()
+        assert window.data is initial and initial.scansInStack == [0]
+    with monkeypatch.context() as patch:
+        def fail(*_):
+            raise ValueError("invalid mode grid")
+        patch.setattr(salsa_backend, "prepare_raw_observation", fail)
+        window.mode_actions[not effective].trigger()
+        assert "invalid mode grid" in workspace_gui.messages[-1]
+        assert window.data is initial and initial.scansInStack == [0]
+    window.mode_actions[not effective].trigger()
+    assert window.data is not initial and not window.data.scansInStack
+    assert window.data.mode_choice.conflict == (suggestion != "indeterminate")
+    assert window.data.velTab.shape[1] == (2048 if effective else 4096)
+    window.mode_actions[None].trigger()
+    np.testing.assert_array_equal(window.data.velTab, initial.velTab)
+    assert window.data.fitBoundsChannels == initial.fitBoundsChannels
+    assert len(detections) == len(workspace_gui.calls) == 1
+
+
+def test_detector_failure_does_not_open_fallback(workspace_gui, monkeypatch):
+    from simpleSingleDishDataReductor.data import mode
+
+    def fail(_):
+        raise RuntimeError("detector error")
+
+    monkeypatch.setattr(mode, "detect_observing_mode", fail)
+    window = workspace_gui.open()
+    select_row(window, 0)
+    assert window.data is None and "detector error" in workspace_gui.messages[-1]

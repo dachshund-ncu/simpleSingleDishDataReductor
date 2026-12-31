@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QMenuBar
 
 from simpleSingleDishDataReductor.UI.ui_elements import custom_menu
 
+from ..data.mode import LABELS, details, resolve
 from .about import AboutDialog
 from .application_updates import ApplicationUpdateChecker, open_release_url
 from .automation_dialog import AutomationDialog, AutomationProgress, AutomationWorker
@@ -71,7 +72,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self,
             software_path: str | None = None,
             target_filename: str | None = None,
-            is_on_off: bool = False,
+            is_on_off: bool | None = None,
             calibrate: bool = True, *, preferences=None, target_filenames=(), output_directory=None, history=None):
         super().__init__()
         self.setVisible(False)
@@ -213,7 +214,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                                                buttons.No) == buttons.Yes
 
     @property
-    def is_on_off(self) -> bool:
+    def is_on_off(self) -> bool | None:
         return self._default_on_off if self.data is None else self.data.isOnOff
 
     @property
@@ -399,7 +400,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         state = self._view_states.setdefault(entry.id, ViewState())
         self.advanced_properties_view.table.verticalScrollBar().setValue(state.properties_scroll)
         self.advanced_properties_view.table.clearSelection()
-        self.is_on_off_action.setChecked(entry.on_off)
         if entry.status is Lifecycle.COMPLETED or entry.stage is Stage.FINAL:
             self.__finishDataReduction()
         else:
@@ -583,14 +583,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.edge_fraction_action.setEnabled(editing)
         self.save_scans_to_json_a.setEnabled(editing)
         self.show_advanced_informations_a.setEnabled(entry is not None)
-        self.is_on_off_action.setEnabled(entry is None or (in_progress and not self._revision_view))
+        self.mode_actions[self._default_on_off if entry is None else entry.on_off].setChecked(True)
         for shortcut in self.edit_shortcuts:
             shortcut.setEnabled(editing)
         for shortcut in (self.shrtNextScan, self.shrtPrevScan):
             shortcut.setEnabled(entry is not None)
         if entry is None:
             self.setWindowTitle(APP_NAME)
-            self.is_on_off_action.setChecked(self._default_on_off)
             self.changeBbcLhc.setEnabled(False)
             self.changeBbcRhc.setEnabled(False)
             return
@@ -608,9 +607,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.review_final.setVisible(not self.data.revised_polarizations)
             self.review_lhc.setVisible(pol != "LHC")
             self.review_rhc.setVisible(pol != "RHC")
-        context = f"{entry.source} · {entry.filename} · {stage}"
+        info = entry.mode_info
+        context = f"{info['label']} · {entry.source} · {entry.filename} · {stage}"
         self.context_label.setText(context)
-        self.context_label.setToolTip(f"{context}\n{entry.archive}")
+        self.context_label.setToolTip(f"{context}\n{entry.archive}\n{details(info)}")
         self.setWindowTitle(f"{entry.source} · {stage}")
         if self.polEnd.isVisible():
             stage_warning = self._calibration_coverage_warning()
@@ -937,12 +937,17 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.changeBBCRHCActions = []
 
         # -- advanced tinkers --
-        self.is_on_off_action = QtGui.QAction("On-off data reduction", self)
-        self.is_on_off_action.setCheckable(True)
-        self.is_on_off_action.setChecked(self.is_on_off)
+        mode_menu = self.advanced_menu.addMenu("Observing mode")
+        group = QtGui.QActionGroup(mode_menu)
+        self.mode_actions = {}
+        for request, name in LABELS.items():
+            action = mode_menu.addAction(name)
+            action.setCheckable(True)
+            action.triggered.connect(lambda checked, value=request: self.change_mode(value))
+            group.addAction(action)
+            self.mode_actions[request] = action
 
         # -- Caltab and JSON loading
-        self.advanced_menu.addAction(self.is_on_off_action)
         self.advanced_menu.addSeparator()
         self.download_caltabs_a = QtGui.QAction("Download caltabs", self)
         self.load_caltabs_a = QtGui.QAction("Load caltabs manually…", self)
@@ -1196,7 +1201,6 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         # -- connect actions --
         self.load_file_menu_a.triggered.connect(self.__load_file_from_gui)
         self.reload_file_menu_a.triggered.connect(self.__reload_data)
-        self.is_on_off_action.triggered.connect(self.toggle_on_off)
 
     def __connect_bbc_menus(self):
         # --- Menu  - selecting BBCs ---
@@ -2471,15 +2475,45 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                        if proposal is not None and proposal.model is not None else "")
                 )
 
-    @QtCore.pyqtSlot()
-    def toggle_on_off(self):
-        on_off = self.is_on_off_action.isChecked()
-        if self.target_filename is None:
-            self._default_on_off = on_off
+    def change_mode(self, request):
+        entry = self.active_entry
+        if self._loading:
+            return
+        if entry is None:
+            self._default_on_off = request
             self._save_workspace()
+            return
+        self.mode_actions[entry.on_off].setChecked(True)
+        if entry.on_off is request:
+            return
+        previous = self.data
+        changed = resolve(request, previous.detection).effective != previous.mode_choice.effective
+        pending = not self.scanStacker.fitDone or not self.scanStacker.removeDone or self.scanStacker.clickedOnce
+        if changed and (pending or previous.has_mode_work or entry.stage is not Stage.SCANS) and not self._confirm(
+            "Change observing mode", "Discard scan decisions, edits, calibration and results and restart "
+            "from the original pairs? Published FITS files will be kept."
+        ):
+            return
+        try:
+            candidate = previous.with_mode(request)
+            if changed:
+                candidate.scan_fit(candidate.actualBBC, candidate.fitOrder, 0)
+        except Exception as exc:
+            self.display_message(f"Could not change observing mode: {exc}")
+            return
+        entry.on_off = request
+        entry.mode_override = True
+        if changed:
+            self._detach_calibration_session(previous)
+            self.workspace.reset(entry)
+            entry.session = candidate
+            self._view_states[entry.id] = ViewState()
+            self.orderChanger.hide()
+            self.calCoeffChanger.hide()
+            self.advanced_properties_view.hide()
+            self._bind_entry(entry, fresh=True)
         else:
-            self._reinitialize_active(on_off=on_off)
-            self.is_on_off_action.setChecked(self.is_on_off)
+            self._update_context()
 
     @QtCore.pyqtSlot()
     def __show_advanced_information_widget(self):

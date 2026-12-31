@@ -23,9 +23,10 @@ class dataContainter:
     def __init__(self,
                  software_path: str | None,
                  target_filename: str | None = None,
-                 onOff: bool = False,
-                 load_calibration: bool = True, *, bbcs=DEFAULT_BBCS, calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION):
-        self.isOnOff = onOff
+                 onOff: bool | None = None,
+                 load_calibration: bool = True, *, bbcs=DEFAULT_BBCS, calibration_cache=None, edge_fraction=DEFAULT_EDGE_FRACTION,
+                 original=None, detection=None):
+        self.isOnOff = bool(onOff)
         self.caltabs = []
         self.DE_CAT = software_path if software_path is not None else str(Path(__file__).parents[1])
         self.configDir = str(app_directories().user_config_path)
@@ -64,12 +65,17 @@ class dataContainter:
         self.fitOrder = 10
         if target_filename is not None:
             from ncu_salsa_rt4.programmatic import observation_diagnostics
+            from .mode import select_geometry
             from .salsa_backend import prepare_raw_observation
 
-            self.obs = load_observation(target_filename, self.isOnOff)
-            validate_observation(self.obs, self.noOfBBC, self.isOnOff)
-            protect_pair_samples(self.obs)
-            self.prepared_observation = prepare_raw_observation(self.obs)
+            if original is None:
+                original = load_observation(target_filename, self.isOnOff)
+                validate_observation(original, self.noOfBBC, self.isOnOff)
+                protect_pair_samples(original)
+            self.obs, self.prepared_observation, self.detection, self.mode_choice = select_geometry(
+                original, onOff, detection, prepare_raw_observation,
+            )
+            self.isOnOff = self.prepared_observation.on_off
             diagnostic = observation_diagnostics(self.prepared_observation)
             self.zTab = diagnostic.zenith_deg
             self.tsysTab = self.prepared_observation.raw_tsys_k
@@ -101,6 +107,28 @@ class dataContainter:
         self.calCoeffRHC = None
         if load_calibration:
             self.__load_caltabs_wrapper()
+
+    def with_mode(self, request):
+        """Keep edits on a provenance-only change, otherwise stage an independent session."""
+        from .mode import resolve
+
+        choice = resolve(request, self.detection)
+        if choice.effective == self.mode_choice.effective:
+            self.mode_choice = choice
+            return self
+        candidate = type(self)(self.DE_CAT, getattr(self.obs, "archive_filename", ""),
+                               request, load_calibration=False, bbcs=self.selection.bbcs,
+                               calibration_cache=self.calibration_cache, original=self.obs, detection=self.detection)
+        candidate.replace_calibration_tables(self.caltabs)
+        return candidate
+
+    @property
+    def has_mode_work(self):
+        return bool(
+            any(self._tsys_limits.values()) or self._edited_scan_rows or self.polarization_reviews
+            or self._scan_proposals or any(status != "NOT_PROCEEDED" for status in self.scans_proceed)
+            or self.fitOrder != 10 or self.scan_origin != "Default" or self.edge_fraction != DEFAULT_EDGE_FRACTION
+        )
 
     @property
     def caltabsLoaded(self) -> bool:

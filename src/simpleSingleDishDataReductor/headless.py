@@ -2,15 +2,25 @@
 
 import argparse
 import logging
+import json
 import signal
 import sys
 from pathlib import Path
 from threading import Event, current_thread, main_thread
 
+from .data.mode import MODES, record
 from .data.programmatic import PolarizationPlan, load_session
 from .data.review import BaselineSettings, FinalProposal, ScanProposal
 from .data.session import DEFAULT_BBCS, DEFAULT_EDGE_FRACTION, validate_edge_fraction
 from .data.workspace import Workspace
+
+
+
+def mode_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--onoff", dest="mode", action="store_const", const="on-off")
+    group.add_argument("--mode", choices=MODES)
+    parser.set_defaults(mode="auto")
 
 
 def parse_edge_fraction(value):
@@ -69,7 +79,7 @@ def manual_main(argv):
     parser.epilog = "Other commands: auto, models, prepare-astronomy. Use COMMAND --help for details."
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--onoff", action="store_true", help="use on-off mode")
+    mode_options(parser)
     parser.add_argument("--bbcs", nargs=2, type=int, default=DEFAULT_BBCS, metavar=("LHC", "RHC"))
     parser.add_argument("--max-tsys-k", type=float, help="override each raw scan limit in K (0 restores automatic)")
     parser.add_argument("--accept", nargs="+", type=int, required=True, metavar="PAIR",
@@ -86,11 +96,11 @@ def manual_main(argv):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     log = logging.getLogger(__name__)
     workspace = Workspace(args.output.absolute().parent, calibrate=False)
-    (entry,), _ = workspace.add([args.archive], on_off=args.onoff, bbcs=tuple(args.bbcs))
+    (entry,), _ = workspace.add([args.archive], on_off=MODES[args.mode], bbcs=tuple(args.bbcs))
     try:
-        log.info("Reducing %s in %s mode", entry.archive, "on-off" if args.onoff else "frequency-switch")
         session = load_session(entry.archive, entry.on_off, False, entry.bbcs)
         count = len(session.obs.mergedScans)
+        log.info("Observing mode %s", json.dumps(record(session)))
         accepted = set(args.accept)
         if min(accepted) < 1 or max(accepted) > count:
             raise ValueError(f"Accepted pairs must be within 1–{count}.")
@@ -126,7 +136,9 @@ def automatic_main(argv):
     )
     parser.add_argument("archives", type=Path, nargs="+")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--onoff", action="store_true", help="use on-off mode for these inputs")
+    mode_options(parser)
+    parser.add_argument("--archive-mode", nargs=2, action="append", default=[], metavar=("PATH", "MODE"),
+                        help="override --mode for a listed archive (repeatable)")
     parser.add_argument("--bbcs", nargs=2, type=int, choices=range(1, 5), default=DEFAULT_BBCS,
                         metavar=("LHC", "RHC"))
     parser.add_argument("--batch-size", type=int, default=32, help="spectra per inference batch")
@@ -156,7 +168,13 @@ def automatic_main(argv):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     workspace = Workspace(args.output_dir)
-    _, duplicates = workspace.add(args.archives, on_off=args.onoff, bbcs=options.bbcs)
+    entries, duplicates = workspace.add(args.archives, on_off=MODES[args.mode], bbcs=options.bbcs)
+    by_path = {entry.archive: entry for entry in entries}
+    for path, mode in args.archive_mode:
+        entry = by_path.get(Path(path).resolve())
+        if entry is None or mode not in MODES or entry.mode_override:
+            parser.error("Use --archive-mode once per input with auto, frequency-switch or on-off.")
+        entry.on_off, entry.mode_override = MODES[mode], True
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     log = logging.getLogger(__name__)
     log.warning("Automated reduction is experimental.")
@@ -167,6 +185,8 @@ def automatic_main(argv):
         level = logging.ERROR if update.outcome == "failed" else logging.INFO
         log.log(level, "[%d/%d, %d%%] %s: %s", update.number, update.total,
                 update.percent, update.entry.filename, update.message)
+        if update.outcome and update.mode_info:
+            log.info("%s observing mode %s", update.entry.filename, json.dumps(update.mode_info))
         if update.outcome == "completed":
             for warning in update.entry.completion_warnings:
                 log.warning("%s: %s", update.entry.filename, warning)

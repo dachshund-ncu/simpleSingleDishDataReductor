@@ -36,9 +36,11 @@ def file_identity(info):
 class ObservationEntry:
     archive: Path
     filename: str
-    on_off: bool
+    on_off: bool | None
     calibrate: bool
     default_bbcs: tuple[int, int]
+    mode_override: bool = False
+    saved_mode: dict | None = field(default=None, init=False)
     calibration_override: bool | None = field(default=None, init=False)
     id: UUID = field(default_factory=uuid4, init=False)
     session: "dataContainter | None" = field(default=None, init=False)
@@ -53,6 +55,11 @@ class ObservationEntry:
     grid_warning: str | None = field(default=None, init=False)
     programmatic: bool = field(default=False, init=False)
     programmatic_table_calibration: bool = field(default=False, init=False)
+
+    @property
+    def mode_info(self):
+        from .mode import record
+        return record(self.session) if hasattr(self.session, "mode_choice") else self.saved_mode
 
     @property
     def completion_warnings(self) -> tuple[str, ...]:
@@ -95,7 +102,7 @@ class ObservationEntry:
         return f"{self.session.selection.polarization} · {self.stage.value}"
 
     def initialize(
-        self, loader: "Callable[[Path, bool, bool, tuple[int, int]], dataContainter]",
+        self, loader: "Callable[[Path, bool | None, bool, tuple[int, int]], dataContainter]",
         *, on_off: bool | None = None, calibrate: bool | None = None, reload: bool = False,
     ) -> bool:
         """Bind a candidate only after loading succeeds. The loader owns error reporting."""
@@ -170,7 +177,7 @@ class Workspace:
             entry.calibrate = self.default_calibrate if override is None else override
 
     def add(
-        self, paths: Iterable[str | Path], *, on_off: bool, bbcs: tuple[int, int] = DEFAULT_BBCS,
+        self, paths: Iterable[str | Path], *, on_off: bool | None = None, bbcs: tuple[int, int] = DEFAULT_BBCS,
         calibrate: bool | None = None,
     ) -> tuple[list[ObservationEntry], list[Path]]:
         added, duplicates = [], []
@@ -328,6 +335,7 @@ class Workspace:
                 or entry.archive != candidate.archive or candidate.status is not Lifecycle.COMPLETED):
             raise ValueError("The completed result no longer matches an uninitialized workspace entry.")
         entry._clear_reduction_state()
+        entry.on_off = candidate.on_off
         entry.session = candidate.session
         entry.programmatic = True
         entry.programmatic_table_calibration = candidate.programmatic_table_calibration
@@ -356,6 +364,7 @@ class Workspace:
         if entry.calibration_override is None and entry.calibrate != self.default_calibrate:
             entry.calibration_override = entry.calibrate
         entry.session = None
+        entry.saved_mode = None
         entry._clear_reduction_state()
         return True
 
@@ -368,6 +377,7 @@ class Workspace:
         if replacement in self._archives:
             raise ValueError("That archive is already in the workspace.")
         del self._archives[entry.archive]
+        entry.saved_mode = None
         entry.archive = replacement
         entry.filename = replacement.name
         self._archives[replacement] = entry.id

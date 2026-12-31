@@ -420,9 +420,10 @@ def test_offscreen_polarization_workflow(local_observation_environment, monkeypa
             assert window.data is active
             assert window.target_filename == str(archive)
             assert "the observation is unreadable" in messages.pop()
-            window.is_on_off_action.trigger()
+            patch.setattr("simpleSingleDishDataReductor.data.salsa_backend.prepare_raw_observation", failed_reader)
+            window.mode_actions[True].trigger()
             assert window.data is active
-            assert not window.is_on_off_action.isChecked()
+            assert not window.mode_actions[True].isChecked()
             assert not window.is_on_off
             assert "the observation is unreadable" in messages.pop()
 

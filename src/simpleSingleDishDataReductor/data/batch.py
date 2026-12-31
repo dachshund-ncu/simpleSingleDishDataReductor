@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from threading import Event
 
 from .automation import DecisionConfig, DecisionProvider
+from .mode import MODES, record
 from .programmatic import load_session
 from .session import DEFAULT_BBCS
 from .workspace import ObservationEntry
@@ -18,8 +19,11 @@ class AutomationOptions:
     allow_grid_mismatch: bool = False
     inherit_calibration: bool = False
     force_overwrite: bool = False
+    mode: str | None = None
 
     def __post_init__(self):
+        if self.mode is not None and self.mode not in MODES:
+            raise ValueError("Select Auto, FS or ON/OFF.")
         if self.batch_size < 1:
             raise ValueError("Inference batch size must be positive.")
 
@@ -37,6 +41,7 @@ class BatchUpdate:
     message: str
     outcome: str | None = None
     product_identity: tuple[int, ...] | None = None
+    mode_info: dict | None = None
 
     @property
     def overall(self):
@@ -60,8 +65,11 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         if cancelled.is_set():
             raise ReductionCancelled
 
-    def load_candidate(*args):
-        session = (loader or load_session)(*args)
+    def load_candidate(archive, _on_off, calibrate, bbcs):
+        nonlocal mode_info
+        session = (loader or load_session)(archive, requested, calibrate, bbcs)
+        if hasattr(session, "mode_choice"):
+            mode_info = record(session)
         session.set_edge_fraction(options.policy.edge_fraction)
         return session
 
@@ -81,11 +89,17 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             return BatchResult(completed, failed, True)
         entry = queue.popleft()
         percent_done = 0
+        mode_info = None
+        requested = entry.on_off
+        if options.mode is not None and not entry.mode_override and requested is None:
+            requested = MODES[options.mode]
 
         def progress(percent, message, outcome=None, product_identity=None):
             nonlocal percent_done
             percent_done = percent
-            report(BatchUpdate(entry, number, total, percent, message, outcome, product_identity))
+            if outcome and mode_info:
+                message = f"{mode_info['label']} · {mode_info['reason']} · {message}"
+            report(BatchUpdate(entry, number, total, percent, message, outcome, product_identity, mode_info))
 
         provider.config = (
             replace(options.policy, use_calibration_tables=entry.calibrate, use_nearest_calibration=False)
@@ -110,6 +124,7 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             failed += 1
             progress(100, str(exc) or type(exc).__name__, "failed")
         else:
+            entry.on_off = requested
             completed += 1
             summary = ", ".join(f"{pol} {len(review.accepted)}/{len(review.decisions)}"
                                 for pol, review in entry.session.polarization_reviews.items())
