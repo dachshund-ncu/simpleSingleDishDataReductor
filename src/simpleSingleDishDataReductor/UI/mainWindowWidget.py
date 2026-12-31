@@ -647,11 +647,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __check_calibration_coverage(self):
         if not self.calibrate or self.data is None:
             return
-        eligible = [(pol, bbc) for pol, bbc in zip(("LHC", "RHC"), self.BBCs) if not self.data.x_band(bbc)]
+        eligible = [(pol, bbc) for pol, bbc in zip(("LHC", "RHC"), self.BBCs) if self.data.supports_table(bbc)]
         if not eligible:
             return
         if not self.data.caltabs:
-            self.display_caltab_prompt("Automatic calibration is unavailable. Would you like to download calibration tables?")
+            targets = ", ".join(f"{pol} (BBC {bbc})" for pol, bbc in eligible)
+            self.display_caltab_prompt(
+                f"Automatic calibration is unavailable for {targets}. Would you like to download calibration tables?"
+            )
             return
 
         warnings = []
@@ -1452,6 +1455,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.data.calCoeffRHC = coefficient
 
     def __prepare_table_calibration(self):
+        if not self.data.supports_table():
+            return False
         try:
             table, source = self.data.prepare_table_calibration(self.lhcReduction, use_nearest=True)
         except ValueError as exc:
@@ -1465,7 +1470,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         source = self.data.applied_provenance[self.data.selection.polarization]
         if source is not None and source.table_samples is not None:
             return source.table_samples
-        if not self.calibrate:
+        if not self.calibrate or not self.data.supports_table():
             return (), ()
         try:
             index = self.data.findProperCaltabIndex()
@@ -2384,7 +2389,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             if session.revision_polarization is not None:
                 state = state.polarization_views[session.revision_polarization]
             state.status_message = "Calibration tables updated."
-            if entry.stage is Stage.SUMMARY:
+            if entry.stage is Stage.SUMMARY and session.supports_table():
                 lhc = session.selection.polarization == "LHC"
                 try:
                     table, source = session.prepare_table_calibration(lhc, use_nearest=True)

@@ -2939,3 +2939,107 @@ def test_application_notice_menu_and_browser_refusal(workspace_gui, monkeypatch)
     next(b for b in box.buttons() if b.text() == "Copy link").click()
     assert workspace_gui.app.clipboard().text() == expected
     assert window._model_dialog is None
+
+
+@pytest.mark.parametrize("rest_mhz", [12178.595, 22235., 1665., 5900., 7000.])
+def test_coverage_follows_selected_bbcs_across_sessions(workspace_gui, monkeypatch, rest_mhz):
+    from simpleSingleDishDataReductor.data import dataClass
+
+    gui = workspace_gui
+    window = gui.open(calibrate=True)
+    prompts = []
+    monkeypatch.setattr(window, "display_caltab_prompt", prompts.append)
+    original = dataClass.load_observation
+
+    def read(filename, on_off):
+        obs = original(filename, on_off)
+        for scan in obs.scans:
+            scan.rest[2:] = rest_mhz
+        return obs
+
+    monkeypatch.setattr(dataClass, "load_observation", read)
+    unsupported, mixed, reverse = window.workspace.entries.values()
+    unsupported.default_bbcs = (4, 3)
+    mixed.default_bbcs = (4, 1)
+    reverse.default_bbcs = (2, 3)
+    window.enter_observation(unsupported)
+    assert not prompts
+    accept_and_summarize(window)
+    assert window.data.applied_coefficients["LHC"] is None
+    assert "calibration table" not in window.statusBar().currentMessage().lower()
+    window.polEnd.setManualCal.click()
+    window.calCoeffChanger.setText(2.)
+    window.calCoeffChanger.apply.click()
+    assert window.data.applied_coefficients["LHC"] == 2.
+    window.enter_observation(mixed)
+    assert len(prompts) == 1 and "RHC (BBC 1)" in prompts[0] and "LHC" not in prompts[0]
+    window.enter_observation(unsupported)
+    assert len(prompts) == 1 and window.data.applied_coefficients["LHC"] == 2.
+    window.enter_observation(reverse)
+    assert len(prompts) == 2 and "LHC (BBC 2)" in prompts[1] and "RHC" not in prompts[1]
+    assert len(gui.calls) == 3
+
+
+@pytest.mark.parametrize("snapshot", ["missing", "corrupt", "valid", "outside"])
+def test_m_coverage_prompt(workspace_gui, monkeypatch, tmp_path, snapshot, caplog):
+    window = workspace_gui.open(calibrate=True)
+    cache = window._calibration_cache
+    prompts = []
+    monkeypatch.setattr(window, "display_caltab_prompt", prompts.append)
+    if snapshot == "corrupt":
+        cache.directory.mkdir(parents=True, exist_ok=True)
+        cache.path.write_text("broken")
+    elif snapshot != "missing":
+        folder = tmp_path / "CALTAB_M"
+        folder.mkdir()
+        (folder / "CALTAB_L1").write_text("9999 2\n10001 4\n")
+        (folder / "CALTAB_R1").write_text("9999 2\n" if snapshot == "outside" else "10000 4\n")
+        cache.publish_import(cache.prepare_import(folder))
+    select_row(window, 0)
+    if snapshot == "valid":
+        assert not prompts
+        accept_and_summarize(window)
+        assert window.data.applied_coefficients["LHC"] == 3.
+    elif snapshot == "outside":
+        assert len(prompts) == 1 and "RHC (BBC 4)" in prompts[0] and "LHC" not in prompts[0]
+        assert "59999" in prompts[0] and "update" in prompts[0]
+    else:
+        assert len(prompts) == 1 and "download" in prompts[0]
+        if snapshot == "corrupt":
+            assert "Invalid or incomplete calibration cache" in caplog.text
+
+
+def test_old_x_cache_and_other_bands_do_not_prompt(workspace_gui, monkeypatch, tmp_path):
+    import json
+    from simpleSingleDishDataReductor.data import dataClass
+
+    window = workspace_gui.open(calibrate=True)
+    prompts = []
+    monkeypatch.setattr(window, "display_caltab_prompt", prompts.append)
+    cache = window._calibration_cache
+    folder = tmp_path / "CALTAB_M"
+    folder.mkdir()
+    for hand in ("L", "R"):
+        (folder / f"CALTAB_{hand}1").write_text("9999 2\n10001 4\n")
+    cache.publish_import(cache.prepare_import(folder))
+    snapshot = json.loads(cache.path.read_bytes())
+    snapshot["bands"].append(dict(snapshot["bands"][0], label="CALTAB_X", bounds_ghz=[8, 14]))
+    cache.path.write_text(json.dumps(snapshot))
+    before = cache.path.read_bytes()
+    (tmp_path / "caltabPaths.ini").write_text(cache.sources.read_text() + "\n[CALTAB_X]\nminFreq=8\nmaxFreq=14\n")
+    window.software_path = tmp_path
+    original = dataClass.load_observation
+
+    def read(filename, on_off):
+        obs = original(filename, on_off)
+        for scan in obs.scans:
+            scan.rest[:] = [1665., 22235., 12178.595, 12178.595]
+        return obs
+
+    monkeypatch.setattr(dataClass, "load_observation", read)
+    for entry, slots in zip(window.workspace.entries.values(), [(3, 4), (1, 2), (4, 1)], strict=True):
+        entry.default_bbcs = slots
+        window.enter_observation(entry)
+        assert [table.label for table in window.data.caltabs] == ["CALTAB_M"]
+        assert not prompts
+    assert cache.path.read_bytes() == before

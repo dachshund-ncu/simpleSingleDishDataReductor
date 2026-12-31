@@ -6,7 +6,7 @@ X-band observations (including 12.2 GHz methanol) start in K even with automatic
 
 By default, unstarted archives inherit automatic calibration from the workspace. **Disable automatic calibration** sets the workspace default for unstarted entries. The **Auto calibration** column allows a per-archive override, with a checked box enabling calibration, and **Use workspace calibration default** restores inheritance. The effective setting is fixed when an archive starts. `--nocal` changes the initial default for the current run.
 
-When an archive opens or reloads, SSDDR checks table availability and date coverage for both selected BBCs. If **Calibration coverage** opens, choose **Download caltabs** to try refreshing the cache or **Skip calibration download** to continue with the available data. **Esc** selects Skip. On opening a polarization summary SSDDR uses the following rules to apply a table factor automatically.
+When an archive opens or reloads, SSDDR checks table availability and date coverage independently for each selected BBC within a configured frequency range. Other BBCs stay in K without a download prompt unless you apply a manual Jy/K factor. If **Calibration coverage** opens, choose **Download caltabs** to try refreshing the cache or **Skip calibration download** to continue with the available data. **Esc** selects Skip. On opening a polarization summary SSDDR uses the following rules to apply a table factor automatically.
 
 - Within the covered MJD range, SSDDR interpolates the Jy/K coefficient.
 - For a finite MJD outside coverage, SSDDR uses the nearest table endpoint in manual reduction. The warning identifies the source epoch. Compare it with the observation date before using the calibrated flux.

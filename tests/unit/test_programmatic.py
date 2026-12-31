@@ -29,10 +29,15 @@ def candidate(monkeypatch, tmp_path):
                                for bbc in range(4)])
             values[:, 5] += 20
             pairs.append(SimpleNamespace(pols=values, backupPols=values.copy(), mjd=60000.))
-        x_band = Path(_filename).name.startswith("x-band")
+        name = Path(_filename).name
+        source, rest = ("synthetic", 6668.518)
+        if name.startswith("x-band"):
+            source, rest = "syntheticX", 12178.595
+        elif name.startswith("k-band"):
+            source, rest = "syntheticK", 22235.
         first = SimpleNamespace(
-            sourcename="syntheticX" if x_band else "synthetic", isotime="2023-02-25T00:00:00", mjd=60000.,
-            NNch=16, rest=[12178.595 if x_band else 6668.518] * 4, bw=[4.] * 4, vlsr=[0.] * 4,
+            sourcename=source, isotime="2023-02-25T00:00:00", mjd=60000.,
+            NNch=16, rest=[rest] * 4, bw=[4.] * 4, vlsr=[0.] * 4,
             bbcnr=[71, 23, 42, 84], tsys=[22000.] * 4, AZ=1., EL=2.,
             rah=1, ram=2, ras=3, decd=4, decm=5, decs=6,
         )
@@ -574,7 +579,7 @@ def test_x_fits_kelvin_manual_once_and_stale_provenance(candidate, tmp_path):
     assert not (tmp_path / "stale.fits").exists()
 
 
-def test_mixed_m_x_batch_keeps_m_and_drops_inherited_x(candidate, tmp_path, monkeypatch):
+def test_mixed_batch_only_calibrates_supported_bands(candidate, tmp_path, monkeypatch):
     from threading import Event
     from simpleSingleDishDataReductor.data import batch
     from simpleSingleDishDataReductor.data.automation import DecisionConfig, DecisionProvider
@@ -596,13 +601,14 @@ def test_mixed_m_x_batch_keeps_m_and_drops_inherited_x(candidate, tmp_path, monk
                               bbcs=bbcs, calibration_cache=cache)
 
     workspace = Workspace(tmp_path)
-    (m, x), _ = workspace.add([candidate, tmp_path / "x-band.tar.bz2"], on_off=True, bbcs=(3, 2))
+    (m, x, k), _ = workspace.add([candidate, tmp_path / "x-band.tar.bz2", tmp_path / "k-band.tar.bz2"],
+                                  on_off=True, bbcs=(3, 2))
     policy = DecisionConfig(scan_order=1, final_order=1, use_calibration_tables=True)
     records = []
     result = batch.run_batch(workspace, batch.AutomationOptions(policy=policy, inherit_calibration=True),
                              cancelled=Event(), report=records.append, loader=load)
-    assert result == batch.BatchResult(2, 0, False), [r.message for r in records if r.outcome]
-    for entry, unit in ((m, "Jy"), (x, "K")):
+    assert result == batch.BatchResult(3, 0, False), [r.message for r in records if r.outcome]
+    for entry, unit in ((m, "Jy"), (x, "K"), (k, "K")):
         with fits.open(entry.fits_path) as product:
             assert product[1].header["TUNIT1"] == product[1].header["TUNIT2"] == unit
     assert all(factor == 3 and source.table.startswith("CALTAB_M/") for factor, source in m.session.saved_calibration.values())

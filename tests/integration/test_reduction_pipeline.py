@@ -742,7 +742,9 @@ def test_async_calibration_refresh_and_preferences(local_observation_environment
         data = window.data
         original, candidate = table("original", 2), table("candidate", 4)
 
-        class Service:
+        from simpleSingleDishDataReductor.data.calibration_cache import CalibrationCache
+
+        class Service(CalibrationCache):
             error = False
 
             def refresh(self):

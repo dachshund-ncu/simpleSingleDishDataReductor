@@ -183,7 +183,7 @@ class DecisionProvider:
             if excluded and not reason:
                 note = f"Excluded {excluded} short continuum-gap channels bracketed by predicted emission."
             proposal = FinalProposal(baseline, rfi, labels=tuple(labels), model=identity, reason=note)
-        if self.use_calibration_tables and not (self.inherit_calibration and session.x_band()):
+        if self.use_calibration_tables and (not self.inherit_calibration or session.supports_table()):
             lhc = session.selection.polarization == "LHC"
             factor, source = session.table_calibration_proposal(lhc, use_nearest=self.config.use_nearest_calibration)
             proposal = replace(proposal, coefficient=factor, calibration=source)
