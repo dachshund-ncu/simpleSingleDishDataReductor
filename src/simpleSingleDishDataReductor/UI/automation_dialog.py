@@ -43,6 +43,11 @@ class AutomationDialog(QtWidgets.QDialog):
 
         options = previous or AutomationOptions(entries[0].bbcs, inherit_calibration=True)
         defaults = options.policy
+        self.mode = QtWidgets.QComboBox()
+        self.mode.addItems(["Auto", "FS", "ON/OFF"])
+        self.mode.setCurrentIndex((None, "frequency-switch", "on-off").index(options.mode if options.mode != "auto" else None))
+        self.mode.setToolTip("Explicit archive settings take priority over this job default.")
+        form.addRow("Default observing mode", self.mode)
         self.lhc = integer("LHC BBC slot", 1, 4, options.bbcs[0])
         self.rhc = integer("RHC BBC slot", 1, 4, options.bbcs[1])
         self.calibration = QtWidgets.QComboBox()
@@ -101,6 +106,7 @@ class AutomationDialog(QtWidgets.QDialog):
                 (self.lhc.value(), self.rhc.value()), self.batch.value(), policy,
                 self.allow_mismatch.isChecked(), inherit_calibration=calibration == 0,
                 force_overwrite=self.force_overwrite.isChecked(),
+                mode=("auto", "frequency-switch", "on-off")[self.mode.currentIndex()],
             )
         except ValueError as exc:
             self.error.setText(str(exc))

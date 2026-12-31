@@ -46,11 +46,14 @@ asks for confirmation when reductions are unfinished. Exported files
 remain available after closing.</p>
 
 <h2><a name="modes"></a>Observing modes</h2>
-<p>Frequency-switch is the default. Select <b>On-off</b> before starting
-an archive from the workspace. <tt>ssddr --onoff</tt> sets the initial mode
-for the archives on the command line. In an open reduction,
-<b>Advanced → On-off data reduction</b> reinitializes that observation in
-the selected mode after confirmation.</p>
+<p><b>Auto</b> uses SALSA on the original pairs of each archive.
+<b>FS · Auto fallback</b> means the evidence was indeterminate. Check the
+observation log. Hover over the mode label for the reason and BBC evidence.
+Use <b>Advanced → Observing mode</b> to force FS or ON/OFF or return to Auto.
+A detector conflict is advisory. If the geometry changes, confirm discarding
+work to restart from the original pairs. Existing files are kept.
+In a batch an explicit row choice, including Auto, overrides the job default.
+<tt>--onoff</tt> still forces ON/OFF.</p>
 
 <h2><a name="bbc"></a>BBC and polarization selection</h2>
 <p>Choose a baseband converter in <b>Advanced → BBC for LHC</b> or

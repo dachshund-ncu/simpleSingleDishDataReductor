@@ -111,9 +111,13 @@ combined FITS export. Revisions replace a published result only after the
 new file is written successfully. The default name includes the observation
 MJD rounded to four decimal places with the decimal point removed.
 
-You can also open an archive directly. Frequency-switch is the default.
-Use `--onoff` for on-off observations or `--nocal` to disable automatic
-flux calibration by default.
+Open an archive directly or add several to a workspace. **Auto** asks SALSA
+to select FS or ON/OFF independently for each RAW. **FS · Auto fallback**
+marks inconclusive evidence. Use **Advanced → Observing mode** to override
+the choice or return to Auto. Changing the geometry restarts the reduction.
+See the [workspace guide](docs/content/en/03-workspace.md) for details.
+Use `--mode auto|frequency-switch|on-off` (`--onoff` still forces ON/OFF)
+or `--nocal` to disable automatic flux calibration by default.
 
 ```sh
 uv run --locked --no-sync ssddr --onoff observation.tar.bz2

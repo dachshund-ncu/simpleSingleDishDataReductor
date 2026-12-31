@@ -85,7 +85,7 @@ def _automation(value):
             _bbcs(value["bbcs"], DEFAULT_BBCS), batch_size, DecisionConfig(**settings),
             _bool(value.get("allow_grid_mismatch"), False),
             _bool(value.get("inherit_calibration"), False),
-            _bool(value.get("force_overwrite"), False),
+            _bool(value.get("force_overwrite"), False), value.get("mode"),
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -122,11 +122,13 @@ class WorkspaceRecord:
         return dict(id=str(self.id), created=self.created.isoformat(),
                     last_used=self.last_used.isoformat(), settings=self.settings)
 
-    def restore(self, output_directory, *, calibrate=True, on_off=False, bbcs=DEFAULT_BBCS):
+    def restore(self, output_directory, *, calibrate=True, on_off=None, bbcs=DEFAULT_BBCS):
         settings = self.settings
         workspace = Workspace(_path(settings.get("output_directory")) or output_directory,
                               calibrate=_bool(settings.get("calibrate"), calibrate))
-        default_mode = _bool(settings.get("on_off"), on_off)
+        default_mode = None if settings.get("auto_mode") is True else _bool(settings.get("on_off"), on_off)
+        if "auto_mode" not in settings and default_mode is False:
+            default_mode = None
         for row in settings["observations"]:
             if not isinstance(row, dict) or (archive := _path(row.get("archive"))) is None:
                 continue
@@ -136,6 +138,14 @@ class WorkspaceRecord:
             if not added:
                 continue
             entry = added[0]
+            # v1 false was also the historical default. Preserve published geometry
+            # without claiming a manual decision. New records distinguish explicit FS.
+            if row.get("auto_mode") is True or ("auto_mode" not in row and not entry.on_off and not row.get("fits_path")):
+                entry.on_off = None
+            entry.mode_override = row.get("mode_override") is True
+            info = row.get("mode_info")
+            if isinstance(info, dict) and isinstance(info.get("label"), str):
+                entry.saved_mode = info
             effective = _bool(row.get("calibrate"), workspace.default_calibrate)
             override = _bool(row.get("calibration_override"), None)
             entry.calibrate = effective
@@ -183,6 +193,7 @@ def workspace_settings(workspace, on_off, automation):
     def observation(entry):
         products = sorted(workspace.fits_products(entry))
         return {
+            "auto_mode": entry.on_off is None, "mode_override": entry.mode_override, "mode_info": entry.mode_info,
             "archive": str(entry.archive), "on_off": entry.on_off, "bbcs": list(entry.bbcs),
             "calibrate": entry.calibrate, "calibration_override": entry.calibration_override,
             "status": entry.status.name,
@@ -197,7 +208,7 @@ def workspace_settings(workspace, on_off, automation):
 
     return {
         "output_directory": str(workspace.output_directory), "calibrate": workspace.default_calibrate,
-        "on_off": on_off, "automation": asdict(automation) if automation is not None else None,
+        "on_off": on_off, "auto_mode": on_off is None, "automation": asdict(automation) if automation is not None else None,
         "observations": [observation(entry) for entry in workspace.entries.values()],
     }
 

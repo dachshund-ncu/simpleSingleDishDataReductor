@@ -28,7 +28,7 @@ Each batch uses one [model bundle](#model-bundles) on the CPU via ONNX Runtime. 
 
 ## Run from the command line {#headless}
 
-An automatic batch requires an explicit output directory and uses the same observing mode and BBC slots for all inputs. The default is frequency-switch, BBCs 3 and 4, uncalibrated output, and protection for existing files.
+An automatic batch requires an explicit output directory. Set **Default observing mode** in the dialog or use `--mode auto|frequency-switch|on-off`. Each explicit row choice wins, including Auto. For example, append `--mode frequency-switch --archive-mode second.tar.bz2 auto` to detect the second input independently. Repeat `--archive-mode PATH MODE` for other entries. Reports include the decision and BBC evidence. Defaults are Auto, BBCs 3 and 4, uncalibrated output and protection for existing files.
 
 ```sh
 ssddr --headless auto first.tar.bz2 second.tar.bz2 --output-dir ./reduced

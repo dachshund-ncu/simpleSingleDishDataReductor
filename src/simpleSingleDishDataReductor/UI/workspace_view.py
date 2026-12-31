@@ -2,6 +2,7 @@
 
 from PyQt6 import QtCore, QtSvgWidgets, QtWidgets
 
+from ..data.mode import LABELS, details
 from ..data.workspace import Lifecycle, Stage
 from .appearance import set_style_property
 from .icons import application_icon_svg, bind_icon
@@ -175,7 +176,7 @@ class WorkspaceView(QtWidgets.QWidget):
         layout.addWidget(self.detail)
         mode_controls = QtWidgets.QHBoxLayout()
         self.mode = QtWidgets.QComboBox()
-        self.mode.addItems(["Frequency-switch", "On-off"])
+        self.mode.addItems(["FS", "ON/OFF", "Auto", "Use job default (Auto)"])
         self.mode.currentIndexChanged.connect(self._change_mode)
         self.mode_label = QtWidgets.QLabel("Observing &mode")
         self.mode_label.setBuddy(self.mode)
@@ -257,11 +258,14 @@ class WorkspaceView(QtWidgets.QWidget):
             stage = "Historical exports"
         if entry.archive_missing:
             stage = f"Missing archive · {stage}" if stage else "Missing archive"
-        texts = (entry.filename, "",
-                 "On-off" if entry.on_off else "Frequency-switch", entry.source, stage)
+        info = entry.mode_info
+        label = info["label"] if info else LABELS[entry.on_off]
+        texts = (entry.filename, "", label, entry.source, stage)
         for column, value in enumerate(texts):
             item = QtWidgets.QTableWidgetItem(value)
             tooltip = str(entry.archive) if column == 0 else value
+            if column == 2 and hasattr(entry.session, "mode_choice"):
+                tooltip = details(info)
             if column == 4 and entry.completion_warnings:
                 tooltip = "\n".join(entry.completion_warnings)
             item.setToolTip(tooltip)
@@ -365,7 +369,7 @@ class WorkspaceView(QtWidgets.QWidget):
             self.detail.setText("Add observation archives to begin.")
             return
         with QtCore.QSignalBlocker(self.mode):
-            self.mode.setCurrentIndex(int(entry.on_off))
+            self.mode.setCurrentIndex(int(entry.on_off) if entry.on_off is not None else 2 if entry.mode_override else 3)
         label = "Re&try loading" if entry.load_error and entry.session is None else OPEN_LABELS[entry.status]
         if entry.status is Lifecycle.COMPLETED and entry.session is None:
             label = "FITS saved"
@@ -391,7 +395,9 @@ class WorkspaceView(QtWidgets.QWidget):
     def _change_mode(self, index):
         entry = self._selected()
         if entry is not None and entry.status is Lifecycle.NOT_STARTED:
-            entry.on_off = bool(index)
+            entry.on_off = (False, True, None, None)[index]
+            entry.mode_override = index != 3
+            entry.saved_mode = None
             self._set_row(self.table.currentRow(), entry)
             self.changed.emit()
 

@@ -28,7 +28,7 @@ Cała partia używa jednego [pakietu modeli](#model-bundles) na CPU z ONNX Runti
 
 ## Uruchomienie z wiersza poleceń {#headless}
 
-Redukcja automatyczna wymaga wskazania katalogu wyjściowego. Dla całej partii obowiązuje wspólny tryb obserwacji i para BBC. Ustawienia domyślne to frequency-switch, BBC 3 i 4, wynik nieskalibrowany oraz ochrona istniejących plików.
+Redukcja automatyczna wymaga katalogu wyjściowego. Ustaw **Default observing mode** w oknie zadania lub użyj `--mode auto|frequency-switch|on-off`. Jawny wybór w wierszu, także Auto, ma pierwszeństwo. Przykładowo dopisz `--mode frequency-switch --archive-mode second.tar.bz2 auto`, aby rozpoznać tryb drugiego pliku niezależnie. Opcję `--archive-mode PATH MODE` można powtarzać. Raport zawiera decyzję i diagnostykę BBC. Domyślne ustawienia to Auto, BBC 3 i 4, wynik nieskalibrowany oraz ochrona istniejących plików.
 
 ```sh
 ssddr --headless auto first.tar.bz2 second.tar.bz2 --output-dir ./reduced
