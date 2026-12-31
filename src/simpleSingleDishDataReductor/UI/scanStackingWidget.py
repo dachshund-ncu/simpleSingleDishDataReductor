@@ -11,7 +11,8 @@ from math import ceil, floor, isfinite
 from PyQt6 import QtCore, QtWidgets
 from PyQt6.QtGui import QAction
 
-from .ui_elements.custom_widget import Panel
+from .interval_editor import IntervalEditor
+from .reduction_layout import ScanPlots, tool_column
 from .ui_elements.customButton import custom_button
 from .ui_elements.horizontal_separator import CustomHorizontalSeparator
 from .scanStackerElements import newScanStackingFigure, stackedSpectrumFigure, otherPropsFigure
@@ -90,6 +91,7 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.leftWidget.setProperty("reductionSidebar", True)
         self.vboxLeftWidget = QtWidgets.QVBoxLayout(self.leftWidget )
         self.vboxLeftWidget.setContentsMargins(0,0,0,0)
+        self.vboxLeftWidget.setSpacing(3)
         self.nextPrevScanLayout = QtWidgets.QHBoxLayout()
         # buttons
         self.addToStack = custom_button(f"  Add to stack")
@@ -182,21 +184,32 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.revision_details.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.revision_details.setWordWrap(True)
         self.revision_details.hide()
-        self.vboxLeftWidget.addWidget(self.revision_details)
-        self.vboxLeftWidget.addWidget(self.addToStack)
-        self.vboxLeftWidget.addWidget(self.discardFromStack)
-        self.vboxLeftWidget.addWidget(self.removeFromStack)
-        self.vboxLeftWidget.addWidget(self.finishPol)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.fitPolynomial)
-        self.vboxLeftWidget.addWidget(self.removeChannels)
-        self.vboxLeftWidget.addWidget(self.automaticReduction)
-        self.vboxLeftWidget.addWidget(CustomHorizontalSeparator())
-        self.vboxLeftWidget.addWidget(self.performPolyFit)
-        self.vboxLeftWidget.addWidget(self.performRemoval)
-        self.vboxLeftWidget.addWidget(self.cancelRemoval)
-        self.vboxLeftWidget.addWidget(self.perform_automated_reduction)
-        self.vboxLeftWidget.addStretch()
+        self.decisions = QtWidgets.QWidget()
+        decisions = QtWidgets.QVBoxLayout(self.decisions)
+        decisions.setContentsMargins(0, 0, 0, 0)
+        decisions.setSpacing(3)
+        decisions.addWidget(self.revision_details)
+        decisions.addWidget(self.addToStack)
+        decisions.addWidget(self.discardFromStack)
+        decisions.addWidget(self.removeFromStack)
+        self.vboxLeftWidget.addWidget(self.decisions)
+        self.tools = tools = tool_column(self.vboxLeftWidget)
+        tools.addWidget(self.finishPol)
+        tools.addWidget(CustomHorizontalSeparator())
+        tools.addWidget(self.fitPolynomial)
+        tools.addWidget(self.removeChannels)
+        tools.addWidget(self.automaticReduction)
+        tools.addWidget(CustomHorizontalSeparator())
+        self.intervals = IntervalEditor(
+            self, self.newScanFigure, "fitBoundsChannels", "Channel (one-based)", self.performPolyFit
+        )
+        tools.addWidget(self.intervals.toggle)
+        tools.addWidget(self.intervals)
+        tools.addWidget(self.performPolyFit)
+        tools.addWidget(self.performRemoval)
+        tools.addWidget(self.cancelRemoval)
+        tools.addWidget(self.perform_automated_reduction)
+        tools.addStretch()
 
     def __addIconsToButtons(self):
         bind_icon(self.addToStack, "check-solid")
@@ -215,21 +228,25 @@ class scanStackingWidget(QtWidgets.QWidget):
 
     def __placeNecessaryButtons(self):
         # layouts placing
-        self.layout.addWidget(self.leftWidget, 0, 0, 3, 1)
-        for content, row, column, span in (
-            (self.newScanFigure, 0, 1, 2),
-            (self.newOtherPropsFigure, 0, 2, 2),
-            (self.newStackedFigure, 2, 1, 1),
-            (self.labelsWidget, 2, 2, 1),
-        ):
-            self.layout.addWidget(Panel(content=content), row, column, span, 1)
+        self.layout.addWidget(self.leftWidget, 0, 0)
+        self.plots = ScanPlots(self.newScanFigure, self.newOtherPropsFigure,
+                               self.newStackedFigure, self.labelsWidget)
+        self.layout.addWidget(self.plots, 0, 1)
+        self.layout.setColumnStretch(1, 1)
 
-        self.layout.setColumnStretch(0,0)
-        self.layout.setColumnStretch(1,3)
-        self.layout.setColumnStretch(2,2)
-        [self.layout.setRowStretch(i, 1) for i in range(self.layout.rowCount())]
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # At very low heights let decisions scroll with the tools. Keep the
+        # pair number and arrows pinned and never reparent an edited field.
+        pinned = self.height() >= 310
+        target = self.vboxLeftWidget if pinned else self.tools
+        if target.indexOf(self.decisions) < 0:
+            target.insertWidget(2 if pinned else 0, self.decisions)
+            self.decisions.show()
 
     def set_mode(self, mode: Literal["polyfit", "remove", "auto"]) -> None:
+        self.tmpChans = []
+        self.clickedOnce = False
         match mode:
             case "polyfit":
                 self.__set_polyfit_mode()
@@ -237,6 +254,7 @@ class scanStackingWidget(QtWidgets.QWidget):
                 self.__set_remove_mode()
             case "auto":
                 self.__set_auto_mode()
+        self.intervals.reset()
 
     def __set_polyfit_mode(self):
         self.performRemoval.setVisible(False)
@@ -304,9 +322,8 @@ class scanStackingWidget(QtWidgets.QWidget):
         axis = self.newScanFigure.fullYScanPlots["continuum"].xData
         if axis is None or not len(axis):
             return
-        point = self.newScanFigure.pTop.vb.mapSceneToView(event.scenePos())
-        x = point.x()
-        if isfinite(x):
+        x = self.newScanFigure.channel_at(event.scenePos())
+        if x is not None and isfinite(x):
             self.__makeAfterClickActionOnSpectrumPlot(x)
 
     def selectedChannelRanges(self, ranges, channel_count):
@@ -326,35 +343,7 @@ class scanStackingWidget(QtWidgets.QWidget):
             self.__makeAfterClickActionOnAutoPlot(mp.y())
 
     def __makeAfterClickActionOnSpectrumPlot(self, x):
-        if self.polyFitMode:
-            if self.fitDone:
-                self.fitBoundsChannels = []
-                self.fitDone = False
-
-            if not self.clickedOnce:
-                self.tmpChans.append(x)
-                self.clickedOnce = True
-            else:
-                self.tmpChans.append(x)
-                self.fitBoundsChannels.append(self.tmpChans)
-                self.tmpChans = []
-                self.clickedOnce = False
-            self.newScanFigure.drawVline(x, "accepted")
-
-        elif self.removeChannelsMode:
-            if self.removeDone:
-                self.removeChannelsTab = []
-                self.removeDone = False
-
-            if not self.clickedOnce:
-                self.tmpChans.append(x)
-                self.clickedOnce = True
-            else:
-                self.tmpChans.append(x)
-                self.removeChannelsTab.append(self.tmpChans)
-                self.tmpChans = []
-                self.clickedOnce = False  
-            self.newScanFigure.drawVline(x, "removal")
+        self.intervals.click(x)
 
     def __makeAfterClickActionOnAutoPlot(self, y):
             self.autoThreshold = y
@@ -368,12 +357,14 @@ class scanStackingWidget(QtWidgets.QWidget):
         self.newScanFigure.clearVlines()
 
     def setFitDone(self):
+        self.intervals.reset()
         self.removeLines()
         self.tmpChans = []
         self.clickedOnce = False
         self.fitDone = True
     
     def setRemoveDone(self):
+        self.intervals.reset()
         self.removeLines()
         self.tmpChans = []
         self.clickedOnce = False

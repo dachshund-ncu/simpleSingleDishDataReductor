@@ -1734,6 +1734,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __fitAndPlot(self, *, order=None, default=False):
         if self.data is None:
             return
+        if not default and not self.scanStacker.intervals.complete():
+            self.statusBar().showMessage("Complete both interval bounds.")
+            return
         from ncu_salsa_rt4.reduction import default_scan_ranges
 
         if not default and self.scanStacker.clickedOnce and not self.scanStacker.fitDone:
@@ -1775,6 +1778,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     def __removeAndPlot(self):
         if self.data is None:
             return
+        if not self.scanStacker.intervals.complete():
+            self.statusBar().showMessage("Complete both interval bounds.")
+            return
         try:
             bounds = self.__scan_channel_ranges(self.scanStacker.removeChannelsTab)
             self.data.remove_channels(self.actualBBC, self.actualScanNumber, bounds)
@@ -1798,6 +1804,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __fitToFinalSpectum(self, *, default=False):
         if self.data is None:
+            return
+        if not default and not self.polEnd.intervals.complete():
+            self.statusBar().showMessage("Complete both interval bounds.")
             return
         try:
             ranges = None
@@ -1824,6 +1833,9 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __removeOnFinalSpectrum(self):
         if self.data is None:
+            return
+        if not self.polEnd.intervals.complete():
+            self.statusBar().showMessage("Complete both interval bounds.")
             return
         try:
             bounds = self.data.convertVelsToChannels(self.actualBBC - 1, self.polEnd.removeChannelsTab)
@@ -2444,7 +2456,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             ))
             tsys = self.data.tsysTab[:, 2*self.actualScanNumber:2*self.actualScanNumber + 2].mean(axis=1)
             self.scanStacker.context_label.setText(
-                f"{self.data.selection.polarization} · BBC {self.actualBBC}"
+                f"{self.data.selection.polarization} · Pair {self.actualScanNumber + 1} · BBC {self.actualBBC}"
             )
             baseline = self._scan_preview.baseline
             order = self.data.fitOrder if baseline is None else baseline.order

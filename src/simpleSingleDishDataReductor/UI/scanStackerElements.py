@@ -1,7 +1,7 @@
 from .moreEfficentFigureTemplate import templateFigurePG
 from .plot_style import SEGMENTATION_STYLES, set_segmentation_points
 import pyqtgraph as pg
-from PyQt6 import QtGui
+from PyQt6 import QtGui, QtWidgets
 from PyQt6 import QtCore
 import numpy as np
 
@@ -40,8 +40,7 @@ class newScanStackingFigure(templateFigurePG):
         self.pTop.autoRange(0.0)
         self.pZoom.autoRange(0.0)
         # --
-        self.pTop.scene().setMoveDistance(100)
-        self.pZoom.scene().setMoveDistance(100)
+        self.pTop.scene().setMoveDistance(QtWidgets.QApplication.startDragDistance())
         # --
         cursor = QtGui.QCursor(QtCore.Qt.CursorShape.CrossCursor)
         self.pTop.setCursor(cursor)
@@ -56,9 +55,17 @@ class newScanStackingFigure(templateFigurePG):
         self.xZoomCross = self.marker(self.pZoom, 0.0, "cursor")
         self.pTop.scene().sigMouseMoved.connect(self.__mouseMovedEvent)
 
+    def channel_at(self, position):
+        # Linked views can have different left margins for their y ticks.
+        for view in (self.pTop.vb, self.pZoom.vb):
+            if view.sceneBoundingRect().contains(position):
+                return view.mapSceneToView(position).x()
+        return None
+
     def __mouseMovedEvent(self, event):
-        mp = self.pTop.vb.mapSceneToView(event)
-        x = mp.x()
+        x = self.channel_at(event)
+        if x is None:
+            return
         self.xTopCross.setValue(x)
         self.xZoomCross.setValue(x)
 
