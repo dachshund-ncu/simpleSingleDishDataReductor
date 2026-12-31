@@ -210,6 +210,10 @@ class CalibrationCache:
         return {"version": CACHE_VERSION, "generation": uuid4().hex,
                 "downloaded_at_utc": downloaded_at, "bands": entries}
 
+    def configured_ranges(self):
+        """Active source definitions, independent of downloaded or imported snapshots."""
+        return tuple(bounds for _, bounds, _ in self._configured_bands())
+
     def _configured_bands(self):
         config = configparser.ConfigParser(interpolation=None)
         try:

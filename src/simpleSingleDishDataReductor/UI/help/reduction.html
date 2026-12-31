@@ -124,7 +124,7 @@ rebuild the summary from the stack.</p>
 
 <h2><a name="calibration"></a>Calibration</h2>
 <p>When an archive opens or reloads, the application checks table coverage
-for both selected BBCs. On opening a polarization summary it applies the
+for each selected BBC within a configured frequency range. Other BBCs stay in K unless you enter a manual Jy/K factor. On opening a polarization summary it applies the
 table factor in Jy/K when available. It interpolates within coverage and
 uses the nearest endpoint for a finite epoch outside coverage. The status
 bar shows the coverage, factor and endpoint epoch. The calibration plot

@@ -1,6 +1,7 @@
 """Qt-independent observation reduction session and compatibility API."""
 
 from dataclasses import replace
+from functools import cached_property
 import logging
 from operator import index as integer_index
 from pathlib import Path
@@ -9,7 +10,7 @@ import numpy as np
 
 from ..directories import app_directories
 from .calibration_cache import CalibrationCache
-from .caltabClass import CalibrationProvenance, X_RETIRED, check_provenance, is_x_band, retired_table
+from .caltabClass import CalibrationProvenance, X_RETIRED, check_provenance, covers_frequency, is_x_band, retired_table
 from .exports import observation_stem, publish_reduced_fits, write_json
 from .observation import load_observation, protect_pair_samples, readonly_samples, validate_observation
 from .review import BaselineSettings, FinalFitTrace, FinalProposal, PolarizationDraft, PolarizationReview, ScanFitError, ScanProposal
@@ -1131,6 +1132,22 @@ class dataContainter:
             return False
         slot = self.actualBBC if bbc is None else bbc
         return is_x_band(scans[0].rest[slot - 1])
+
+    @cached_property
+    def _calibration_ranges(self):
+        try:
+            return self._calibration_service().configured_ranges()
+        except ValueError as exc:
+            logger.warning("%s", exc)
+            return ()
+
+    def supports_table(self, bbc=None):
+        """Check the selected slot against this session's configured open bands."""
+        slot = self.actualBBC if bbc is None else bbc
+        if self.x_band(slot):
+            return False
+        frequency = self.obs.scans[0].rest[slot - 1] / 1000.0
+        return any(covers_frequency(bounds, frequency) for bounds in self._calibration_ranges)
 
     def findProperCaltabIndex(self, bbc=None):
         bbc = self.actualBBC if bbc is None else bbc

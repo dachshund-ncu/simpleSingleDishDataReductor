@@ -39,6 +39,10 @@ def frequency_bounds(bounds):
 X_RETIRED = "CALTAB_X is retired. Reduce in K or enter a manual Jy/K coefficient for each polarization."
 
 
+def covers_frequency(bounds_ghz, frequency_ghz):
+    return bounds_ghz[0] < frequency_ghz < bounds_ghz[1]
+
+
 def is_x_band(rest_mhz):
     return 8000 < rest_mhz < 14000
 
@@ -152,7 +156,7 @@ class caltab:
         return self.coefficient(date, True), self.coefficient(date, False)
 
     def inRange(self, frequency):
-        return self.freqRange[0] < frequency < self.freqRange[1]
+        return covers_frequency(self.freqRange, frequency)
 
     def getMinEpoch(self) -> float:
         return float(min(self.lhcMJDTab[0], self.rhcMJDTab[0]))
