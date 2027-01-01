@@ -6,7 +6,7 @@ from threading import Event
 
 from .automation import DecisionConfig, DecisionProvider
 from .mode import MODES, record
-from .programmatic import load_session
+from .programmatic import NoAcceptedScans, load_session
 from .session import DEFAULT_BBCS
 from .workspace import ObservationEntry
 
@@ -42,6 +42,7 @@ class BatchUpdate:
     outcome: str | None = None
     product_identity: tuple[int, ...] | None = None
     mode_info: dict | None = None
+    issue: str | None = None
 
     @property
     def overall(self):
@@ -89,17 +90,20 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
             return BatchResult(completed, failed, True)
         entry = queue.popleft()
         percent_done = 0
+        stage = ""
         mode_info = None
         requested = entry.on_off
         if options.mode is not None and not entry.mode_override and requested is None:
             requested = MODES[options.mode]
 
-        def progress(percent, message, outcome=None, product_identity=None):
-            nonlocal percent_done
+        def progress(percent, message, outcome=None, product_identity=None, *, issue=None):
+            nonlocal percent_done, stage
+            if not outcome:
+                stage = message
             percent_done = percent
             if outcome and mode_info:
                 message = f"{mode_info['label']} · {mode_info['reason']} · {message}"
-            report(BatchUpdate(entry, number, total, percent, message, outcome, product_identity, mode_info))
+            report(BatchUpdate(entry, number, total, percent, message, outcome, product_identity, mode_info, issue))
 
         provider.config = (
             replace(options.policy, use_calibration_tables=entry.calibrate, use_nearest_calibration=False)
@@ -120,9 +124,22 @@ def run_batch(workspace, options, *, cancelled: Event, report, loader=None):
         except ReductionCancelled:
             progress(percent_done, "Cancelled before publication", "cancelled")
             return BatchResult(completed, failed, True)
+        except NoAcceptedScans as exc:
+            failed += 1
+            slot = entry.bbcs[("LHC", "RHC").index(exc.polarization)]
+            issue = f"{exc.polarization} · BBC {slot} · No accepted pairs"
+            if exc.decisions and exc.decisions[0].reason.startswith("Raw-pair Tsys. "):
+                issue += " · " + exc.decisions[0].reason.split(" · ")[0].split(", ", 2)[-1]
+            progress(100, str(exc), "failed", issue=issue)
         except Exception as exc:
             failed += 1
-            progress(100, str(exc) or type(exc).__name__, "failed")
+            message = str(exc) or type(exc).__name__
+            pol = stage.partition(" ")[0]
+            issue = None
+            if pol in ("LHC", "RHC"):
+                slot = entry.bbcs[("LHC", "RHC").index(pol)]
+                issue = f"{pol} · BBC {slot} · {stage.removeprefix(pol).strip()} · {message[:100]}"
+            progress(100, message, "failed", issue=issue)
         else:
             entry.on_off = requested
             completed += 1

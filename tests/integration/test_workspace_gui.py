@@ -12,15 +12,22 @@ from simpleSingleDishDataReductor.data.caltabClass import caltab
 from simpleSingleDishDataReductor.data.workspace import Lifecycle, Stage
 
 
-@pytest.fixture
-def workspace_gui(tmp_path, monkeypatch):
-    from PyQt6 import sip
+@pytest.fixture(scope="module")
+def workspace_app():
+    # Keep Qt alive across plot creation and destruction. Each test owns its windows.
     from PyQt6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def workspace_gui(workspace_app, tmp_path, monkeypatch):
+    from PyQt6 import sip
 
     from simpleSingleDishDataReductor.UI.mainWindowWidget import mainWindowWidget
     from simpleSingleDishDataReductor.UI.preferences import BbcPreferences
 
-    app = QApplication.instance() or QApplication([])
+    app = workspace_app
     windows, calls, messages = [], [], []
     archives = [str(tmp_path / filename) for filename in ("alpha.tar.bz2", "beta.tar.bz2", "gamma.tar.bz2")]
 
@@ -145,6 +152,7 @@ def test_interactive_scan_science_and_refit_boundaries(workspace_gui, monkeypatc
     first_edit = session.scan_samples(bbc, 0)
     assert not np.array_equal(first_edit, original)
     assert session.scansInStack == [] and session.scans_proceed[0] == "NOT_PROCEEDED"
+    assert window.scanStacker.progress.text() == "Pending · 0 accepted\n1 decided · 2 pending"
     assert len(calls["interpolate_channels"]) == 1 and len(calls["fit_scan_residual"]) == 6
     assert calls["fit_scan_residual"][-1][0][0] is first_edit
 
@@ -514,6 +522,75 @@ def test_archive_loading_feedback_is_visible_during_read(workspace_gui, monkeypa
     assert not window.loading_notice.isVisible()
 
 
+def test_review_filter_preserves_auto_scope(workspace_gui, monkeypatch):
+    from PyQt6.QtWidgets import QDialog, QPlainTextEdit
+
+    window = workspace_gui.open()
+    first, blocked, last = window.workspace.entries.values()
+    blocked.automation_error = "No scans accepted for RHC."
+    blocked.automation_issue = "RHC · BBC 4 · No accepted pairs"
+    view = window.startup_view
+    view.set_entries(window.workspace.entries.values())
+    view.needs_review.click()
+    assert view.entries == [blocked] and view.diagnostics.text() == "Review RHC"
+    details = []
+    monkeypatch.setattr(QDialog, "exec", lambda dialog: details.append(dialog.findChild(QPlainTextEdit).toPlainText()))
+    view.diagnostics.click()
+    assert len(details) == 1 and blocked.filename in details[0]
+    assert "RHC · BBC 4" in details[0] and "Start manual reduction from LHC" in details[0]
+    assert all(entry.session is None for entry in (first, blocked, last))
+    view.automation_requested.disconnect()
+    calls = []
+    view.automation_requested.connect(calls.append)
+    view.automate_all.click()
+    assert calls == [[first, blocked, last]]
+    view.all_observations.click()
+    assert view.entries == [first, blocked, last] and view._selected() is blocked
+
+
+def test_pair_progress_and_next_pending(workspace_gui):
+    window = workspace_gui.open()
+    select_row(window, 0)
+    scan = window.scanStacker
+    session = window.data
+    session.fitBoundsChannels = [[1, 20], [40, 64]]
+    session.setFitOrder(2)
+    for pol in ("LHC", "RHC"):
+        assert session.selection.polarization == pol
+        assert scan.progress.text() == "Pending · 0 accepted\n0 decided · 3 pending"
+        scan.addToStack.click()
+        assert "1 accepted" in scan.progress.text()
+        scan.discardFromStack.click()
+        assert scan.progress.text() == "Pending · 1 accepted\n2 decided · 1 pending"
+        scan.nextScan.trigger()
+        assert scan.progress.text().startswith("Accepted")
+        window.workspace_back.click()
+        select_row(window, 0)
+        assert window.actualScanNumber == 2 and window.data is session
+        scan.nextScan.trigger()
+        scan.removeFromStack.click()
+        assert scan.progress.text() == "Rejected · 0 accepted\n2 decided · 1 pending"
+        assert not scan.removeFromStack.isEnabled()
+        scan.next_pending.click()
+        assert window.actualScanNumber == 2
+        scan.nextScan.trigger()
+        scan.addToStack.click()
+        assert session.scansInStack == [0]
+        scan.next_pending.click()
+        scan.discardFromStack.click()
+        assert window.polEnd.isVisible()
+        assert window.polEnd.goToNextPol.text() == f"Confirm {pol}"
+        window.workspace_back.click()
+        select_row(window, 0)
+        assert window.polEnd.isVisible() and session.selection.polarization == pol
+        window.polEnd.backToPol.click()
+        assert "3 decided · 0 pending" in scan.progress.text()
+        assert not scan.next_pending.isEnabled()
+        scan.finishPol.click()
+        if pol == "LHC":
+            window.polEnd.goToNextPol.click()
+
+
 def test_resume_all_four_stages_without_refitting(workspace_gui, monkeypatch):
     gui = workspace_gui
     window = gui.open()
@@ -685,7 +762,7 @@ def test_export_failure_retry_completed_review_and_theme(workspace_gui, monkeypa
         assert record.decisions == ("ADDED", "DISCARDED", "NOT_PROCEEDED")
         assert record.accepted_baselines[0].order == 2
         assert f"BBC {bbc}" in stacker.context_label.text()
-        assert "Unclassified" in stacker.revision_details.text()
+        assert "Pending" in stacker.revision_details.text()
         np.testing.assert_array_equal(data.stack[0], record.residuals[0])
         np.testing.assert_array_equal(stacker.newStackedFigure.stackPlot.yData, record.mean)
         stacker.prevScan.trigger()
@@ -1901,6 +1978,27 @@ def use_synthetic_decision_provider(monkeypatch):
     monkeypatch.setattr(batch, "DecisionProvider", provider)
 
 
+def test_factory_failure_never_opens_an_unprepared_pair(workspace_gui, monkeypatch):
+    from simpleSingleDishDataReductor.data.automation import DecisionProvider
+
+    def missing_model(self):
+        raise ValueError("Missing ONNX model")
+
+    configure_automation_dialog(monkeypatch)
+    monkeypatch.setattr(DecisionProvider, "prepare_models", missing_model)
+    window = workspace_gui.open()
+    view = window.startup_view
+    view.automate_all.click()
+    wait_for_automation(window, workspace_gui.app)
+    view.needs_review.click()
+    assert "Failed 3" in view.batch_summary.text()
+    assert len(view.entries) == 3 and view.diagnostics.text() == "Review issue"
+    assert all(e.session is None and not e.automation_issue and not e.automation_mode for e in view.entries)
+    assert view.table.item(0, 2).text() == "Unresolved"
+    assert view.table.item(0, 4).text() == "Missing ONNX model"
+    assert not workspace_gui.calls
+
+
 def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gui, tmp_path, monkeypatch):
     from PyQt6.QtCore import QThread
     from simpleSingleDishDataReductor.UI.automation_dialog import AutomationProgress
@@ -1937,9 +2035,19 @@ def test_async_automatic_selection_batch_failures_and_manual_review(workspace_gu
     assert first.status is last.status is Lifecycle.COMPLETED
     assert blocked.status is Lifecycle.NOT_STARTED
     assert "already exists" in blocked.automation_error
+    view = window.startup_view
+    assert "Failed 1" in view.batch_summary.text()
+    view.needs_review.click()
+    # Synthetic BBC grids differ. Published products with warnings also need review.
+    assert first.grid_warning and last.grid_warning
+    assert view.entries == [first, blocked, last]
+    assert first.fits_path.is_file() and last.fits_path.is_file()
+    view.all_observations.click()
+    assert view.entries == [first, blocked, last]
     assert blocked_file.read_bytes() == b"prior product"
     assert window.workspace.product_owner(last.fits_path) == last.id
-    assert window.startup_view.table.item(1, 4).text().startswith("Automatic reduction failed")
+    assert "already exists" in window.startup_view.table.item(1, 4).text()
+    assert window.startup_view.table.cellWidget(1, 1).text() == "Auto failed"
     assert [row[1] for row in observed if row[1]] == ["completed", "failed", "completed"]
     assert any(0 < row[2] < 95 for row in observed)
     assert [row[3] for row in observed] == sorted(row[3] for row in observed)
@@ -2225,6 +2333,8 @@ def test_async_automatic_cancel_keeps_completed_and_skips_later(workspace_gui, t
     assert second.session is third.session is None
     assert list(tmp_path.glob("*.fits")) == [first.fits_path]
     assert "Cancelled" in window.statusBar().currentMessage()
+    assert second.automation_cancelled and third.automation_cancelled
+    assert "Failed 0 · Cancelled 2" in window.startup_view.batch_summary.text()
     assert [path for path, _ in workspace_gui.calls] == workspace_gui.archives[:2]
 
 

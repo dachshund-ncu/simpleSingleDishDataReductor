@@ -167,7 +167,8 @@ class AutomationProgress(QtWidgets.QDialog):
         self.observation.setRange(0, 0 if update.message == "Loading archive" else 100)
         self.observation.setValue(update.percent)
         if self.cancel.isEnabled():
-            self.current.setText(f"{update.number}/{update.total} · {update.entry.filename}\n{update.message}")
+            message = update.issue or update.message
+            self.current.setText(f"{update.number}/{update.total} · {update.entry.filename}\n{message}")
 
     def reject(self):
         self.cancel.setEnabled(False)

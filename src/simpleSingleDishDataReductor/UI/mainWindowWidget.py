@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 SCAN_FIELDS = ("fitBoundsChannels", "removeChannelsTab", "tmpChans", "clickedOnce",
                "fitDone", "removeDone", "autoThreshold")
-SCAN_DECISIONS = {"ADDED": "Accepted", "DISCARDED": "Rejected", "NOT_PROCEEDED": "Unclassified"}
+SCAN_DECISIONS = {"ADDED": "Accepted", "DISCARDED": "Rejected", "NOT_PROCEEDED": "Pending"}
 SUMMARY_FIELDS = ("fitBoundChannels", "removeChannelsTab", "tmpChans", "clickedOnce",
                   "fitDone", "removeDone", "zoomDone")
 
@@ -289,6 +289,8 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self._save_workspace()
         snapshot = self.workspace.automation_snapshot(entries, options.bbcs)
         self._automation_entries = {entry.archive: entry for entry in entries}
+        self._automation_pending = set(self._automation_entries)
+        self.startup_view.batch_summary.hide()
         self._automation_progress = AutomationProgress(self)
         worker = AutomationWorker(snapshot, options, self._load_session, self)
         self._automation_worker = worker
@@ -308,8 +310,13 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.workspace.adopt_automation(entry, update.entry, identity=update.product_identity)
             self._save_workspace()
         elif update.outcome == "failed":
+            entry.automation_cancelled = False
             entry.automation_error = update.message
+            entry.automation_issue = update.issue
+            entry.automation_mode = update.mode_info
         if update.outcome is not None:
+            if update.outcome != "cancelled":
+                self._automation_pending.discard(entry.archive)
             self.startup_view.set_entries(self.workspace.entries.values(), select=entry.id)
 
     @QtCore.pyqtSlot()
@@ -320,16 +327,26 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.startup_view.set_automation_running(False)
         self._automation_progress.done(QtWidgets.QDialog.DialogCode.Accepted)
         self._automation_progress.deleteLater()
-        self._automation_entries.clear()
         worker.deleteLater()
+        for archive in self._automation_pending:
+            entry = self._automation_entries[archive]
+            entry.automation_cancelled = worker.result is not None
+            entry.automation_error = "Cancelled" if entry.automation_cancelled else worker.error
+            entry.automation_issue = entry.automation_mode = None
+        total = len(self._automation_entries)
+        cancelled = len(self._automation_pending) if worker.result is not None else 0
+        failed = sum(bool(e.automation_error) for e in self._automation_entries.values()) - cancelled
+        review = sum(bool(e.completion_warnings) for e in self._automation_entries.values() if not e.automation_error)
+        success = total - cancelled - failed - review
+        summary = (f"Last batch · Total {total} · Successful {success} · With warnings {review} · "
+                   f"Failed {failed} · Cancelled {cancelled}")
+        self._automation_entries.clear()
+        self.startup_view.set_entries(self.workspace.entries.values())
+        self.startup_view.batch_summary.setText(summary)
+        self.startup_view.batch_summary.show()
+        self.statusBar().showMessage("Cancelled automatic reduction" if cancelled else "", 4000)
         if worker.result is None:
             self.display_message(f"Automatic reduction failed. {worker.error}")
-        else:
-            result = worker.result
-            summary = f"Automatic reduction · {result.completed} completed · {result.failed} failed"
-            if result.cancelled:
-                summary += " · Cancelled"
-            self.statusBar().showMessage(summary)
         if self._close_after_automation:
             self._close_after_automation = False
             self.close()
@@ -415,6 +432,10 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             else:
                 entry.stage = stage
                 self._restore_view(self._reduction_view_state())
+                # Keep an explicit summary, revision or unfinished interval on its own pair.
+                if (stage is Stage.SCANS and not self._revision_view
+                        and not state.scan_lines and self.data.scans_proceed[self.actualScanNumber] != "NOT_PROCEEDED"):
+                    self._next_pending()
         self._update_context()
         self.workspace_back.setFocus()
 
@@ -640,8 +661,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         if self.polEnd.isVisible():
             self.polEnd.goToNextPol.setText(
                 "Retry FITS export" if entry.export_error else
-                "Finish revision" if self._revision_view else
-                "Finish polarization" if self.lhcReduction else "Finish reduction"
+                f"Confirm {self.data.selection.polarization}"
             )
 
     def __check_calibration_coverage(self):
@@ -705,9 +725,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
             self.__check_calibration_coverage()
 
     def __reset_ui(self) -> None:
-        polarization = self.data.selection.polarization
-        self.scanStacker.finishPol.setText(f"Finish {polarization}")
-        self.polEnd.goToNextPol.setText("Finish polarization" if self.lhcReduction else "Finish reduction")
+        self.polEnd.goToNextPol.setText(f"Confirm {self.data.selection.polarization}")
         self.scanStacker.setFitDone()
         self.scanStacker.setRemoveDone()
         self.scanStacker.resetRemoveChans()
@@ -780,6 +798,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout(self.context_bar)
         row.setContentsMargins(8, 6, 8, 6)
         self.workspace_back = QtWidgets.QPushButton("Back to &workspace")
+        self.workspace_back.setToolTip("Drafts stay in this running application only. Restarting keeps published FITS files.")
         self.workspace_back.setProperty("role", "primary")
         bind_icon(self.workspace_back, "house-solid", on_accent=True)
         self.workspace_back.clicked.connect(self.show_workspace)
@@ -1143,6 +1162,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.scanStacker.prevScan.triggered.connect(self.__prevScanSlot)
         self.scanStacker.addToStack.clicked.connect(self.__addToStackSlot)
         self.scanStacker.tsysLimit.valueChanged.connect(self._change_tsys_limit)
+        self.scanStacker.next_pending.clicked.connect(self._next_pending)
         self.scanStacker.removeFromStack.clicked.connect(self.__deleteFromStackSlot)
         self.scanStacker.finishPol.clicked.connect(self.__finishPol)
         self.scanStacker.backToLhc.clicked.connect(self.__return_to_lhc)
@@ -1362,6 +1382,14 @@ class mainWindowWidget(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot()
     def __prevScanSlot(self):
         self.__navigate_scan(-1)
+
+    def _next_pending(self):
+        decisions = self.data.scans_proceed
+        for offset in range(1, len(decisions)):
+            index = (self.actualScanNumber + offset) % len(decisions)
+            if decisions[index] == "NOT_PROCEEDED":
+                self.__navigate_scan(offset)
+                return
 
     def __navigate_scan(self, step: int) -> None:
         if self.data is None or not self.scanStacker.isVisible():
@@ -1999,10 +2027,7 @@ class mainWindowWidget(QtWidgets.QMainWindow):
         self.data.select_polarization(polarization)
         self.active_entry.export_error = None
         self.actualScanNumber = 0
-        self.scanStacker.finishPol.setText(f"Finish {polarization}")
-        self.polEnd.goToNextPol.setText(
-            "Finish polarization" if self.lhcReduction else "Finish reduction"
-        )
+        self.polEnd.goToNextPol.setText(f"Confirm {polarization}")
         self.calCoeffChanger.hide()
         self.polEnd.removeLines()
         self.scanStacker.autoThreshold = None
@@ -2455,9 +2480,18 @@ class mainWindowWidget(QtWidgets.QMainWindow):
                 f"({c.origin}) {c.reason}" for c in checks
             ))
             tsys = self.data.tsysTab[:, 2*self.actualScanNumber:2*self.actualScanNumber + 2].mean(axis=1)
+            decisions = self.data.scans_proceed
+            pending = decisions.count("NOT_PROCEEDED")
+            current = decisions[self.actualScanNumber]
             self.scanStacker.context_label.setText(
-                f"{self.data.selection.polarization} · Pair {self.actualScanNumber + 1} · BBC {self.actualBBC}"
+                f"{self.data.selection.polarization} · BBC {self.actualBBC} · Pair {self.actualScanNumber + 1}/{len(decisions)}"
             )
+            self.scanStacker.progress.setText(
+                f"{SCAN_DECISIONS[current]} · {len(self.data.scansInStack)} accepted\n"
+                f"{len(decisions) - pending} decided · {pending} pending"
+            )
+            self.scanStacker.next_pending.setEnabled(pending > int(current == "NOT_PROCEEDED"))
+            self.scanStacker.removeFromStack.setEnabled(current == "ADDED")
             baseline = self._scan_preview.baseline
             order = self.data.fitOrder if baseline is None else baseline.order
             self.scanStacker.setLabel(self.mode, order, round(rms,3), self.actualScanNumber+1, len(self.data.obs.mergedScans), round(snr,3), tsys, self.actualBBC)

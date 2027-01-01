@@ -89,9 +89,17 @@ decisions, calibration resources, workspace and publication.
    with one-based slots. Inspect scans, fit their baselines, and accept
    scans into the stack. Review and edit the LHC summary, then confirm it and
    repeat for RHC.
-3. Choose **Finish reduction** in the RHC summary to publish FITS. Outputs
+3. Choose **Confirm RHC** in the RHC summary to publish FITS. Outputs
    default to the directory you launched SSDDR from. Use **Choose FITS
    destination…** to change the path.
+
+**Accept pair** (K) adds a contribution. **Reject pair** (D) rejects and
+advances. **Remove from stack** rejects an accepted pair and stays on it.
+Accepted counts stack members. Decided includes rejections. **Next pending**
+skips decided pairs. Resume favors pending pairs during scan selection,
+preserving active interval selections, summaries and revisions.
+**Review stack** opens the summary. Use **Confirm LHC** or **Confirm RHC**
+to approve its result.
 
 Use **Back to workspace** to switch archives. **Resume reduction** restores
 in-progress work during the current run. **Review reduction** opens completed
@@ -133,6 +141,12 @@ theme. Switch themes under **Appearance**.
 ## Automatic reduction
 
 In the workspace, choose **Auto reduce selected** or **Auto reduce all**.
+**Needs review** filters warnings, failures and cancellations while **Auto reduce all**
+still considers all eligible entries. **All observations** restores the list.
+Open **Review issue** or the affected polarization for diagnostic details.
+Manual recovery of a failed automatic attempt starts with LHC.
+[RT4-118 verification and screenshots](docs/rt4-118.md)
+
 Frequency-switch uses scan and final-spectrum segmentation. On-off uses scan
 segmentation and the averaged spectrum. Both factory ONNX models use CPU
 ONNX Runtime and NumPy preprocessing. Review the labels, fit masks and model

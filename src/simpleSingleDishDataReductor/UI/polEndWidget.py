@@ -69,7 +69,7 @@ class polEndWidget(QtWidgets.QWidget):
         self.vboxLeftWidget = QtWidgets.QVBoxLayout(self.leftWidget)
         self.vboxLeftWidget.setContentsMargins(0,0,0,0)
         # buttons
-        self.goToNextPol = custom_button("  Finish polarization", role="primary")
+        self.goToNextPol = custom_button("  Confirm LHC", role="primary")
         self.backToPol = custom_button("  Return to scan edit")
         self.backToLhc = custom_button("Return to LHC")
         self.backToLhc.hide()

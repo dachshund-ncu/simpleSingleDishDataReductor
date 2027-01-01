@@ -37,8 +37,8 @@ class HelpDialog(QtWidgets.QDialog):
             ("Scan selection", (
                 (window.shrtPrevScan.key(), "Previous scan"),
                 (window.shrtNextScan.key(), "Next scan"),
-                (window.shrtAddToStack.key(), "Add scan to stack"),
-                (window.shrtDiscardToStack.key(), "Discard scan"),
+                (window.shrtAddToStack.key(), "Accept pair"),
+                (window.shrtDiscardToStack.key(), "Reject pair"),
                 (window.shrtAutoRedMode.key(), "Enter automatic selection mode"),
                 (window.perform_auto_reduction_shortcut.key(), "Run automatic selection after setting a threshold"),
             )),
@@ -51,7 +51,7 @@ class HelpDialog(QtWidgets.QDialog):
             ("Polarization summary", (
                 (window.shrtAutoRedMode.key(), "Enter zoom mode"),
                 (window.setDefaultRangeOnPolEndShrt.key(), "Reset the spectrum plot range"),
-                (window.shrtNextPol.key(), "Confirm the polarization summary"),
+                (window.shrtNextPol.key(), "Confirm LHC or Confirm RHC"),
             )),
             ("Completed spectra and revision views", (
                 (window.shrtReviewToWorkspace.key(), "Back to workspace"),

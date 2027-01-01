@@ -5,8 +5,8 @@
 1. Add the archive, set the observing mode and calibration policy, then **Start reduction**.
 2. Verify the BBCs against the setup. Start with BBC 3 for LHC and BBC 4 for RHC when those slots match the observation.
 3. For each polarization, navigate the scans, fit line-free regions, repair narrow artifacts only where justified, and accept usable residuals into the stack.
-4. Open **Finish LHC** or **Finish RHC**, inspect or refine the averaged spectrum, and verify the applied calibration.
-5. Confirm LHC with **Finish polarization**. Set the destination if needed and confirm RHC with **Finish reduction**.
+4. Open **Review stack**, inspect or refine the averaged spectrum, and verify the applied calibration.
+5. Confirm LHC with **Confirm LHC**. Set the destination if needed and confirm RHC with **Confirm RHC**.
 6. Check the exported path, units, grid warnings and the I/V profiles.
 
 ## Automatic reduction checklist {#automatic-checklist}
@@ -15,7 +15,7 @@
 2. Choose **Auto reduce selected** or **Auto reduce all**. Verify the batch BBCs, calibration policy, overwrite choice and output folder.
 3. Start the batch, then check every row for a failure or warning.
 4. Open each **Review reduction** and verify model decisions, accepted scans, fits, RFI repairs, units and spectra.
-5. Correct issues in **Edit LHC** or **Edit RHC**, use **Finish revision** for every changed polarization, and verify the published file.
+5. Correct issues in **Edit LHC** or **Edit RHC**, use **Confirm LHC or Confirm RHC** for every changed polarization, and verify the published file.
 
 ## Keyboard shortcuts {#shortcuts}
 
@@ -27,8 +27,8 @@ SSDDR lists the core bindings under **Help → Keyboard shortcuts…**. The tabl
 | **Ctrl+Shift+W** | Active reduction, summary or review | **Back to workspace** |
 | **Enter** | Focused workspace table | Start, resume or review the selected row |
 | **← / →** | Scan selection and scan review | Previous / next scan, wrapping at either end |
-| **K** | Scan selection and scan review | **Add to stack** |
-| **D** | Scan selection and scan review | **Discard from stack** |
+| **K** | Scan selection and scan review | **Accept pair** |
+| **D** | Scan selection and scan review | **Reject pair** |
 | **F** | Scan or polarization summary | Baseline fit mode |
 | **R** | Scan or polarization summary | Channel removal mode |
 | **I** | Scan selection | **Automatic mode** for threshold selection |

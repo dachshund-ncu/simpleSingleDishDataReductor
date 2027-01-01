@@ -3,7 +3,7 @@
 1. Click **Add observation archives…** or choose **File → Add observation archives…**. Select one or more original `.tar.bz2` archives. The workspace adds one row per archive. SSDDR reuses the same workspace entry when you add that archive again, including through a symbolic link.
 2. Select a row and check **Observing mode** and **Auto calibration**. Leave **Use job default (Auto)** for independent detection on each archive. Select **Auto**, **FS** or **ON/OFF** to override a batch default for this row.
 3. Click **Start reduction**, double-click the row, or press **Enter** with the table focused. The archive name and a loading indicator appear while the reader processes it. If loading fails, the row remains available for retry.
-4. Use **Back to workspace** during reduction to switch observations. Select a suspended row and click **Resume reduction** to return to the same stage, scan, plot ranges and pending selections. Click **Review reduction** for a completed row whose session is still open.
+4. Use **Back to workspace** during reduction to switch observations. Select a suspended row and click **Resume reduction** to return to the current stage. During scan review SSDDR stays on a pending pair or finds the next one. An active interval selection or a revision stays on its own pair. Click **Review reduction** for a completed row whose session is still open.
 
 ![The Cep A frequency-switch archive queued for reduction](../../screenshots/workspace-observations.png)
 

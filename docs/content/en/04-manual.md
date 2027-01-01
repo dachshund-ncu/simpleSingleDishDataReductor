@@ -30,8 +30,10 @@ The status bar shows the origin, order, effective channel count, first and last 
 
 1. To repair a narrow contaminated interval, choose **Remove channels** or press **R**. Click its two bounds on the scan plot and choose **Perform Removal**. SSDDR replaces covered channel centers by interpolation from surviving finite samples. An interval covering no channel center has no effect. Interpolation also removes any real structure in the edited interval. Reject the scan when contamination is broad or coincides with the feature being measured.
 2. **Cancel Removal** restores that scan’s original samples. Any edit that changes the samples clears the scan’s previous decision. Recheck the fit and decide again.
-3. Choose **Add to stack** (**K**) to accept the current fitted residual or **Discard from stack** (**D**) to reject it. These actions usually advance to the next scan. Use **Remove from stack** to reject a previously accepted scan while keeping it in view. The stack is the equal-weight mean of the accepted residuals. Accept at least one before finishing the polarization.
-4. Choose **Finish LHC** or **Finish RHC** to open the corresponding summary. During initial scan selection, the summary can also open when all scans have a decision and the stack is nonempty. If you have returned from the summary to scan editing, use the Finish button to reopen it.
+3. Choose **Accept pair** (**K**) to accept the current fitted residual or **Reject pair** (**D**) to reject it. These actions usually advance to the next scan. Use **Remove from stack** to reject a previously accepted scan while keeping it in view. The stack is the equal-weight mean of the accepted residuals. Accept at least one before finishing the polarization.
+4. Choose **Review stack** to open the corresponding summary. During initial scan selection, the summary can also open when all scans have a decision and the stack is nonempty. If you have returned from the summary to scan editing, use Review stack to reopen it.
+
+The polarization, BBC slot, pair number and state appear above the decisions. **Accepted** counts stack members, **decided** includes accepted and rejected pairs, and **pending** counts pairs without a decision. **Next pending** skips decided pairs and wraps at the end. Use the arrows to revisit any pair. Check the decision again after editing samples. **Review stack** opens the summary without confirming the result.
 
 ![Two accepted Cep A pairs and one excluded pair on the total flux diagnostic, with the running mean below](../../screenshots/scan-acceptance-and-rejection.png)
 
@@ -41,9 +43,9 @@ The status bar shows the origin, order, effective channel count, first and last 
 
 1. Inspect the summary on the selected polarization’s radio LSR velocity axis in km/s. **Zoom** enables plot navigation. Use **Set default range** or **B** to restore the full view.
 2. If a residual baseline remains, choose **Fit Polynomial**, click pairs of line-free velocity bounds and select **Perform Fit**. For a narrow unwanted feature, choose **Remove channels**, mark velocity bounds and click **Perform removal**. **Abandon changes** restores the original stack mean and retains the applied calibration. **Return to scan edit** takes you back to the scan decisions. Changing which residuals contribute rebuilds the stack and invalidates the affected final edits.
-3. Check [calibration](#calibration) and units before confirmation. In the LHC summary, select **Finish polarization** to save LHC and open RHC scan selection. Repeat the BBC check, fits, scan selection and summary review for RHC.
+3. Check [calibration](#calibration) and units before confirmation. In the LHC summary, select **Confirm LHC** to save LHC and open RHC scan selection. Repeat the BBC check, fits, scan selection and summary review for RHC.
 4. During initial RHC reduction, use **Return to LHC** if the LHC stack needs rebuilding. If there is RHC work, confirm before it is cleared. The saved LHC result is kept until its replacement is confirmed.
-5. In the RHC summary, choose **Choose FITS destination…** if you need a specific path. Click **Finish reduction** to validate and publish both polarizations together. The combined view opens after publication. Use **Save to JSON** to export the current spectrum samples under the selected BBC key.
+5. In the RHC summary, choose **Choose FITS destination…** if you need a specific path. Click **Confirm RHC** to validate and publish both polarizations together. The combined view opens after publication. Use **Save to JSON** to export the current spectrum samples under the selected BBC key.
 
 ![Averaged Cep A LHC spectrum with line-free velocity intervals bracketing the emission](../../screenshots/averaged-spectrum-editing.png)
 

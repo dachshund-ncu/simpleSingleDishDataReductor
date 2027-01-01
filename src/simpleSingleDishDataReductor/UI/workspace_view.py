@@ -75,6 +75,11 @@ class _WorkspaceActionButton(QtWidgets.QPushButton):
         painter.drawControl(QtWidgets.QStyle.ControlElement.CE_PushButton, option)
 
 
+def needs_review(entry):
+    return bool(entry.automation_error or entry.load_error or entry.export_error
+                or entry.completion_warnings or entry.archive_missing)
+
+
 class WorkspaceView(QtWidgets.QWidget):
     CALIBRATION_COLUMN = 5
 
@@ -138,7 +143,21 @@ class WorkspaceView(QtWidgets.QWidget):
         calibration_controls.addStretch()
         layout.addLayout(calibration_controls)
         self.summary = QtWidgets.QLabel()
-        layout.addWidget(self.summary)
+        filters = QtWidgets.QHBoxLayout()
+        self.summary.setWordWrap(True)
+        filters.addWidget(self.summary, 1)
+        self.all_observations = QtWidgets.QRadioButton("All observations")
+        self.needs_review = QtWidgets.QRadioButton("Needs review")
+        self.all_observations.setChecked(True)
+        self.needs_review.setToolTip("Show warnings, errors and cancellations. Reduce all still uses the whole workspace.")
+        self.needs_review.toggled.connect(self._filter_entries)
+        filters.addWidget(self.all_observations)
+        filters.addWidget(self.needs_review)
+        layout.addLayout(filters)
+        self.batch_summary = QtWidgets.QLabel()
+        self.batch_summary.setWordWrap(True)
+        self.batch_summary.hide()
+        layout.addWidget(self.batch_summary)
         self.table = QtWidgets.QTableWidget(0, 6)
         self.table.setObjectName("workspaceTable")
         style_row_selection(self.table, highlight_focus=True)
@@ -180,6 +199,9 @@ class WorkspaceView(QtWidgets.QWidget):
         self.mode.currentIndexChanged.connect(self._change_mode)
         self.mode_label = QtWidgets.QLabel("Observing &mode")
         self.mode_label.setBuddy(self.mode)
+        self.diagnostics = QtWidgets.QPushButton("Review issue")
+        self.diagnostics.clicked.connect(self._review_issue)
+        mode_controls.addWidget(self.diagnostics)
         mode_controls.addWidget(self.mode_label)
         mode_controls.addWidget(self.mode)
         mode_controls.addStretch()
@@ -212,10 +234,19 @@ class WorkspaceView(QtWidgets.QWidget):
         self.open.clicked.connect(self._open_selected)
         controls.addWidget(self.open)
         layout.addWidget(actions)
+        retention = QtWidgets.QLabel("Drafts last until you quit. Recent workspaces can locate saved FITS files only.")
+        retention.setWordWrap(True)
+        layout.addWidget(retention)
+
+    def _filter_entries(self):
+        self.set_entries(self.workspace.entries.values())
 
     def set_entries(self, entries, *, select=None):
         target = self._selection if select is None else select
-        self.entries = list(entries)
+        all_entries = list(entries)
+        problems = [entry for entry in all_entries if needs_review(entry)]
+        self.needs_review.setText(f"Needs review ({len(problems)})")
+        self.entries = problems if self.needs_review.isChecked() else all_entries
         with QtCore.QSignalBlocker(self.table):
             self.table.clearSelection()
             self.table.clearContents()
@@ -229,7 +260,7 @@ class WorkspaceView(QtWidgets.QWidget):
         self._selection_changed()
         self.table.verticalScrollBar().setValue(self._scroll_position)
         counts = dict.fromkeys(STATUS_TEXT, 0)
-        for entry in self.entries:
+        for entry in all_entries:
             counts[status_role(entry)] += 1
         self.summary.setText("   ·   ".join(f"{STATUS_TEXT[role]} {count}" for role, count in counts.items()))
 
@@ -239,7 +270,10 @@ class WorkspaceView(QtWidgets.QWidget):
     def _set_row(self, row, entry):
         stage = entry.stage_label
         if entry.automation_error:
-            stage = "Automatic reduction failed · Retry available"
+            if entry.automation_cancelled:
+                stage = "No product published"
+            else:
+                stage = entry.automation_issue or entry.automation_error.split(" · ")[-1][:100]
         elif entry.load_error:
             stage = ("Load failed · Retry available" if entry.session is None
                      else f"{stage} · Reload failed")
@@ -258,13 +292,13 @@ class WorkspaceView(QtWidgets.QWidget):
             stage = "Historical exports"
         if entry.archive_missing:
             stage = f"Missing archive · {stage}" if stage else "Missing archive"
-        info = entry.mode_info
-        label = info["label"] if info else LABELS[entry.on_off]
+        info = entry.automation_mode or entry.mode_info
+        label = info["label"] if info else "Unresolved" if entry.automation_error or entry.load_error else LABELS[entry.on_off]
         texts = (entry.filename, "", label, entry.source, stage)
         for column, value in enumerate(texts):
             item = QtWidgets.QTableWidgetItem(value)
             tooltip = str(entry.archive) if column == 0 else value
-            if column == 2 and hasattr(entry.session, "mode_choice"):
+            if column == 2 and info and "detection" in info:
                 tooltip = details(info)
             if column == 4 and entry.completion_warnings:
                 tooltip = "\n".join(entry.completion_warnings)
@@ -272,7 +306,10 @@ class WorkspaceView(QtWidgets.QWidget):
             self.table.setItem(row, column, item)
         # A label gives the lifecycle its own centralized, theme-aware QSS role.
         role = status_role(entry)
-        status = QtWidgets.QPushButton(STATUS_TEXT[role])
+        status_text = STATUS_TEXT[role]
+        if entry.automation_error:
+            status_text = "Cancelled" if entry.automation_cancelled else "Auto failed"
+        status = QtWidgets.QPushButton(status_text)
         status.setObjectName("workspaceStatus")
         status.setFlat(True)
         status.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
@@ -341,7 +378,7 @@ class WorkspaceView(QtWidgets.QWidget):
             self.automation_requested.emit(entries)
 
     def _automate_all(self):
-        entries = [entry for entry in self.entries if entry.can_start]
+        entries = [entry for entry in self.workspace.entries.values() if entry.can_start]
         if entries:
             self.automation_requested.emit(entries)
 
@@ -351,7 +388,7 @@ class WorkspaceView(QtWidgets.QWidget):
 
     def _update_automation_actions(self):
         self.automate.setEnabled(not self._automation_running and bool(self._unstarted_selection()))
-        self.automate_all.setEnabled(not self._automation_running and any(entry.can_start for entry in self.entries))
+        self.automate_all.setEnabled(not self._automation_running and any(entry.can_start for entry in self.workspace.entries.values()))
 
     def _selection_changed(self):
         entry = self._selected()
@@ -360,13 +397,17 @@ class WorkspaceView(QtWidgets.QWidget):
         self.open.setEnabled(entry is not None and (entry.session is not None or
                                                      entry.status is Lifecycle.NOT_STARTED or missing))
         self.remove.setEnabled(entry is not None)
+        self.diagnostics.setVisible(entry is not None and needs_review(entry))
+        self.diagnostics.setText("Review " + entry.automation_issue.split(" · ")[0]
+                                 if entry and entry.automation_issue else "Review issue")
         self._update_automation_actions()
         uninitialized = entry is not None and entry.status is Lifecycle.NOT_STARTED
         self.mode.setEnabled(uninitialized)
         self.reset_calibration.setVisible(uninitialized and entry.calibration_override is not None)
         if entry is None:
             self.open.setText("Start reduction")
-            self.detail.setText("Add observation archives to begin.")
+            self.detail.setText("No observations need review." if self.needs_review.isChecked()
+                                else "Add observation archives to begin.")
             return
         with QtCore.QSignalBlocker(self.mode):
             self.mode.setCurrentIndex(int(entry.on_off) if entry.on_off is not None else 2 if entry.mode_override else 3)
@@ -388,9 +429,33 @@ class WorkspaceView(QtWidgets.QWidget):
             detail += "".join(f"\nHistorical export: {path}" for path in sorted(entry.historical_exports))
         if entry.completion_warnings:
             detail += "\n" + "\n".join(entry.completion_warnings)
-        if error := entry.automation_error or entry.load_error or entry.export_error:
+        if error := entry.load_error or entry.export_error:
             detail += f"\n{error}"
         self.detail.setText(detail)
+
+    def _review_issue(self):
+        entry = self._selected()
+        if entry is None:
+            return
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(entry.filename)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        text = QtWidgets.QPlainTextEdit()
+        text.setReadOnly(True)
+        lines = [entry.filename, entry.automation_issue, entry.automation_error,
+                 entry.load_error, entry.export_error, *entry.completion_warnings]
+        if entry.archive_missing:
+            lines.append("Archive missing. Locate it before starting.")
+        if entry.automation_error and not entry.automation_cancelled:
+            lines.append("The failed attempt has no editable draft. Start manual reduction from LHC.")
+        text.setPlainText("\n\n".join(line.replace("; pair ", "\npair ") for line in lines if line))
+        layout.addWidget(text)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(740, 460)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _change_mode(self, index):
         entry = self._selected()
