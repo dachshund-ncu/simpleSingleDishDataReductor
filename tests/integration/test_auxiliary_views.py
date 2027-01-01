@@ -112,8 +112,8 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
             "Scan selection": {
                 "Left": "Previous scan",
                 "Right": "Next scan",
-                "K": "Add scan to stack",
-                "D": "Discard scan",
+                "K": "Accept pair",
+                "D": "Reject pair",
                 "I": "Enter automatic selection mode",
                 "A": "Run automatic selection after setting a threshold",
             },
@@ -126,7 +126,7 @@ def test_auxiliary_views(tmp_path, monkeypatch, theme, replacement):
             "Polarization summary": {
                 "I": "Enter zoom mode",
                 "B": "Reset the spectrum plot range",
-                "N": "Confirm the polarization summary",
+                "N": "Confirm LHC or Confirm RHC",
             },
             "Completed spectra and revision views": {"P": "Back to workspace"},
             "Observation properties": {properties.copy_shortcut.key().toString(): "Copy selected cells"},

@@ -48,6 +48,9 @@ class ObservationEntry:
     load_error: str | None = None
     export_error: str | None = None
     automation_error: str | None = field(default=None, init=False)
+    automation_cancelled: bool = field(default=False, init=False)
+    automation_issue: str | None = field(default=None, init=False)
+    automation_mode: dict | None = field(default=None, init=False)
     fits_destination: Path | None = None
     fits_path: Path | None = field(default=None, init=False)
     historical_exports: set[Path] = field(default_factory=set, init=False)
@@ -126,7 +129,8 @@ class ObservationEntry:
     def _clear_reduction_state(self) -> None:
         self.stage = Stage.SCANS
         self.load_error = self.export_error = None
-        self.automation_error = None
+        self.automation_cancelled = False
+        self.automation_error = self.automation_issue = self.automation_mode = None
         self.fits_path = self.fits_destination = None
         self.calibration_warnings.clear()
         self.grid_warning = None

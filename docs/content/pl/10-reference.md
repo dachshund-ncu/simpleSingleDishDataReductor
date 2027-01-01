@@ -5,8 +5,8 @@
 1. Dodaj archiwum, ustaw tryb i kalibrację, następnie kliknij **Start reduction**.
 2. Porównaj wybrane BBC z konfiguracją obserwacji. Użyj BBC 3 dla LHC i BBC 4 dla RHC, jeśli te pozycje odpowiadają pomiarowi.
 3. Dla każdej polaryzacji przejrzyj skany, dopasuj linię bazową poza liniami, popraw tylko uzasadnione wąskie zakłócenia i zaakceptuj poprawne reszty do uśrednienia.
-4. Użyj **Finish LHC** lub **Finish RHC**, obejrzyj i w razie potrzeby popraw średnią. Sprawdź kalibrację.
-5. Potwierdź LHC przez **Finish polarization**. W razie potrzeby wybierz ścieżkę wyjściową i potwierdź RHC przez **Finish reduction**.
+4. Użyj **Review stack**, obejrzyj i w razie potrzeby popraw średnią. Sprawdź kalibrację.
+5. Potwierdź LHC przez **Confirm LHC**. W razie potrzeby wybierz ścieżkę wyjściową i potwierdź RHC przez **Confirm RHC**.
 6. Sprawdź ścieżkę FITS, jednostki, ostrzeżenia o siatkach oraz profile I i V.
 
 ## Lista kontrolna redukcji automatycznej {#automatic-checklist}
@@ -15,7 +15,7 @@
 2. Wybierz **Auto reduce selected** lub **Auto reduce all**. Sprawdź numery BBC, kalibrację, zgodę na nadpisanie i katalog wyjściowy.
 3. Uruchom partię i sprawdź każdy wiersz pod kątem błędów lub ostrzeżeń.
 4. Użyj **Review reduction** dla każdego wyniku. Zweryfikuj propozycje modelu, skany, dopasowania, naprawy RFI, jednostki i widma.
-5. Popraw wynik w **Edit LHC** lub **Edit RHC**, potwierdź każdą zmienioną polaryzację przyciskiem **Finish revision** i sprawdź zapisany plik.
+5. Popraw wynik w **Edit LHC** lub **Edit RHC**, potwierdź każdą zmienioną polaryzację przyciskiem **Confirm LHC** lub **Confirm RHC** i sprawdź zapisany plik.
 
 ## Skróty klawiaturowe {#shortcuts}
 
@@ -27,8 +27,8 @@ Podstawowe skróty są dostępne w **Help → Keyboard shortcuts…**. Tabela po
 | **Ctrl+Shift+W** | Redukcja, podsumowanie lub przegląd | **Back to workspace** |
 | **Enter** | Aktywna tabela obszaru roboczego | Rozpocznij, wznów lub przejrzyj wybrany wiersz |
 | **← / →** | Wybór lub przegląd skanów | Poprzedni lub następny skan, z przejściem między końcami listy |
-| **K** | Wybór lub przegląd skanów | **Add to stack** |
-| **D** | Wybór lub przegląd skanów | **Discard from stack** |
+| **K** | Wybór lub przegląd skanów | **Accept pair** |
+| **D** | Wybór lub przegląd skanów | **Reject pair** |
 | **F** | Skan lub podsumowanie polaryzacji | **Fit polynomial mode** lub **Fit Polynomial** |
 | **R** | Skan lub podsumowanie polaryzacji | **Remove channels** |
 | **I** | Wybór skanów | **Automatic mode** do wyboru według progu |

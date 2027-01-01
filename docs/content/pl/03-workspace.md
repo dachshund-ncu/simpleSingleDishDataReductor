@@ -3,7 +3,7 @@
 1. Kliknij **Add observation archives…** lub wybierz **File → Add observation archives…**. Wskaż oryginalne archiwa `.tar.bz2`. Obszar roboczy dodaje po jednym wierszu na archiwum. Ponowne dodanie tego samego archiwum, również przez dowiązanie symboliczne, zachowuje istniejący wpis.
 2. Zaznacz wiersz i sprawdź **Observing mode** oraz **Auto calibration**. Pozostaw **Use job default (Auto)**, aby domyślnie rozpoznawać tryb każdego pliku osobno. Wybór **Auto**, **FS** lub **ON/OFF** w wierszu ma pierwszeństwo przed ustawieniem zadania.
 3. Kliknij **Start reduction**, kliknij dwukrotnie wiersz lub naciśnij **Enter**, kiedy aktywna jest tabela. Podczas odczytu pojawia się nazwa archiwum i wskaźnik ładowania. W razie błędu wiersz pozostaje dostępny do ponownej próby.
-4. Użyj **Back to workspace**, aby przełączyć obserwację. Zaznacz wiersz i kliknij **Resume reduction**, aby wrócić do poprzedniego etapu, numeru skanu, zakresów wykresów i zaznaczonych granic. Dla zakończonych obserwacji, których sesje są nadal otwarte, kliknij **Review reduction**.
+4. Użyj **Back to workspace**, aby przełączyć obserwację. Zaznacz wiersz i kliknij **Resume reduction**, aby wrócić do bieżącego etapu. Podczas oceny par SSDDR pozostawia parę bez decyzji lub szuka następnej takiej pary. Przy zaznaczaniu zakresu i poprawianiu gotowego wyniku zachowuje bieżącą parę. Dla zakończonych obserwacji, których sesje są nadal otwarte, kliknij **Review reduction**.
 
 ![Archiwum Cep A w trybie Frequency-switch oczekuje na redukcję](../../screenshots/workspace-observations.png)
 
